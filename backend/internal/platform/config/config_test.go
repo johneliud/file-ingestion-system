@@ -196,11 +196,20 @@ func TestLoadEnvFile(t *testing.T) {
 		}
 	})
 
-	t.Run("returns malformed file error", func(t *testing.T) {
-		envFile := writeEnvFile(t, "not valid dotenv content\n")
+	t.Run("sanitizes malformed file error", func(t *testing.T) {
+		const secret = "super-secret-password"
+		envFile := writeEnvFile(t, "DATABASE_URL=\"postgres://user:"+secret+"@localhost/file_ingestion\n")
 
 		_, err := loadAPI(envFile)
-		assertErrorContains(t, err, "load environment file")
+		assertErrorContains(t, err, "invalid format")
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error exposed connection secret: %q", err)
+		}
+	})
+
+	t.Run("reports unreadable file separately", func(t *testing.T) {
+		_, err := loadAPI(t.TempDir())
+		assertErrorContains(t, err, "could not read file")
 	})
 }
 

@@ -149,8 +149,15 @@ func loadShared() (SharedConfig, error) {
 }
 
 func loadEnvFile(path string) error {
-	if err := godotenv.Load(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("load environment file %q: %w", path, err)
+	if err := godotenv.Load(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		if _, ok := errors.AsType[*fs.PathError](err); ok {
+			return fmt.Errorf("load environment file %q: could not read file", path)
+		}
+		return fmt.Errorf("load environment file %q: invalid format", path)
 	}
 	return nil
 }
