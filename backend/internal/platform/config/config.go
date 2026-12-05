@@ -1,0 +1,134 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/joho/godotenv"
+)
+
+const (
+	environmentVariable = "APP_ENV"
+	apiHostVariable     = "API_HOST"
+	apiPortVariable     = "API_PORT"
+
+	workerConcurrencyVariable = "WORKER_CONCURRENCY"
+
+	defaultAPIHost           = "0.0.0.0"
+	defaultAPIPort           = 8080
+	defaultWorkerConcurrency = 1
+)
+
+// SharedConfig contains settings used by both the API and worker processes.
+type SharedConfig struct {
+	Environment string
+}
+
+// APIConfig contains settings specific to the API process.
+type APIConfig struct {
+	Shared SharedConfig
+	Host   string
+	Port   int
+}
+
+// WorkerConfig contains settings specific to the worker process.
+type WorkerConfig struct {
+	Shared      SharedConfig
+	Concurrency int
+}
+
+// LoadAPI loads the shared and API configuration. A .env file in the current
+// directory is loaded when present, but existing process environment variables
+// take precedence.
+func LoadAPI() (APIConfig, error) {
+	return loadAPI(".env")
+}
+
+// LoadWorker loads the shared and worker configuration. A .env file in the
+// current directory is loaded when present, but existing process environment
+// variables take precedence.
+func LoadWorker() (WorkerConfig, error) {
+	return loadWorker(".env")
+}
+
+func loadAPI(envFile string) (APIConfig, error) {
+	if err := loadEnvFile(envFile); err != nil {
+		return APIConfig{}, err
+	}
+
+	shared, err := loadShared()
+	if err != nil {
+		return APIConfig{}, err
+	}
+
+	host := defaultAPIHost
+	if value, ok := os.LookupEnv(apiHostVariable); ok {
+		host = strings.TrimSpace(value)
+		if host == "" {
+			return APIConfig{}, fmt.Errorf("%s must not be empty", apiHostVariable)
+		}
+	}
+
+	port := defaultAPIPort
+	if value, ok := os.LookupEnv(apiPortVariable); ok {
+		port, err = strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || port < 1024 || port > 65535 {
+			return APIConfig{}, fmt.Errorf("%s must be an integer between 1024 and 65535", apiPortVariable)
+		}
+	}
+
+	return APIConfig{
+		Shared: shared,
+		Host:   host,
+		Port:   port,
+	}, nil
+}
+
+func loadWorker(envFile string) (WorkerConfig, error) {
+	if err := loadEnvFile(envFile); err != nil {
+		return WorkerConfig{}, err
+	}
+
+	shared, err := loadShared()
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+
+	concurrency := defaultWorkerConcurrency
+	if value, ok := os.LookupEnv(workerConcurrencyVariable); ok {
+		concurrency, err = strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || concurrency < 1 {
+			return WorkerConfig{}, fmt.Errorf("%s must be an integer greater than zero", workerConcurrencyVariable)
+		}
+	}
+
+	return WorkerConfig{
+		Shared:      shared,
+		Concurrency: concurrency,
+	}, nil
+}
+
+func loadShared() (SharedConfig, error) {
+	value, ok := os.LookupEnv(environmentVariable)
+	if !ok {
+		return SharedConfig{}, fmt.Errorf("%s is required", environmentVariable)
+	}
+
+	environment := strings.TrimSpace(value)
+	if environment == "" {
+		return SharedConfig{}, fmt.Errorf("%s must not be empty", environmentVariable)
+	}
+
+	return SharedConfig{Environment: environment}, nil
+}
+
+func loadEnvFile(path string) error {
+	if err := godotenv.Load(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("load environment file %q: %w", path, err)
+	}
+	return nil
+}

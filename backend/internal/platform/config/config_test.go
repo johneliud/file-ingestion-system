@@ -1,0 +1,207 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoadAPI(t *testing.T) {
+	clearConfigEnvironment(t)
+
+	t.Run("requires environment", func(t *testing.T) {
+		_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		assertErrorContains(t, err, "APP_ENV is required")
+	})
+
+	t.Run("uses defaults", func(t *testing.T) {
+		t.Setenv(environmentVariable, "test")
+
+		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		if got.Shared.Environment != "test" {
+			t.Errorf("Environment = %q, want %q", got.Shared.Environment, "test")
+		}
+		if got.Host != defaultAPIHost {
+			t.Errorf("Host = %q, want %q", got.Host, defaultAPIHost)
+		}
+		if got.Port != defaultAPIPort {
+			t.Errorf("Port = %d, want %d", got.Port, defaultAPIPort)
+		}
+	})
+
+	t.Run("loads supplied values", func(t *testing.T) {
+		t.Setenv(environmentVariable, "production")
+		t.Setenv(apiHostVariable, "127.0.0.1")
+		t.Setenv(apiPortVariable, "9000")
+
+		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		if got.Host != "127.0.0.1" {
+			t.Errorf("Host = %q, want %q", got.Host, "127.0.0.1")
+		}
+		if got.Port != 9000 {
+			t.Errorf("Port = %d, want %d", got.Port, 9000)
+		}
+	})
+
+	t.Run("rejects invalid values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "empty host", key: apiHostVariable, value: "", want: "API_HOST must not be empty"},
+			{name: "non-numeric port", key: apiPortVariable, value: "http", want: "API_PORT must be an integer"},
+			{name: "port below range", key: apiPortVariable, value: "0", want: "API_PORT must be an integer"},
+			{name: "port above range", key: apiPortVariable, value: "65536", want: "API_PORT must be an integer"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Setenv(environmentVariable, "test")
+				t.Setenv(tt.key, tt.value)
+
+				_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.want)
+			})
+		}
+	})
+}
+
+func TestLoadWorker(t *testing.T) {
+	clearConfigEnvironment(t)
+
+	t.Run("requires environment", func(t *testing.T) {
+		_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		assertErrorContains(t, err, "APP_ENV is required")
+	})
+
+	t.Run("uses default concurrency", func(t *testing.T) {
+		t.Setenv(environmentVariable, "test")
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Concurrency != defaultWorkerConcurrency {
+			t.Errorf("Concurrency = %d, want %d", got.Concurrency, defaultWorkerConcurrency)
+		}
+	})
+
+	t.Run("loads supplied concurrency", func(t *testing.T) {
+		t.Setenv(environmentVariable, "test")
+		t.Setenv(workerConcurrencyVariable, "4")
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Concurrency != 4 {
+			t.Errorf("Concurrency = %d, want %d", got.Concurrency, 4)
+		}
+	})
+
+	t.Run("rejects invalid concurrency", func(t *testing.T) {
+		for _, value := range []string{"0", "-1", "many"} {
+			t.Run(value, func(t *testing.T) {
+				t.Setenv(environmentVariable, "test")
+				t.Setenv(workerConcurrencyVariable, value)
+
+				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, "WORKER_CONCURRENCY must be an integer greater than zero")
+			})
+		}
+	})
+}
+
+func TestLoadEnvFile(t *testing.T) {
+	clearConfigEnvironment(t)
+
+	t.Run("loads values when environment variables are not set", func(t *testing.T) {
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\n")
+
+		got, err := loadAPI(envFile)
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		if got.Shared.Environment != "from-file" {
+			t.Errorf("Environment = %q, want %q", got.Shared.Environment, "from-file")
+		}
+		if got.Port != 9090 {
+			t.Errorf("Port = %d, want %d", got.Port, 9090)
+		}
+	})
+
+	t.Run("process environment takes precedence", func(t *testing.T) {
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\n")
+		t.Setenv(environmentVariable, "from-process")
+		t.Setenv(apiPortVariable, "8081")
+
+		got, err := loadAPI(envFile)
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		if got.Shared.Environment != "from-process" {
+			t.Errorf("Environment = %q, want %q", got.Shared.Environment, "from-process")
+		}
+		if got.Port != 8081 {
+			t.Errorf("Port = %d, want %d", got.Port, 8081)
+		}
+	})
+
+	t.Run("returns malformed file error", func(t *testing.T) {
+		envFile := writeEnvFile(t, "not valid dotenv content\n")
+
+		_, err := loadAPI(envFile)
+		assertErrorContains(t, err, "load environment file")
+	})
+}
+
+func clearConfigEnvironment(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		environmentVariable,
+		apiHostVariable,
+		apiPortVariable,
+		workerConcurrencyVariable,
+	} {
+		key := key
+		value, exists := os.LookupEnv(key)
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("os.Unsetenv(%q) error = %v", key, err)
+		}
+		t.Cleanup(func() {
+			if exists {
+				_ = os.Setenv(key, value)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+}
+
+func writeEnvFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write env file: %v", err)
+	}
+	return path
+}
+
+func assertErrorContains(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("error = nil, want error containing %q", want)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want error containing %q", err, want)
+	}
+}
