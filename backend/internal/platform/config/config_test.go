@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -36,7 +37,7 @@ func TestLoadAPI(t *testing.T) {
 	t.Run("loads supplied values", func(t *testing.T) {
 		t.Setenv(environmentVariable, "production")
 		t.Setenv(apiHostVariable, "127.0.0.1")
-		t.Setenv(apiPortVariable, "9000")
+		t.Setenv(apiPortVariable, "1024")
 
 		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
 		if err != nil {
@@ -45,8 +46,25 @@ func TestLoadAPI(t *testing.T) {
 		if got.Host != "127.0.0.1" {
 			t.Errorf("Host = %q, want %q", got.Host, "127.0.0.1")
 		}
-		if got.Port != 9000 {
-			t.Errorf("Port = %d, want %d", got.Port, 9000)
+		if got.Port != 1024 {
+			t.Errorf("Port = %d, want %d", got.Port, 1024)
+		}
+	})
+
+	t.Run("accepts boundary ports", func(t *testing.T) {
+		for _, port := range []int{1024, 65535} {
+			t.Run(strconv.Itoa(port), func(t *testing.T) {
+				t.Setenv(environmentVariable, "test")
+				t.Setenv(apiPortVariable, strconv.Itoa(port))
+
+				got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+				if err != nil {
+					t.Fatalf("loadAPI() error = %v", err)
+				}
+				if got.Port != port {
+					t.Errorf("Port = %d, want %d", got.Port, port)
+				}
+			})
 		}
 	})
 
@@ -58,9 +76,9 @@ func TestLoadAPI(t *testing.T) {
 			want  string
 		}{
 			{name: "empty host", key: apiHostVariable, value: "", want: "API_HOST must not be empty"},
-			{name: "non-numeric port", key: apiPortVariable, value: "http", want: "API_PORT must be an integer"},
-			{name: "port below range", key: apiPortVariable, value: "0", want: "API_PORT must be an integer"},
-			{name: "port above range", key: apiPortVariable, value: "65536", want: "API_PORT must be an integer"},
+			{name: "non-numeric port", key: apiPortVariable, value: "http", want: "API_PORT must be an integer between 1024 and 65535"},
+			{name: "port below range", key: apiPortVariable, value: "1023", want: "API_PORT must be an integer between 1024 and 65535"},
+			{name: "port above range", key: apiPortVariable, value: "65536", want: "API_PORT must be an integer between 1024 and 65535"},
 		}
 
 		for _, tt := range tests {
