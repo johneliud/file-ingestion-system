@@ -1,0 +1,674 @@
+# Database Design Specification
+
+**Project:** File Ingestion System  
+**Version:** 1.0  
+**Status:** Approved design baseline  
+**Database:** PostgreSQL  
+**Migration tool:** Goose  
+**Last updated:** December 2026
+
+---
+
+## 1. Purpose
+
+This document defines the database structure and the associated data-management rules for the File Ingestion System.
+
+It is the shared reference for backend implementation, frontend integration and independent code review.
+
+All agents must follow this specification when working with database-related functionality.
+
+If an implementation requirement conflicts with this document, the agent must report the discrepancy rather than silently changing the design.
+
+## 2. Database conventions
+
+| Concern | Decision |
+|---|---|
+| Database | PostgreSQL |
+| Go database driver | pgx |
+| Connection pooling | pgxpool |
+| ORM | None |
+| Migration tool | Goose |
+| Migration format | SQL |
+| Primary key strategy | UUID |
+| UUID generation | `gen_random_uuid()` |
+| Timestamp storage | `TIMESTAMPTZ` |
+| Foreign key deletion behaviour | `ON DELETE RESTRICT` |
+| Created timestamps | Database default `now()` |
+| Updated timestamps | Database default `now()`, subsequently updated by application code |
+| Database triggers | None |
+| Migration execution | Explicit, never automatic at application startup |
+
+PostgreSQL is the only database used by the application.
+
+The API and worker processes maintain their own independently configured connection pools.
+
+## 3. Database overview
+
+The initial database consists of six tables.
+
+| Table | Responsibility |
+|---|---|
+| `users` | Registered user accounts |
+| `sessions` | Authenticated sessions and CSRF protection |
+| `documents` | Uploaded document metadata and lifecycle state |
+| `document_contents` | Extracted document text, generated summaries and source references |
+| `processing_jobs` | Durable asynchronous document-processing jobs |
+| `document_cleanup_jobs` | Durable document-storage cleanup jobs |
+
+### 3.1 Entity relationships
+
+| Parent table | Child table | Relationship |
+|---|---|---|
+| `users` | `sessions` | One-to-many |
+| `users` | `documents` | One-to-many |
+| `documents` | `document_contents` | One-to-zero-or-one |
+| `documents` | `processing_jobs` | One-to-one |
+| `documents` | `document_cleanup_jobs` | One-to-zero-or-one |
+
+Every foreign key uses `ON DELETE RESTRICT`.
+
+Document and user deletion are managed explicitly by application workflows rather than cascading database deletion.
+
+---
+
+# 4. Table specifications
+
+## 4.1 users
+
+Stores registered user accounts and their acknowledgement of the AI processing notice.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `id` | UUID | No | `gen_random_uuid()` | Primary key |
+| `email` | VARCHAR(255) | No | None | Case-insensitive unique index |
+| `password_hash` | TEXT | No | None | Argon2id password hash |
+| `ai_processing_notice_version` | TEXT | Yes | `NULL` | Version of the AI processing notice acknowledged by the user |
+| `ai_processing_notice_acknowledged_at` | TIMESTAMPTZ | Yes | `NULL` | Timestamp when the user acknowledged the notice |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+| `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
+
+**Indexes and constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (id)` |
+| Email uniqueness | Unique index on `LOWER(email)` |
+| AI notice acknowledgement pairing | Both acknowledgement columns must be `NULL`, or both must be non-`NULL` |
+
+The pairing constraint is:
+
+```sql
+CONSTRAINT users_ai_processing_notice_pairing_check CHECK (
+    (ai_processing_notice_version IS NULL
+     AND ai_processing_notice_acknowledged_at IS NULL)
+    OR
+    (ai_processing_notice_version IS NOT NULL
+     AND ai_processing_notice_acknowledged_at IS NOT NULL)
+)
+```
+
+The database does not enforce a non-empty notice version. Application-level validation is responsible for validating the version before recording an acknowledgement.
+
+**Email handling**
+
+- Trim leading and trailing whitespace.
+- Lowercase the entire email address before storage.
+- Validate email syntax using a reliable library.
+- Do not remove plus-addressing tags.
+- Do not apply provider-specific transformations.
+
+**Password handling**
+
+Passwords are hashed using Argon2id.
+
+| Parameter | Value |
+|---|---:|
+| Memory | 19 MiB |
+| Iterations | 2 |
+| Parallelism | 1 |
+| Salt length | 16 bytes |
+| Output length | 32 bytes |
+
+These parameters must be benchmarked on deployment hardware before production.
+
+**Password policy**
+
+| Rule | Requirement |
+|---|---|
+| Minimum length | 15 characters |
+| Maximum length | 128 characters |
+| Character requirements | No mandatory character classes |
+| Spaces | Allowed |
+| Passphrases | Allowed |
+| Periodic password changes | Not required |
+| Truncation | Never allowed |
+
+**AI processing acknowledgement**
+
+Two additional fields were approved for recording acknowledgement of the AI-processing notice:
+
+| Column | Proposed PostgreSQL type | Nullability | Purpose |
+|---|---|---|---|
+| `ai_processing_notice_version` | TEXT | Nullable | Version of the notice acknowledged |
+| `ai_processing_notice_acknowledged_at` | TIMESTAMPTZ | Nullable | Time of acknowledgement |
+
+The exact SQL types and constraints for these two fields remain to be confirmed before the initial migration is finalised.
+
+These fields must not be silently omitted from the eventual schema.
+
+## 4.2 sessions
+
+Stores authenticated sessions.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `id` | UUID | No | `gen_random_uuid()` | Primary key |
+| `user_id` | UUID | No | None | FK to `users.id` |
+| `token_hash` | TEXT | No | None | Unique |
+| `csrf_token_hash` | TEXT | No | None | Hash of synchronizer token |
+| `expires_at` | TIMESTAMPTZ | No | None | Absolute expiration |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+| `last_seen_at` | TIMESTAMPTZ | No | `now()` | Last activity |
+| `revoked_at` | TIMESTAMPTZ | Yes | NULL | Revocation timestamp |
+
+**Indexes and constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (id)` |
+| User relationship | FK `user_id` references `users(id)` |
+| Token uniqueness | Unique index on `token_hash` |
+| User lookup | Index on `user_id` |
+| Expiration lookup | Index on `expires_at` |
+
+**Session behaviour**
+
+| Concern | Decision |
+|---|---|
+| Cookie name | `__Host-session` |
+| HttpOnly | Enabled |
+| Secure | Enabled in production |
+| SameSite | Lax |
+| Path | `/` |
+| Domain | Not set |
+| Browser lifetime | 30 days |
+| Absolute session lifetime | 30 days |
+| Inactivity expiration | 7 days |
+| Simultaneous sessions | Allowed |
+| Logout | Revokes only the current session |
+| Token storage | SHA-256 hash only |
+
+The raw session token is never stored in PostgreSQL.
+
+**CSRF protection**
+
+- Generate a cryptographically random synchronizer token per session.
+- Store only its hash.
+- Return the raw token through a dedicated endpoint.
+- Require `X-CSRF-Token` on state-changing requests.
+- Validate the token against the stored hash.
+- Validate request Origin as an additional safeguard.
+- `GET`, `HEAD` and `OPTIONS` must not modify state.
+
+**Session maintenance**
+
+- Update `last_seen_at` at most once every five minutes.
+- Reject revoked, absolutely expired and inactivity-expired sessions immediately.
+- Run cleanup every 24 hours in bounded batches.
+- Authentication must not depend on the cleanup process.
+
+## 4.3 documents
+
+Stores uploaded document metadata and processing state.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `id` | UUID | No | `gen_random_uuid()` | Primary key |
+| `user_id` | UUID | No | None | FK to `users.id` |
+| `original_filename` | VARCHAR(255) | No | None | Original display filename |
+| `storage_key` | TEXT | No | None | Unique storage identifier |
+| `mime_type` | VARCHAR(127) | No | None | Validated media type |
+| `file_extension` | VARCHAR(10) | No | None | Validated extension |
+| `file_size_bytes` | BIGINT | No | None | Must be greater than zero |
+| `sha256` | TEXT | No | None | File SHA-256 checksum |
+| `status` | VARCHAR(20) | No | `pending` | Document lifecycle state |
+| `completed_at` | TIMESTAMPTZ | Yes | NULL | Successful completion time |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+| `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
+
+**Indexes and constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (id)` |
+| User relationship | FK `user_id` references `users(id)` |
+| Storage uniqueness | Unique constraint on `storage_key` |
+| File size | CHECK `file_size_bytes > 0` |
+| History lookup | Composite index on `(user_id, status, completed_at DESC)` |
+
+**Allowed document statuses**
+
+| Status | Meaning |
+|---|---|
+| `pending` | Uploaded and awaiting processing |
+| `processing` | Currently being processed |
+| `completed` | Extraction and summarisation succeeded |
+| `failed` | Processing permanently failed |
+| `deleting` | Deletion requested and cleanup pending |
+
+**Upload rules**
+
+| Concern | Decision |
+|---|---|
+| Maximum upload size | 25 MB |
+| Files per upload request | One |
+| Duplicate uploads | Allowed |
+| Supported extensions | `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.txt` |
+| Original filename | Preserved for display and downloads |
+| Internal storage key | Unique and independent of original filename |
+
+The backend must validate uploaded content rather than trusting the browser-provided filename or MIME type.
+
+Every upload receives its own document ID and storage key, including duplicate uploads.
+
+**Completion timestamp**
+
+`completed_at` is set only after both extraction and summarisation succeed.
+
+It is the source of truth for document retention and history ordering.
+
+## 4.4 document_contents
+
+Stores extracted text and the generated summary.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `document_id` | UUID | No | None | Primary key and FK to `documents.id` |
+| `extracted_text` | TEXT | No | None | Extracted document content |
+| `summary` | TEXT | No | None | Generated structured summary |
+| `source_references` | JSONB | Yes | None | Versioned source-reference structure |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+| `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
+
+**Constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (document_id)` |
+| Document relationship | FK `document_id` references `documents(id)` |
+
+There can be at most one content record per document.
+
+A content record is created only after extraction and summarisation both succeed.
+
+**Source references**
+
+`source_references` maps summary elements to stable source-chunk identifiers.
+
+It will support references for:
+
+- The overview.
+- Individual key points.
+- Important details.
+
+The structure must be versioned. Every substantive summary element must have source references.
+
+The application must validate that referenced chunk IDs exist and belong to the corresponding document.
+
+Structural validation does not, by itself, prove semantic correctness.
+
+The exact JSON schema belongs to the processing implementation and is not defined by the initial SQL migration.
+
+No additional indexes are required initially.
+
+## 4.5 processing_jobs
+
+Stores durable asynchronous document-processing jobs.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `id` | UUID | No | `gen_random_uuid()` | Primary key |
+| `document_id` | UUID | No | None | Unique FK to `documents.id` |
+| `status` | VARCHAR(20) | No | `queued` | Job status |
+| `attempts` | INTEGER | No | `0` | Must be non-negative |
+| `max_attempts` | INTEGER | No | `3` | Must be positive |
+| `available_at` | TIMESTAMPTZ | No | `now()` | Earliest eligible execution |
+| `lease_expires_at` | TIMESTAMPTZ | Yes | NULL | Current lease expiration |
+| `lease_token` | UUID | Yes | NULL | Worker fencing token |
+| `last_error` | TEXT | Yes | NULL | Most recent error |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+| `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
+
+**Indexes and constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (id)` |
+| Document uniqueness | Unique constraint on `document_id` |
+| Document relationship | FK `document_id` references `documents(id)` |
+| Status | CHECK status in `queued`, `running`, `completed`, `failed` |
+| Attempts | CHECK `attempts >= 0` |
+| Maximum attempts | CHECK `max_attempts > 0` |
+| Attempt boundary | CHECK `attempts <= max_attempts` |
+| Queued-job lookup | Partial index on `available_at` WHERE status is `queued` |
+| Running-job recovery | Partial index on `lease_expires_at` WHERE status is `running` |
+
+One logical processing job exists per document. Retries reuse the same record.
+
+**Job execution rules**
+
+| Concern | Decision |
+|---|---|
+| Maximum attempts | 3, including initial attempt |
+| Default processing concurrency | 2 |
+| Claim mechanism | `FOR UPDATE SKIP LOCKED` |
+| Lease duration | 2 minutes |
+| Lease renewal | Every 30 seconds |
+| Fencing | UUID lease token |
+| Execution model | At-least-once |
+| Recovery scan interval | 30 seconds |
+| Recovery batch size | Up to 50 |
+
+A worker increments `attempts` when it successfully claims a job.
+
+A crashed worker consumes an attempt.
+
+**Retry schedule**
+
+| Failed attempt | Next retry |
+|---|---|
+| First | 30 seconds |
+| Second | 2 minutes |
+| Third | No further retry |
+
+All timings and concurrency settings are configurable.
+
+**Job claiming**
+
+1. Start a short database transaction.
+2. Select an eligible queued job using `FOR UPDATE SKIP LOCKED`.
+3. Change its status to `running`.
+4. Increment its attempt count.
+5. Assign a fresh lease token and expiration.
+6. Commit.
+7. Perform extraction and summarisation outside the transaction.
+
+**Successful completion**
+
+The success transaction must:
+
+1. Lock the document.
+2. Verify that it is not deleting.
+3. Verify the worker's lease token.
+4. Save extracted content and summary.
+5. Mark the document completed.
+6. Set `completed_at`.
+7. Mark the job completed.
+8. Enforce five-document retention.
+9. Create cleanup jobs for documents that exceed retention.
+10. Commit atomically.
+
+**Failure**
+
+- Verify the current lease token.
+- Record the error.
+- Retry when attempts remain.
+- Mark the job and document failed when attempts are exhausted.
+- Clear the lease.
+- Prevent stale workers from updating the record.
+
+Expired running jobs are recovered in batches of up to 50.
+
+Jobs with no remaining attempts are marked failed rather than remaining stuck in `running`.
+
+## 4.6 document_cleanup_jobs
+
+Stores durable object-storage cleanup jobs.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `id` | UUID | No | `gen_random_uuid()` | Primary key |
+| `document_id` | UUID | No | None | Unique FK to `documents.id` |
+| `storage_key` | TEXT | No | None | Original object-storage key |
+| `attempts` | INTEGER | No | `0` | Number of cleanup attempts |
+| `available_at` | TIMESTAMPTZ | No | `now()` | Earliest eligible execution |
+| `last_error` | TEXT | Yes | NULL | Most recent cleanup error |
+| `status` | VARCHAR(20) | No | `queued` | Cleanup status |
+| `lease_expires_at` | TIMESTAMPTZ | Yes | NULL | Lease expiration |
+| `lease_token` | UUID | Yes | NULL | Worker fencing token |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+| `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
+
+**Indexes and constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (id)` |
+| Document uniqueness | Unique constraint on `document_id` |
+| Document relationship | FK `document_id` references `documents(id)` |
+| Status | CHECK status in `queued`, `running` |
+| Attempts | CHECK `attempts >= 0` |
+| Queued cleanup lookup | Partial index on `available_at` WHERE status is `queued` |
+| Running cleanup recovery | Partial index on `lease_expires_at` WHERE status is `running` |
+
+One cleanup job exists per document.
+
+The storage key is copied into the cleanup job so the deletion target remains available throughout the cleanup process.
+
+**Cleanup execution rules**
+
+| Concern | Decision |
+|---|---|
+| Default cleanup concurrency | 1 |
+| Retry policy | Indefinite |
+| Backoff base | 30 seconds |
+| Backoff maximum | 1 hour |
+| Jitter | Enabled |
+| Lease duration | 2 minutes |
+| Lease renewal | Every 30 seconds |
+| Recovery interval | 30 seconds |
+| Recovery batch size | Up to 50 |
+| Already absent object | Treated as successfully deleted |
+
+Cleanup jobs have no maximum attempt count.
+
+**Cleanup lifecycle**
+
+1. Mark the document `deleting`.
+2. Create a cleanup job in the same database transaction.
+3. Delete the original object from MinIO or S3 outside the database transaction.
+4. Start a new database transaction.
+5. Lock the cleanup job and verify the lease token.
+6. Delete `document_contents`.
+7. Delete `processing_jobs`.
+8. Delete `document_cleanup_jobs`.
+9. Delete `documents`.
+10. Commit.
+
+If object deletion fails, the document remains in the `deleting` state and cleanup is retried.
+
+If the database transaction fails after object deletion, the cleanup job remains available for recovery. An already-absent object is treated as successfully deleted.
+
+---
+
+# 5. Document retention
+
+The system retains a maximum of five completed documents per user account.
+
+| Rule | Behaviour |
+|---|---|
+| Maximum completed documents | 5 |
+| Scope | Per user account, across all devices |
+| Ordering | `completed_at DESC`, then `id DESC` |
+| Source of completion time | `completed_at` |
+| Oldest document after sixth completion | Permanently deleted |
+| Failed documents | Do not count |
+| Incomplete documents | Do not count |
+| Cleanup mechanism | Durable cleanup jobs |
+
+**Transactional enforcement**
+
+When a document completes:
+
+1. Begin a transaction.
+2. Lock the owning user row using `SELECT ... FOR UPDATE`.
+3. Verify that the document is not deleting.
+4. Verify that the worker holds the valid lease token.
+5. Save the extracted text and summary.
+6. Mark the document and job completed.
+7. Set `completed_at`.
+8. Identify completed documents exceeding the retention limit.
+9. Mark excess documents as `deleting`.
+10. Create cleanup jobs in the same transaction.
+11. Commit.
+
+The user-row lock serialises concurrent completion transactions so the retention limit cannot be exceeded.
+
+---
+
+# 6. Deletion and ownership
+
+Users can permanently delete their own documents.
+
+| Concern | Decision |
+|---|---|
+| Recycle bin | Not supported |
+| Restoration | Not supported |
+| User account deletion | Deferred |
+| Document ownership | Required |
+| Storage cleanup | Durable background process |
+| Database deletion | Explicit ordered transaction |
+
+All protected document operations must verify ownership.
+
+Every user sees only their own documents.
+
+User deletion is not part of the initial release.
+
+Active processing workers must not recreate deleted content. Workers must verify document state and lease ownership before committing results.
+
+---
+
+# 7. Database migrations
+
+| Concern | Decision |
+|---|---|
+| Tool | Goose |
+| Migration format | SQL |
+| Initial migration | `00001_initial_schema.sql` |
+| Migration structure | `Up` and `Down` |
+| Execution | Explicit CLI operation |
+| API startup | Does not run migrations |
+| Worker startup | Does not run migrations |
+| Development rollback | Allowed |
+| Production rollback | Avoid data-destructive rollback |
+| Production corrections | New forward migration |
+
+The initial migration creates all six tables in dependency order.
+
+Future schema changes must use separate versioned migrations.
+
+Before production migrations that could affect data:
+
+- Back up the database.
+- Test the migration on staging.
+- Verify the resulting schema.
+- Prefer corrective forward migrations in production.
+
+No ORM or automatic schema synchronisation is permitted.
+
+---
+
+# 8. PostgreSQL connection management
+
+| Concern | Decision |
+|---|---|
+| Go driver | `github.com/jackc/pgx/v5` |
+| Connection pool | `pgxpool` |
+| API pool | Independently managed |
+| Worker pool | Independently managed |
+| Database verification | Explicit connectivity check |
+| Shutdown | Gracefully close pool |
+
+Connection configuration is supplied through the existing central configuration package.
+
+Database connection URLs must never be logged with credentials or other sensitive information.
+
+---
+
+# 9. Worker and notification behaviour
+
+PostgreSQL is the durable source of truth for job state.
+
+`LISTEN/NOTIFY` may be used to wake workers when new jobs become available.
+
+However:
+
+- Notifications are not durable.
+- Workers must recover missed notifications.
+- Workers must inspect the jobs table.
+- Worker restarts must not lose jobs.
+- Job claiming must use `FOR UPDATE SKIP LOCKED`.
+
+The system must remain correct even when notifications are missed.
+
+---
+
+# 10. Rules for implementation agents
+
+All agents must follow these rules when working with database-related functionality.
+
+| Rule | Requirement |
+|---|---|
+| Schema changes | Must follow this specification |
+| New tables | Require explicit approval |
+| New columns | Require explicit approval |
+| Changed column types | Require explicit approval |
+| Changed constraints | Require explicit approval |
+| Changed relationships | Require explicit approval |
+| ORM introduction | Not permitted |
+| Automatic migrations | Not permitted |
+| Business logic in migrations | Not permitted |
+| Unapproved schema changes | Must be reported, not implemented |
+
+The frontend agent should treat this document as a database-domain reference, not permission to access PostgreSQL directly.
+
+The frontend communicates with the backend API. It must never connect directly to the database.
+
+The reviewer must use this document as a reference when reviewing schema migrations, database queries and lifecycle-related implementation.
+
+---
+
+# 11. Outstanding decisions
+
+The following details are not fully specified and must not be silently invented.
+
+| Item | Outstanding detail |
+|---|---|
+| AI acknowledgement columns | Confirm exact SQL types and constraints |
+| Source-reference JSONB | Final versioned JSON structure |
+| Session cleanup | Exact batch size |
+| Database pool sizing | Deployment-specific pool limits |
+| Job notification | Exact `LISTEN/NOTIFY` implementation |
+| Deployment | Production PostgreSQL hosting and operational configuration |
+
+These are not reasons to delay unrelated implementation work. Resolve each when the relevant feature is implemented.
+
+---
+
+# 12. Change management
+
+This document is the shared database design baseline.
+
+When an approved design changes:
+
+1. Discuss the proposed change.
+2. Obtain explicit approval.
+3. Update this document.
+4. Record the change in Git history.
+5. Implement the change through a new migration where necessary.
+6. Ensure affected agents use the updated version.
+
+No agent may silently treat an implementation preference as an approved database design change.
+
+**End of specification.**
