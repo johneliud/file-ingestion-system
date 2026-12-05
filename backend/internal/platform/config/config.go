@@ -16,12 +16,17 @@ const (
 	apiHostVariable     = "API_HOST"
 	apiPortVariable     = "API_PORT"
 	databaseURLVariable = "DATABASE_URL"
+	logLevelVariable    = "LOG_LEVEL"
+	logFormatVariable   = "LOG_FORMAT"
 
 	workerConcurrencyVariable = "WORKER_CONCURRENCY"
 
 	defaultAPIHost           = "0.0.0.0"
 	defaultAPIPort           = 8080
 	defaultWorkerConcurrency = 1
+	defaultLogLevel          = "INFO"
+	defaultLogFormatText     = "text"
+	defaultLogFormatJSON     = "json"
 )
 
 // DatabaseConfig contains the PostgreSQL connection settings.
@@ -29,10 +34,17 @@ type DatabaseConfig struct {
 	URL string
 }
 
+// LogConfig contains the shared logging settings.
+type LogConfig struct {
+	Level  string
+	Format string
+}
+
 // SharedConfig contains settings used by both the API and worker processes.
 type SharedConfig struct {
 	Environment string
 	Database    DatabaseConfig
+	Log         LogConfig
 }
 
 // APIConfig contains settings specific to the API process.
@@ -140,12 +152,45 @@ func loadShared() (SharedConfig, error) {
 		return SharedConfig{}, fmt.Errorf("%s must not be empty", databaseURLVariable)
 	}
 
+	logConfig, err := loadLogConfig(environment)
+	if err != nil {
+		return SharedConfig{}, err
+	}
+
 	return SharedConfig{
 		Environment: environment,
 		Database: DatabaseConfig{
 			URL: databaseURL,
 		},
+		Log: logConfig,
 	}, nil
+}
+
+func loadLogConfig(environment string) (LogConfig, error) {
+	level := defaultLogLevel
+	if value, ok := os.LookupEnv(logLevelVariable); ok {
+		level = strings.ToUpper(strings.TrimSpace(value))
+		switch level {
+		case "DEBUG", "INFO", "WARN", "ERROR":
+		default:
+			return LogConfig{}, fmt.Errorf("%s must be one of DEBUG, INFO, WARN, ERROR", logLevelVariable)
+		}
+	}
+
+	format := defaultLogFormatText
+	if strings.EqualFold(environment, "production") {
+		format = defaultLogFormatJSON
+	}
+	if value, ok := os.LookupEnv(logFormatVariable); ok {
+		format = strings.ToLower(strings.TrimSpace(value))
+		switch format {
+		case defaultLogFormatText, defaultLogFormatJSON:
+		default:
+			return LogConfig{}, fmt.Errorf("%s must be one of text, json", logFormatVariable)
+		}
+	}
+
+	return LogConfig{Level: level, Format: format}, nil
 }
 
 func loadEnvFile(path string) error {

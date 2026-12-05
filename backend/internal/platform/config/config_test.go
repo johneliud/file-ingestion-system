@@ -38,6 +38,12 @@ func TestLoadAPI(t *testing.T) {
 		if got.Shared.Database.URL != testDatabaseURL {
 			t.Errorf("Database.URL = %q, want %q", got.Shared.Database.URL, testDatabaseURL)
 		}
+		if got.Shared.Log.Level != defaultLogLevel {
+			t.Errorf("Log.Level = %q, want %q", got.Shared.Log.Level, defaultLogLevel)
+		}
+		if got.Shared.Log.Format != defaultLogFormatText {
+			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatText)
+		}
 		if got.Host != defaultAPIHost {
 			t.Errorf("Host = %q, want %q", got.Host, defaultAPIHost)
 		}
@@ -123,6 +129,12 @@ func TestLoadWorker(t *testing.T) {
 		if got.Shared.Database.URL != testDatabaseURL {
 			t.Errorf("Database.URL = %q, want %q", got.Shared.Database.URL, testDatabaseURL)
 		}
+		if got.Shared.Log.Level != defaultLogLevel {
+			t.Errorf("Log.Level = %q, want %q", got.Shared.Log.Level, defaultLogLevel)
+		}
+		if got.Shared.Log.Format != defaultLogFormatText {
+			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatText)
+		}
 		if got.Concurrency != defaultWorkerConcurrency {
 			t.Errorf("Concurrency = %d, want %d", got.Concurrency, defaultWorkerConcurrency)
 		}
@@ -154,11 +166,68 @@ func TestLoadWorker(t *testing.T) {
 	})
 }
 
+func TestLoadLoggingConfig(t *testing.T) {
+	clearConfigEnvironment(t)
+
+	t.Run("uses JSON format by default in production", func(t *testing.T) {
+		setRequiredEnvironment(t, "production")
+
+		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		if got.Shared.Log.Format != defaultLogFormatJSON {
+			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatJSON)
+		}
+	})
+
+	t.Run("loads supplied values", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+		t.Setenv(logLevelVariable, "debug")
+		t.Setenv(logFormatVariable, "JSON")
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Shared.Log.Level != "DEBUG" {
+			t.Errorf("Log.Level = %q, want %q", got.Shared.Log.Level, "DEBUG")
+		}
+		if got.Shared.Log.Format != defaultLogFormatJSON {
+			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatJSON)
+		}
+	})
+
+	t.Run("rejects invalid values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "unsupported level", key: logLevelVariable, value: "TRACE", want: "LOG_LEVEL must be one of DEBUG, INFO, WARN, ERROR"},
+			{name: "empty level", key: logLevelVariable, value: "", want: "LOG_LEVEL must be one of DEBUG, INFO, WARN, ERROR"},
+			{name: "unsupported format", key: logFormatVariable, value: "xml", want: "LOG_FORMAT must be one of text, json"},
+			{name: "empty format", key: logFormatVariable, value: "", want: "LOG_FORMAT must be one of text, json"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				setRequiredEnvironment(t, "test")
+				t.Setenv(tt.key, tt.value)
+
+				_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.want)
+			})
+		}
+	})
+}
+
 func TestLoadEnvFile(t *testing.T) {
 	clearConfigEnvironment(t)
 
 	t.Run("loads values when environment variables are not set", func(t *testing.T) {
-		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\n")
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nLOG_LEVEL=WARN\nLOG_FORMAT=json\n")
 
 		got, err := loadAPI(envFile)
 		if err != nil {
@@ -170,16 +239,24 @@ func TestLoadEnvFile(t *testing.T) {
 		if got.Shared.Database.URL != "postgres://from-file/file_ingestion" {
 			t.Errorf("Database.URL = %q, want value from env file", got.Shared.Database.URL)
 		}
+		if got.Shared.Log.Level != "WARN" {
+			t.Errorf("Log.Level = %q, want %q", got.Shared.Log.Level, "WARN")
+		}
+		if got.Shared.Log.Format != defaultLogFormatJSON {
+			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatJSON)
+		}
 		if got.Port != 9090 {
 			t.Errorf("Port = %d, want %d", got.Port, 9090)
 		}
 	})
 
 	t.Run("process environment takes precedence", func(t *testing.T) {
-		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\n")
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nLOG_LEVEL=WARN\nLOG_FORMAT=json\n")
 		t.Setenv(environmentVariable, "from-process")
 		t.Setenv(apiPortVariable, "8081")
 		t.Setenv(databaseURLVariable, "postgres://from-process/file_ingestion")
+		t.Setenv(logLevelVariable, "ERROR")
+		t.Setenv(logFormatVariable, "text")
 
 		got, err := loadAPI(envFile)
 		if err != nil {
@@ -190,6 +267,12 @@ func TestLoadEnvFile(t *testing.T) {
 		}
 		if got.Shared.Database.URL != "postgres://from-process/file_ingestion" {
 			t.Errorf("Database.URL = %q, want value from process environment", got.Shared.Database.URL)
+		}
+		if got.Shared.Log.Level != "ERROR" {
+			t.Errorf("Log.Level = %q, want %q", got.Shared.Log.Level, "ERROR")
+		}
+		if got.Shared.Log.Format != defaultLogFormatText {
+			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatText)
 		}
 		if got.Port != 8081 {
 			t.Errorf("Port = %d, want %d", got.Port, 8081)
@@ -220,6 +303,8 @@ func clearConfigEnvironment(t *testing.T) {
 		apiHostVariable,
 		apiPortVariable,
 		databaseURLVariable,
+		logLevelVariable,
+		logFormatVariable,
 		workerConcurrencyVariable,
 	} {
 		key := key
