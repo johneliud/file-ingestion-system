@@ -15,6 +15,7 @@ const (
 	environmentVariable = "APP_ENV"
 	apiHostVariable     = "API_HOST"
 	apiPortVariable     = "API_PORT"
+	databaseURLVariable = "DATABASE_URL"
 
 	workerConcurrencyVariable = "WORKER_CONCURRENCY"
 
@@ -23,9 +24,15 @@ const (
 	defaultWorkerConcurrency = 1
 )
 
+// DatabaseConfig contains the PostgreSQL connection settings.
+type DatabaseConfig struct {
+	URL string
+}
+
 // SharedConfig contains settings used by both the API and worker processes.
 type SharedConfig struct {
 	Environment string
+	Database    DatabaseConfig
 }
 
 // APIConfig contains settings specific to the API process.
@@ -123,12 +130,34 @@ func loadShared() (SharedConfig, error) {
 		return SharedConfig{}, fmt.Errorf("%s must not be empty", environmentVariable)
 	}
 
-	return SharedConfig{Environment: environment}, nil
+	databaseURL, ok := os.LookupEnv(databaseURLVariable)
+	if !ok {
+		return SharedConfig{}, fmt.Errorf("%s is required", databaseURLVariable)
+	}
+
+	databaseURL = strings.TrimSpace(databaseURL)
+	if databaseURL == "" {
+		return SharedConfig{}, fmt.Errorf("%s must not be empty", databaseURLVariable)
+	}
+
+	return SharedConfig{
+		Environment: environment,
+		Database: DatabaseConfig{
+			URL: databaseURL,
+		},
+	}, nil
 }
 
 func loadEnvFile(path string) error {
-	if err := godotenv.Load(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("load environment file %q: %w", path, err)
+	if err := godotenv.Load(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		if _, ok := errors.AsType[*fs.PathError](err); ok {
+			return fmt.Errorf("load environment file %q: could not read file", path)
+		}
+		return fmt.Errorf("load environment file %q: invalid format", path)
 	}
 	return nil
 }

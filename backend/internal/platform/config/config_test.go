@@ -8,6 +8,8 @@ import (
 	"testing"
 )
 
+const testDatabaseURL = "postgres://localhost/file_ingestion?sslmode=disable"
+
 func TestLoadAPI(t *testing.T) {
 	clearConfigEnvironment(t)
 
@@ -16,8 +18,15 @@ func TestLoadAPI(t *testing.T) {
 		assertErrorContains(t, err, "APP_ENV is required")
 	})
 
-	t.Run("uses defaults", func(t *testing.T) {
+	t.Run("requires database URL", func(t *testing.T) {
 		t.Setenv(environmentVariable, "test")
+
+		_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		assertErrorContains(t, err, "DATABASE_URL is required")
+	})
+
+	t.Run("uses defaults", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
 
 		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
 		if err != nil {
@@ -25,6 +34,9 @@ func TestLoadAPI(t *testing.T) {
 		}
 		if got.Shared.Environment != "test" {
 			t.Errorf("Environment = %q, want %q", got.Shared.Environment, "test")
+		}
+		if got.Shared.Database.URL != testDatabaseURL {
+			t.Errorf("Database.URL = %q, want %q", got.Shared.Database.URL, testDatabaseURL)
 		}
 		if got.Host != defaultAPIHost {
 			t.Errorf("Host = %q, want %q", got.Host, defaultAPIHost)
@@ -35,7 +47,7 @@ func TestLoadAPI(t *testing.T) {
 	})
 
 	t.Run("loads supplied values", func(t *testing.T) {
-		t.Setenv(environmentVariable, "production")
+		setRequiredEnvironment(t, "production")
 		t.Setenv(apiHostVariable, "127.0.0.1")
 		t.Setenv(apiPortVariable, "1024")
 
@@ -54,7 +66,7 @@ func TestLoadAPI(t *testing.T) {
 	t.Run("accepts boundary ports", func(t *testing.T) {
 		for _, port := range []int{1024, 65535} {
 			t.Run(strconv.Itoa(port), func(t *testing.T) {
-				t.Setenv(environmentVariable, "test")
+				setRequiredEnvironment(t, "test")
 				t.Setenv(apiPortVariable, strconv.Itoa(port))
 
 				got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
@@ -83,7 +95,7 @@ func TestLoadAPI(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				t.Setenv(environmentVariable, "test")
+				setRequiredEnvironment(t, "test")
 				t.Setenv(tt.key, tt.value)
 
 				_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
@@ -102,11 +114,14 @@ func TestLoadWorker(t *testing.T) {
 	})
 
 	t.Run("uses default concurrency", func(t *testing.T) {
-		t.Setenv(environmentVariable, "test")
+		setRequiredEnvironment(t, "test")
 
 		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
 		if err != nil {
 			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Shared.Database.URL != testDatabaseURL {
+			t.Errorf("Database.URL = %q, want %q", got.Shared.Database.URL, testDatabaseURL)
 		}
 		if got.Concurrency != defaultWorkerConcurrency {
 			t.Errorf("Concurrency = %d, want %d", got.Concurrency, defaultWorkerConcurrency)
@@ -114,7 +129,7 @@ func TestLoadWorker(t *testing.T) {
 	})
 
 	t.Run("loads supplied concurrency", func(t *testing.T) {
-		t.Setenv(environmentVariable, "test")
+		setRequiredEnvironment(t, "test")
 		t.Setenv(workerConcurrencyVariable, "4")
 
 		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
@@ -129,7 +144,7 @@ func TestLoadWorker(t *testing.T) {
 	t.Run("rejects invalid concurrency", func(t *testing.T) {
 		for _, value := range []string{"0", "-1", "many"} {
 			t.Run(value, func(t *testing.T) {
-				t.Setenv(environmentVariable, "test")
+				setRequiredEnvironment(t, "test")
 				t.Setenv(workerConcurrencyVariable, value)
 
 				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
@@ -143,7 +158,7 @@ func TestLoadEnvFile(t *testing.T) {
 	clearConfigEnvironment(t)
 
 	t.Run("loads values when environment variables are not set", func(t *testing.T) {
-		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\n")
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\n")
 
 		got, err := loadAPI(envFile)
 		if err != nil {
@@ -152,15 +167,19 @@ func TestLoadEnvFile(t *testing.T) {
 		if got.Shared.Environment != "from-file" {
 			t.Errorf("Environment = %q, want %q", got.Shared.Environment, "from-file")
 		}
+		if got.Shared.Database.URL != "postgres://from-file/file_ingestion" {
+			t.Errorf("Database.URL = %q, want value from env file", got.Shared.Database.URL)
+		}
 		if got.Port != 9090 {
 			t.Errorf("Port = %d, want %d", got.Port, 9090)
 		}
 	})
 
 	t.Run("process environment takes precedence", func(t *testing.T) {
-		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\n")
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\n")
 		t.Setenv(environmentVariable, "from-process")
 		t.Setenv(apiPortVariable, "8081")
+		t.Setenv(databaseURLVariable, "postgres://from-process/file_ingestion")
 
 		got, err := loadAPI(envFile)
 		if err != nil {
@@ -169,16 +188,28 @@ func TestLoadEnvFile(t *testing.T) {
 		if got.Shared.Environment != "from-process" {
 			t.Errorf("Environment = %q, want %q", got.Shared.Environment, "from-process")
 		}
+		if got.Shared.Database.URL != "postgres://from-process/file_ingestion" {
+			t.Errorf("Database.URL = %q, want value from process environment", got.Shared.Database.URL)
+		}
 		if got.Port != 8081 {
 			t.Errorf("Port = %d, want %d", got.Port, 8081)
 		}
 	})
 
-	t.Run("returns malformed file error", func(t *testing.T) {
-		envFile := writeEnvFile(t, "not valid dotenv content\n")
+	t.Run("sanitizes malformed file error", func(t *testing.T) {
+		const secret = "super-secret-password"
+		envFile := writeEnvFile(t, "DATABASE_URL=\"postgres://user:"+secret+"@localhost/file_ingestion\n")
 
 		_, err := loadAPI(envFile)
-		assertErrorContains(t, err, "load environment file")
+		assertErrorContains(t, err, "invalid format")
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error exposed connection secret: %q", err)
+		}
+	})
+
+	t.Run("reports unreadable file separately", func(t *testing.T) {
+		_, err := loadAPI(t.TempDir())
+		assertErrorContains(t, err, "could not read file")
 	})
 }
 
@@ -188,6 +219,7 @@ func clearConfigEnvironment(t *testing.T) {
 		environmentVariable,
 		apiHostVariable,
 		apiPortVariable,
+		databaseURLVariable,
 		workerConcurrencyVariable,
 	} {
 		key := key
@@ -203,6 +235,12 @@ func clearConfigEnvironment(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setRequiredEnvironment(t *testing.T, environment string) {
+	t.Helper()
+	t.Setenv(environmentVariable, environment)
+	t.Setenv(databaseURLVariable, testDatabaseURL)
 }
 
 func writeEnvFile(t *testing.T, content string) string {
