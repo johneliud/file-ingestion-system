@@ -86,8 +86,6 @@ built binaries when you rely on the graceful shutdown sequence.
 | `GET /health/live`  | Reports that the process is alive. Does not use the database.               |
 | `GET /health/ready` | Reports readiness by checking PostgreSQL connectivity. Answers 503 when the database is unavailable. |
 
-Both endpoints work without the `API-Version` request header.
-
 ## Testing
 
 ```bash
