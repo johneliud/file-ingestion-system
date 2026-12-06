@@ -94,6 +94,7 @@ func (a *Application) Run(ctx context.Context) error {
 		case err := <-serverResult:
 			runError = err
 		case <-shutdownContext.Done():
+			runError = errors.Join(runError, errors.New("HTTP server did not stop before the shutdown deadline"))
 		}
 	}
 

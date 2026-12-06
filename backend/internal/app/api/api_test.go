@@ -171,6 +171,25 @@ func TestShutdownClosesThePoolAfterTheHTTPDeadline(t *testing.T) {
 	}
 }
 
+func TestRunReportsServerThatDidNotStop(t *testing.T) {
+	server := newStubServer()
+	server.keepRunning = true
+	t.Cleanup(func() { close(server.release) })
+	app := newTestApplication(t, io.Discard, server, func() {})
+	app.shutdownTimeout = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := app.Run(ctx)
+	if err == nil {
+		t.Fatal("Run() error = nil, want server error")
+	}
+	if !strings.Contains(err.Error(), "HTTP server did not stop before the shutdown deadline") {
+		t.Errorf("Run() error = %v, want server error", err)
+	}
+}
+
 func TestShutdownHonorsDeadline(t *testing.T) {
 	release := make(chan struct{})
 	finished := make(chan struct{})
@@ -276,22 +295,29 @@ type stubServer struct {
 	runError          error
 	runErrorAfterStop error
 	onShutdown        func(ctx context.Context) error
+	keepRunning       bool
 	stop              chan struct{}
+	release           chan struct{}
 	shutdownOnce      sync.Once
 	shutdownMu        sync.Mutex
 	shutdownHit       bool
 }
 
 func newStubServer() *stubServer {
-	return &stubServer{stop: make(chan struct{})}
+	return &stubServer{stop: make(chan struct{}), release: make(chan struct{})}
 }
 
 func (s *stubServer) Run() error {
 	if s.runError != nil {
 		return s.runError
 	}
-	<-s.stop
-	return s.runErrorAfterStop
+
+	select {
+	case <-s.stop:
+		return s.runErrorAfterStop
+	case <-s.release:
+		return nil
+	}
 }
 
 func (s *stubServer) Shutdown(ctx context.Context) error {
@@ -304,7 +330,9 @@ func (s *stubServer) Shutdown(ctx context.Context) error {
 		err = s.onShutdown(ctx)
 	}
 
-	s.shutdownOnce.Do(func() { close(s.stop) })
+	if !s.keepRunning {
+		s.shutdownOnce.Do(func() { close(s.stop) })
+	}
 	return err
 }
 
