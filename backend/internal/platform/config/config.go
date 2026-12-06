@@ -7,26 +7,29 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
 
 const (
-	environmentVariable = "APP_ENV"
-	apiHostVariable     = "API_HOST"
-	apiPortVariable     = "API_PORT"
-	databaseURLVariable = "DATABASE_URL"
-	logLevelVariable    = "LOG_LEVEL"
-	logFormatVariable   = "LOG_FORMAT"
+	environmentVariable        = "APP_ENV"
+	apiHostVariable            = "API_HOST"
+	apiPortVariable            = "API_PORT"
+	apiShutdownTimeoutVariable = "API_SHUTDOWN_TIMEOUT"
+	databaseURLVariable        = "DATABASE_URL"
+	logLevelVariable           = "LOG_LEVEL"
+	logFormatVariable          = "LOG_FORMAT"
 
 	workerConcurrencyVariable = "WORKER_CONCURRENCY"
 
-	defaultAPIHost           = "0.0.0.0"
-	defaultAPIPort           = 8080
-	defaultWorkerConcurrency = 1
-	defaultLogLevel          = "INFO"
-	defaultLogFormatText     = "text"
-	defaultLogFormatJSON     = "json"
+	defaultAPIHost            = "0.0.0.0"
+	defaultAPIPort            = 8080
+	defaultAPIShutdownTimeout = 30 * time.Second
+	defaultWorkerConcurrency  = 1
+	defaultLogLevel           = "INFO"
+	defaultLogFormatText      = "text"
+	defaultLogFormatJSON      = "json"
 )
 
 // DatabaseConfig contains the PostgreSQL connection settings.
@@ -49,9 +52,10 @@ type SharedConfig struct {
 
 // APIConfig contains settings specific to the API process.
 type APIConfig struct {
-	Shared SharedConfig
-	Host   string
-	Port   int
+	Shared          SharedConfig
+	Host            string
+	Port            int
+	ShutdownTimeout time.Duration
 }
 
 // WorkerConfig contains settings specific to the worker process.
@@ -100,10 +104,19 @@ func loadAPI(envFile string) (APIConfig, error) {
 		}
 	}
 
+	shutdownTimeout := defaultAPIShutdownTimeout
+	if value, ok := os.LookupEnv(apiShutdownTimeoutVariable); ok {
+		shutdownTimeout, err = time.ParseDuration(strings.TrimSpace(value))
+		if err != nil || shutdownTimeout <= 0 {
+			return APIConfig{}, fmt.Errorf("%s must be a positive duration", apiShutdownTimeoutVariable)
+		}
+	}
+
 	return APIConfig{
-		Shared: shared,
-		Host:   host,
-		Port:   port,
+		Shared:          shared,
+		Host:            host,
+		Port:            port,
+		ShutdownTimeout: shutdownTimeout,
 	}, nil
 }
 
