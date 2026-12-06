@@ -47,9 +47,9 @@ func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck) *Serve
 	}
 }
 
-// Addr returns the address the server listens on. It returns the configured
+// addr returns the address the server listens on. It returns the configured
 // address until the server bound its listener.
-func (s *Server) Addr() string {
+func (s *Server) addr() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 

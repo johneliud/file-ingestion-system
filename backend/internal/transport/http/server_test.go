@@ -18,7 +18,7 @@ import (
 )
 
 func TestLiveEndpoint(t *testing.T) {
-	engine := newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error {
+	engine := newTestEngine(t, func(ctx context.Context) error {
 		t.Error("readiness check must not be called by the liveness endpoint")
 		return nil
 	})
@@ -37,7 +37,7 @@ func TestLiveEndpoint(t *testing.T) {
 
 func TestReadyEndpoint(t *testing.T) {
 	t.Run("reports ready when the database is reachable", func(t *testing.T) {
-		engine := newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error {
+		engine := newTestEngine(t, func(ctx context.Context) error {
 			return nil
 		})
 
@@ -54,7 +54,7 @@ func TestReadyEndpoint(t *testing.T) {
 	})
 
 	t.Run("reports not ready without exposing internal errors", func(t *testing.T) {
-		engine := newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error {
+		engine := newTestEngine(t, func(ctx context.Context) error {
 			return errors.New("verify database connectivity: connection refused")
 		})
 
@@ -76,7 +76,7 @@ func TestReadyEndpoint(t *testing.T) {
 }
 
 func TestHealthEndpointsRequireNoAPIVersionHeader(t *testing.T) {
-	engine := newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error {
+	engine := newTestEngine(t, func(ctx context.Context) error {
 		return nil
 	})
 
@@ -93,7 +93,7 @@ func TestHealthEndpointsRequireNoAPIVersionHeader(t *testing.T) {
 
 func TestServerSettings(t *testing.T) {
 	cfg := testConfig(t)
-	server := New(cfg, testLogger(t), func(ctx context.Context) error { return nil })
+	server := newTestServer(t, cfg, func(ctx context.Context) error { return nil })
 
 	if server.server.Addr != cfg.Address() {
 		t.Errorf("Addr = %q, want %q", server.server.Addr, cfg.Address())
@@ -117,7 +117,7 @@ func TestServerServesAndShutsDownGracefully(t *testing.T) {
 	cfg.Host = "127.0.0.1"
 	cfg.Port = 0
 
-	server := New(cfg, testLogger(t), func(ctx context.Context) error { return nil })
+	server := newTestServer(t, cfg, func(ctx context.Context) error { return nil })
 
 	runResult := make(chan error, 1)
 	go func() {
@@ -156,7 +156,7 @@ func TestServerForceClosesConnectionsAfterDeadline(t *testing.T) {
 	cfg.Host = "127.0.0.1"
 	cfg.Port = 0
 
-	server := New(cfg, testLogger(t), func(ctx context.Context) error { return nil })
+	server := newTestServer(t, cfg, func(ctx context.Context) error { return nil })
 
 	release := make(chan struct{})
 	started := make(chan struct{})
@@ -239,6 +239,24 @@ func TestSetMode(t *testing.T) {
 	}
 }
 
+func newTestServer(t *testing.T, cfg config.APIConfig, check func(ctx context.Context) error) *Server {
+	t.Helper()
+
+	previous := gin.Mode()
+	t.Cleanup(func() { gin.SetMode(previous) })
+
+	return New(cfg, testLogger(t), check)
+}
+
+func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Engine {
+	t.Helper()
+
+	previous := gin.Mode()
+	t.Cleanup(func() { gin.SetMode(previous) })
+
+	return newEngine(testConfig(t), testLogger(t), check)
+}
+
 func testConfig(t *testing.T) config.APIConfig {
 	t.Helper()
 
@@ -272,7 +290,7 @@ func waitForAddress(t *testing.T, server *Server, configured string) string {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		address := server.Addr()
+		address := server.addr()
 		if address != configured {
 			return address
 		}
