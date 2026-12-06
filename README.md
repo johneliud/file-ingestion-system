@@ -22,10 +22,21 @@ A file ingestion platform built with **Go** and **Angular**.
 
 ### Backend
 
+The backend consists of two independently runnable processes. Start the API:
+
 ```bash
 cd backend
-go run ./cmd
+go run ./cmd/api
 ```
+
+Start the worker in a separate terminal:
+
+```bash
+cd backend
+go run ./cmd/worker
+```
+
+Both processes require the `APP_ENV` and `DATABASE_URL` environment variables (a `.env` file in `backend/` is loaded automatically).
 
 ### Frontend
 
