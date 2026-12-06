@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -13,23 +14,27 @@ import (
 )
 
 const (
-	environmentVariable        = "APP_ENV"
-	apiHostVariable            = "API_HOST"
-	apiPortVariable            = "API_PORT"
-	apiShutdownTimeoutVariable = "API_SHUTDOWN_TIMEOUT"
-	databaseURLVariable        = "DATABASE_URL"
-	logLevelVariable           = "LOG_LEVEL"
-	logFormatVariable          = "LOG_FORMAT"
+	environmentVariable          = "APP_ENV"
+	apiHostVariable              = "API_HOST"
+	apiPortVariable              = "API_PORT"
+	apiReadHeaderTimeoutVariable = "API_READ_HEADER_TIMEOUT"
+	apiIdleTimeoutVariable       = "API_IDLE_TIMEOUT"
+	apiShutdownTimeoutVariable   = "API_SHUTDOWN_TIMEOUT"
+	databaseURLVariable          = "DATABASE_URL"
+	logLevelVariable             = "LOG_LEVEL"
+	logFormatVariable            = "LOG_FORMAT"
 
 	workerConcurrencyVariable = "WORKER_CONCURRENCY"
 
-	defaultAPIHost            = "0.0.0.0"
-	defaultAPIPort            = 8080
-	defaultAPIShutdownTimeout = 30 * time.Second
-	defaultWorkerConcurrency  = 1
-	defaultLogLevel           = "INFO"
-	defaultLogFormatText      = "text"
-	defaultLogFormatJSON      = "json"
+	defaultAPIHost              = "0.0.0.0"
+	defaultAPIPort              = 8080
+	defaultAPIReadHeaderTimeout = 5 * time.Second
+	defaultAPIIdleTimeout       = 2 * time.Minute
+	defaultAPIShutdownTimeout   = 30 * time.Second
+	defaultWorkerConcurrency    = 1
+	defaultLogLevel             = "INFO"
+	defaultLogFormatText        = "text"
+	defaultLogFormatJSON        = "json"
 )
 
 // DatabaseConfig contains the PostgreSQL connection settings.
@@ -52,10 +57,17 @@ type SharedConfig struct {
 
 // APIConfig contains settings specific to the API process.
 type APIConfig struct {
-	Shared          SharedConfig
-	Host            string
-	Port            int
-	ShutdownTimeout time.Duration
+	Shared            SharedConfig
+	Host              string
+	Port              int
+	ReadHeaderTimeout time.Duration
+	IdleTimeout       time.Duration
+	ShutdownTimeout   time.Duration
+}
+
+// Address returns the HTTP listen address of the API process.
+func (c APIConfig) Address() string {
+	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 }
 
 // WorkerConfig contains settings specific to the worker process.
@@ -104,6 +116,22 @@ func loadAPI(envFile string) (APIConfig, error) {
 		}
 	}
 
+	readHeaderTimeout := defaultAPIReadHeaderTimeout
+	if value, ok := os.LookupEnv(apiReadHeaderTimeoutVariable); ok {
+		readHeaderTimeout, err = time.ParseDuration(strings.TrimSpace(value))
+		if err != nil || readHeaderTimeout <= 0 {
+			return APIConfig{}, fmt.Errorf("%s must be a positive duration", apiReadHeaderTimeoutVariable)
+		}
+	}
+
+	idleTimeout := defaultAPIIdleTimeout
+	if value, ok := os.LookupEnv(apiIdleTimeoutVariable); ok {
+		idleTimeout, err = time.ParseDuration(strings.TrimSpace(value))
+		if err != nil || idleTimeout <= 0 {
+			return APIConfig{}, fmt.Errorf("%s must be a positive duration", apiIdleTimeoutVariable)
+		}
+	}
+
 	shutdownTimeout := defaultAPIShutdownTimeout
 	if value, ok := os.LookupEnv(apiShutdownTimeoutVariable); ok {
 		shutdownTimeout, err = time.ParseDuration(strings.TrimSpace(value))
@@ -113,10 +141,12 @@ func loadAPI(envFile string) (APIConfig, error) {
 	}
 
 	return APIConfig{
-		Shared:          shared,
-		Host:            host,
-		Port:            port,
-		ShutdownTimeout: shutdownTimeout,
+		Shared:            shared,
+		Host:              host,
+		Port:              port,
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+		ShutdownTimeout:   shutdownTimeout,
 	}, nil
 }
 
