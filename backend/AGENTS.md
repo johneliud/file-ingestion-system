@@ -9,11 +9,12 @@ The Go module is located in this directory:
 
 `github.com/johneliud/file-ingestion-system/backend`
 
-The current application entry point is:
+The current application entry points are:
 
-`cmd/main.go`
+`cmd/api/main.go` — API process
+`cmd/worker/main.go` — worker process
 
-Do not move or restructure the entry point without approval.
+Do not move or restructure the entry points without approval.
 
 ## 2. Go Practices
 
