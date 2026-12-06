@@ -51,6 +51,12 @@ func TestLoadAPI(t *testing.T) {
 		if got.Port != defaultAPIPort {
 			t.Errorf("Port = %d, want %d", got.Port, defaultAPIPort)
 		}
+		if got.ReadHeaderTimeout != defaultAPIReadHeaderTimeout {
+			t.Errorf("ReadHeaderTimeout = %s, want %s", got.ReadHeaderTimeout, defaultAPIReadHeaderTimeout)
+		}
+		if got.IdleTimeout != defaultAPIIdleTimeout {
+			t.Errorf("IdleTimeout = %s, want %s", got.IdleTimeout, defaultAPIIdleTimeout)
+		}
 		if got.ShutdownTimeout != defaultAPIShutdownTimeout {
 			t.Errorf("ShutdownTimeout = %s, want %s", got.ShutdownTimeout, defaultAPIShutdownTimeout)
 		}
@@ -60,6 +66,8 @@ func TestLoadAPI(t *testing.T) {
 		setRequiredEnvironment(t, "production")
 		t.Setenv(apiHostVariable, "127.0.0.1")
 		t.Setenv(apiPortVariable, "1024")
+		t.Setenv(apiReadHeaderTimeoutVariable, "10s")
+		t.Setenv(apiIdleTimeoutVariable, "90s")
 		t.Setenv(apiShutdownTimeoutVariable, "45s")
 
 		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
@@ -72,8 +80,17 @@ func TestLoadAPI(t *testing.T) {
 		if got.Port != 1024 {
 			t.Errorf("Port = %d, want %d", got.Port, 1024)
 		}
+		if got.ReadHeaderTimeout != 10*time.Second {
+			t.Errorf("ReadHeaderTimeout = %s, want %s", got.ReadHeaderTimeout, 10*time.Second)
+		}
+		if got.IdleTimeout != 90*time.Second {
+			t.Errorf("IdleTimeout = %s, want %s", got.IdleTimeout, 90*time.Second)
+		}
 		if got.ShutdownTimeout != 45*time.Second {
 			t.Errorf("ShutdownTimeout = %s, want %s", got.ShutdownTimeout, 45*time.Second)
+		}
+		if got.Address() != "127.0.0.1:1024" {
+			t.Errorf("Address() = %q, want %q", got.Address(), "127.0.0.1:1024")
 		}
 	})
 
@@ -105,6 +122,10 @@ func TestLoadAPI(t *testing.T) {
 			{name: "non-numeric port", key: apiPortVariable, value: "http", want: "API_PORT must be an integer between 1024 and 65535"},
 			{name: "port below range", key: apiPortVariable, value: "1023", want: "API_PORT must be an integer between 1024 and 65535"},
 			{name: "port above range", key: apiPortVariable, value: "65536", want: "API_PORT must be an integer between 1024 and 65535"},
+			{name: "invalid read header timeout", key: apiReadHeaderTimeoutVariable, value: "soon", want: "API_READ_HEADER_TIMEOUT must be a positive duration"},
+			{name: "zero read header timeout", key: apiReadHeaderTimeoutVariable, value: "0s", want: "API_READ_HEADER_TIMEOUT must be a positive duration"},
+			{name: "invalid idle timeout", key: apiIdleTimeoutVariable, value: "soon", want: "API_IDLE_TIMEOUT must be a positive duration"},
+			{name: "negative idle timeout", key: apiIdleTimeoutVariable, value: "-1s", want: "API_IDLE_TIMEOUT must be a positive duration"},
 			{name: "invalid shutdown timeout", key: apiShutdownTimeoutVariable, value: "soon", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
 			{name: "zero shutdown timeout", key: apiShutdownTimeoutVariable, value: "0s", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
 			{name: "negative shutdown timeout", key: apiShutdownTimeoutVariable, value: "-1s", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
@@ -313,6 +334,8 @@ func clearConfigEnvironment(t *testing.T) {
 		environmentVariable,
 		apiHostVariable,
 		apiPortVariable,
+		apiReadHeaderTimeoutVariable,
+		apiIdleTimeoutVariable,
 		apiShutdownTimeoutVariable,
 		databaseURLVariable,
 		logLevelVariable,
