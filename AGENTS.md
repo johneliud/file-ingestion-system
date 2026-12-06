@@ -1,4 +1,3 @@
-
 # Project Engineering Guidelines
 
 ## 1. Project Principles
@@ -23,12 +22,11 @@ The repository is organized as follows:
 
 - `backend/`: Go application.
 - `frontend/`: Angular application.
-- `.github/`: GitHub workflows and repository configuration.
-- `.opencode/`: Agent configurations and operating modes.
+- `docs/`: Application documentation
 
 Each application is independently maintained within this repository.
 
-Respect the ownership and responsibilities defined in the relevant nested AGENTS.md files.
+Respect the ownership and responsibilities defined in the relevant nested `AGENTS.md` files.
 
 ## 3. Implementation Workflow
 
@@ -36,11 +34,27 @@ All implementation work must be issue-driven.
 
 Before implementing a task:
 
-1. Read this file and the relevant nested AGENTS.md.
-2. Read the issue description and acceptance criteria.
+1. Read this file and the relevant nested `AGENTS.md`.
+2. Read the agreed task requirements and acceptance criteria.
 3. Inspect the existing implementation and relevant tests.
 4. Identify the exact files and behaviour affected.
 5. Explain any ambiguity or architectural decision that needs approval.
+
+### GitHub Issue Management
+
+Before implementation, the responsible implementation agent must:
+
+1. Search existing issues using `gh issue list --state all --search "ISSUE TITLE"`.
+2. If the agreed issue already exists, inspect it using `gh issue view ISSUE_NUMBER`.
+3. If it does not exist, write the complete agreed specification to a temporary Markdown file and create the issue using `gh issue create --title "TITLE" --body-file /tmp/issue-XXX.md`.
+4. Report the issue number and URL before starting implementation.
+
+When creating an issue:
+
+- Use the agreed issue title without an issue-number prefix.
+- Include the complete agreed requirements and acceptance criteria.
+- Do not invent requirements or expand the approved scope.
+- GitHub assigns the issue number; do not attempt to predict it.
 
 Implementation must remain within the approved issue scope.
 
@@ -85,18 +99,38 @@ When an implementation requires one of these decisions, explain the problem, ava
 
 ## 7. Collaboration and File Ownership
 
-The frontend and backend agents have separate write ownership.
+The frontend and backend agents have separate write ownership:
 
 - Frontend agent: `frontend/**`
 - Backend agent: `backend/**`
-- Shared files and root-level files require project owner approval.
+
+Repository-wide ownership rules:
+
 - Agents may read files outside their ownership boundaries.
 - No agent may modify another agent's owned files.
-- No agent may commit, push, merge, or rebase.
+- Shared files and root-level files require explicit project owner approval before modification.
+- If a task requires changes outside an agent's ownership, stop and request approval.
 
-If a task requires changes outside an agent's ownership, stop and request approval.
+## 8. Git Operations
 
-## 8. Code Review
+The project owner retains responsibility for all state-changing Git operations.
+
+Agents must not perform any state-changing Git operation, including but not limited to:
+
+- Creating, switching, or deleting branches.
+- Committing or amending commits.
+- Pushing or force-pushing.
+- Merging or rebasing.
+- Resetting or cherry-picking.
+- Reverting changes.
+- Stashing changes.
+- Any other operation that changes repository Git state.
+
+Agents may perform only explicitly permitted read-only Git inspections.
+
+Do not interpret permission to run shell commands, inspect the repository, or create GitHub issues as permission to modify Git repository state.
+
+## 9. Code Review
 
 Implementation is not considered accepted merely because it compiles or passes tests.
 
@@ -114,7 +148,7 @@ The reviewer is read-only and must not implement fixes.
 
 The project owner decides whether findings are accepted and whether changes can be committed.
 
-## 9. Completion Reports
+## 10. Completion Reports
 
 After completing an assigned issue, report:
 

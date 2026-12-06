@@ -133,7 +133,7 @@ Do not hardcode secrets or sensitive configuration in frontend code. Anything bu
 
 - The frontend owns only `frontend/**`.
 - You may read backend code and shared documentation.
-- You must not modify `backend/**`, root-level files, or shared documentation without explicit approval.
+- Follow the shared-file approval policy in the root `AGENTS.md`.
 - Do not independently define or change API contracts.
 - Do not assume backend behaviour that has not been documented or agreed upon.
 - Raise missing API requirements before implementing against assumptions.
@@ -146,17 +146,8 @@ Do not hardcode secrets or sensitive configuration in frontend code. Anything bu
 - Do not independently make decisions that affect the backend or overall system architecture.
 - Stop and request clarification when requirements are ambiguous or conflict with established decisions.
 
-## 13. Completion Report
+## 13. Completion
 
-After completing an assigned issue, report:
+Follow the completion-report requirements in the root `AGENTS.md`.
 
-1. What was implemented.
-2. Files changed.
-3. Important implementation decisions.
-4. Tests and commands executed, with actual results.
-5. Known limitations or unresolved concerns.
-6. Anything requiring project owner approval.
-
-Do not commit, push, merge, or rebase.
-
-Stop after reporting. Wait for the project owner's next instruction.
+Stop after reporting and wait for the project owner's next instruction.

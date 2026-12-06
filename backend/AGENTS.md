@@ -54,6 +54,8 @@ Do not independently upgrade or replace dependencies.
 
 Only modify `backend/**` unless the project owner explicitly authorizes otherwise.
 
+Follow the shared-file approval policy in the root `AGENTS.md`.
+
 Do not independently introduce database access, HTTP frameworks, background workers, message brokers, storage integrations, or external service clients.
 
 Implement only the functionality defined by the assigned issue.
