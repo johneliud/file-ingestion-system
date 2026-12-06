@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testDatabaseURL = "postgres://localhost/file_ingestion?sslmode=disable"
@@ -50,12 +51,16 @@ func TestLoadAPI(t *testing.T) {
 		if got.Port != defaultAPIPort {
 			t.Errorf("Port = %d, want %d", got.Port, defaultAPIPort)
 		}
+		if got.ShutdownTimeout != defaultAPIShutdownTimeout {
+			t.Errorf("ShutdownTimeout = %s, want %s", got.ShutdownTimeout, defaultAPIShutdownTimeout)
+		}
 	})
 
 	t.Run("loads supplied values", func(t *testing.T) {
 		setRequiredEnvironment(t, "production")
 		t.Setenv(apiHostVariable, "127.0.0.1")
 		t.Setenv(apiPortVariable, "1024")
+		t.Setenv(apiShutdownTimeoutVariable, "45s")
 
 		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
 		if err != nil {
@@ -66,6 +71,9 @@ func TestLoadAPI(t *testing.T) {
 		}
 		if got.Port != 1024 {
 			t.Errorf("Port = %d, want %d", got.Port, 1024)
+		}
+		if got.ShutdownTimeout != 45*time.Second {
+			t.Errorf("ShutdownTimeout = %s, want %s", got.ShutdownTimeout, 45*time.Second)
 		}
 	})
 
@@ -97,6 +105,9 @@ func TestLoadAPI(t *testing.T) {
 			{name: "non-numeric port", key: apiPortVariable, value: "http", want: "API_PORT must be an integer between 1024 and 65535"},
 			{name: "port below range", key: apiPortVariable, value: "1023", want: "API_PORT must be an integer between 1024 and 65535"},
 			{name: "port above range", key: apiPortVariable, value: "65536", want: "API_PORT must be an integer between 1024 and 65535"},
+			{name: "invalid shutdown timeout", key: apiShutdownTimeoutVariable, value: "soon", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
+			{name: "zero shutdown timeout", key: apiShutdownTimeoutVariable, value: "0s", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
+			{name: "negative shutdown timeout", key: apiShutdownTimeoutVariable, value: "-1s", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
 		}
 
 		for _, tt := range tests {
@@ -302,6 +313,7 @@ func clearConfigEnvironment(t *testing.T) {
 		environmentVariable,
 		apiHostVariable,
 		apiPortVariable,
+		apiShutdownTimeoutVariable,
 		databaseURLVariable,
 		logLevelVariable,
 		logFormatVariable,
