@@ -93,3 +93,16 @@ go test ./...
 go test -race ./...
 go vet ./...
 ```
+
+### PostgreSQL integration tests
+
+The `internal/platform/auth` tests are integration tests and need a PostgreSQL
+database. Point `TEST_DATABASE_URL` at a disposable database: the tests apply
+the repository migrations to it and truncate the tables they use.
+
+```bash
+TEST_DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=disable" \
+  go test ./internal/platform/auth -count=1 -v
+```
+
+The integration tests are skipped when `TEST_DATABASE_URL` is not set.
