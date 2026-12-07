@@ -8,6 +8,7 @@ import (
 	"time"
 
 	platformapp "github.com/johneliud/file-ingestion-system/backend/internal/app"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/database"
 )
@@ -27,6 +28,8 @@ type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ct
 type Application struct {
 	logger          *slog.Logger
 	server          Server
+	auth            *auth.Authenticator
+	closeAuth       func() error
 	closePool       func()
 	shutdownTimeout time.Duration
 }
@@ -46,6 +49,12 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 	}
 
 	pool := dependencies.Pool
+	authenticator, err := auth.New(cfg.Auth, pool)
+	if err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("initialize API application: %w", err)
+	}
+
 	server := newServer(cfg, dependencies.Logger, func(ctx context.Context) error {
 		return database.VerifyConnection(ctx, pool)
 	})
@@ -53,6 +62,8 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 	return &Application{
 		logger:          dependencies.Logger,
 		server:          server,
+		auth:            authenticator,
+		closeAuth:       authenticator.Close,
 		closePool:       pool.Close,
 		shutdownTimeout: cfg.ShutdownTimeout,
 	}, nil
@@ -61,6 +72,11 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 // Logger returns the application logger.
 func (a *Application) Logger() *slog.Logger {
 	return a.logger
+}
+
+// Auth returns the initialized LimenAuth instance.
+func (a *Application) Auth() *auth.Authenticator {
+	return a.auth
 }
 
 // Run serves HTTP requests until the process is terminated and then performs
@@ -107,10 +123,10 @@ func (a *Application) Run(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown stops the HTTP server and closes the database pool. The pool is
-// closed only after the HTTP server stopped so that in-flight requests can
-// still use it. Each phase is bounded by the configured shutdown timeout so a
-// slow HTTP shutdown cannot abandon the pool cleanup.
+// Shutdown stops the HTTP server, closes the authenticator, and closes the
+// database pool. The pool is closed only after the HTTP server and authenticator
+// stopped so that in-flight requests can still use them. Authenticator and pool
+// cleanup are each bounded by the configured shutdown timeout.
 func (a *Application) Shutdown(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("shutdown API application: %w", err)
@@ -119,6 +135,13 @@ func (a *Application) Shutdown(ctx context.Context) error {
 	var shutdownError error
 	if err := a.server.Shutdown(ctx); err != nil {
 		shutdownError = fmt.Errorf("shutdown HTTP server: %w", err)
+	}
+
+	authContext, cancelAuth := context.WithTimeout(context.Background(), a.shutdownTimeout)
+	defer cancelAuth()
+
+	if err := a.closeAuthenticatorWithin(authContext); err != nil {
+		shutdownError = errors.Join(shutdownError, fmt.Errorf("close authenticator: %w", err))
 	}
 
 	poolContext, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
@@ -130,6 +153,24 @@ func (a *Application) Shutdown(ctx context.Context) error {
 	}
 
 	return errors.Join(shutdownError, poolError)
+}
+
+func (a *Application) closeAuthenticatorWithin(ctx context.Context) error {
+	if a.closeAuth == nil {
+		return nil
+	}
+
+	closed := make(chan error, 1)
+	go func() {
+		closed <- a.closeAuth()
+	}()
+
+	select {
+	case err := <-closed:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (a *Application) closePoolWithin(ctx context.Context) error {
