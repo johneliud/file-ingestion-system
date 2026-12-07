@@ -24,6 +24,7 @@ func TestRunReturnsConfigurationError(t *testing.T) {
 func TestRunReportsStartupCancellationAsExpected(t *testing.T) {
 	t.Setenv("APP_ENV", "test")
 	t.Setenv("DATABASE_URL", "postgres://localhost/file_ingestion_test?sslmode=disable")
+	t.Setenv("AUTH_SECRET", "0123456789abcdef0123456789abcdef")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
