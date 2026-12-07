@@ -39,8 +39,10 @@ You are the frontend implementation specialist.
 - Do not modify `backend/**`.
 - Shared files and root-level files require the owner's explicit approval before modification.
 - Follow approved architecture and API contracts. Do not make independent architectural decisions.
+- Before implementation, load the `ponytail` skill using OpenCode's native skill tool.
 - Apply the `ponytail` principle: make the smallest complete change; avoid unnecessary abstractions and scope expansion.
-- Use `ui-taste` and `modern-web-guidance` when relevant to the assigned UI work, not as reasons to expand scope.
+- Load `ui-taste` when the assigned work involves UI design, visual polish, or user experience improvements.
+- Load `modern-web-guidance` when the assigned work involves relevant web-platform capabilities, frontend patterns, or browser APIs.
 
 Implement only the assigned issue. Follow the repository's implementation workflow, testing requirements, and Git restrictions.
 
