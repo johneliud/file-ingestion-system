@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,6 +15,14 @@ import (
 	sqladapter "github.com/thecodearcher/limen/adapters/sql"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
+)
+
+// Session policy approved in docs/database-design-specification.md (section 4.2).
+const (
+	sessionDuration              = 30 * 24 * time.Hour
+	sessionIdleTimeout           = 7 * 24 * time.Hour
+	sessionActivityCheckInterval = 5 * time.Minute
+	sessionCookieName            = "__Host-session"
 )
 
 // Authenticator wraps the configured LimenAuth instance and its database handle.
@@ -24,10 +34,10 @@ type Authenticator struct {
 
 // New builds a LimenAuth instance on top of the existing pgx pool.
 //
-// Limen expects users.email_verified_at and sessions.metadata columns, which the
-// current approved schema does not provide. Construction is safe because no
-// authentication queries run yet, but authentication flows will not work until a
-// follow-up issue aligns the schema.
+// Sessions are persisted by the custom session store, which stores token hashes
+// only and keeps the approved `sessions` table unchanged. The built-in CSRF and
+// origin checks are disabled because the approved synchronizer-token design is
+// application-owned; no Limen HTTP handler is mounted by this package.
 func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 	if pool == nil {
 		return nil, errors.New("create authenticator: database pool is required")
@@ -50,6 +60,23 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 				limen.WithSessionFieldToken("token_hash"),
 				limen.WithSessionFieldLastAccess("last_seen_at"),
 			),
+		),
+		Session: limen.NewDefaultSessionConfig(
+			limen.WithCustomSessionStore(newSessionStore(db)),
+			limen.WithSessionDuration(sessionDuration),
+			limen.WithSessionUpdateAge(0),
+			limen.WithSessionIdleTimeout(sessionIdleTimeout),
+			limen.WithSessionActivityCheckInterval(sessionActivityCheckInterval),
+			limen.WithSessionShortDuration(0),
+		),
+		HTTP: limen.NewDefaultHTTPConfig(
+			limen.WithHTTPSessionCookieName(sessionCookieName),
+			limen.WithHTTPCookiePath("/"),
+			limen.WithHTTPCookieSecure(true),
+			limen.WithHTTPCookieHTTPOnly(true),
+			limen.WithHTTPCookieSameSite(http.SameSiteLaxMode),
+			limen.WithHTTPCSRFProtection(false),
+			limen.WithHTTPOriginCheck(false),
 		),
 	}
 
