@@ -98,6 +98,12 @@ built binaries when you rely on the graceful shutdown sequence.
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /auth/sessions` | Authenticates `{"email": "...", "password": "..."}` and creates a session. Returns 201 with the `__Host-session` cookie set and `{"id", "email"}` (the session token travels only in the cookie), 401 `{"error": "invalid credentials"}` for any credential failure, 422 on invalid input, 500 on failure. |
 
+## Logout endpoint
+
+| Endpoint                       | Description                                                                                                                                                                                                       |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DELETE /auth/sessions/current` | Revokes the current session and clears the `__Host-session` cookie (`Max-Age=-1`, empty value, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`). Returns 204 whether or not a valid session was presented (logout is idempotent), 500 on failure. Other sessions of the same user stay valid. |
+
 ## Testing
 
 ```bash
