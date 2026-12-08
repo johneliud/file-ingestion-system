@@ -92,6 +92,12 @@ built binaries when you rely on the graceful shutdown sequence.
 | ------------------ | --------------------------------------------------------------------------- |
 | `POST /auth/users` | Creates a user account from `{"email": "...", "password": "..."}`. Returns 201 with `{"id", "email"}`, 422 on invalid input, 409 on a duplicate email, 500 on failure. |
 
+## Login endpoint
+
+| Endpoint              | Description                                                                                                                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /auth/sessions` | Authenticates `{"email": "...", "password": "..."}` and creates a session. Returns 201 with the `__Host-session` cookie set and `{"id", "email"}` (the session token travels only in the cookie), 401 `{"error": "invalid credentials"}` for any credential failure, 422 on invalid input, 500 on failure. |
+
 ## Testing
 
 ```bash

@@ -42,31 +42,26 @@ const (
 	defaultLogFormatJSON        = "json"
 )
 
-// DatabaseConfig contains the PostgreSQL connection settings.
 type DatabaseConfig struct {
 	URL string
 }
 
-// LogConfig contains the shared logging settings.
 type LogConfig struct {
 	Level  string
 	Format string
 }
 
-// AuthConfig contains the authentication settings used by the API process.
 type AuthConfig struct {
 	Secret  string
 	BaseURL string
 }
 
-// SharedConfig contains settings used by both the API and worker processes.
 type SharedConfig struct {
 	Environment string
 	Database    DatabaseConfig
 	Log         LogConfig
 }
 
-// APIConfig contains settings specific to the API process.
 type APIConfig struct {
 	Shared            SharedConfig
 	Auth              AuthConfig
@@ -77,27 +72,21 @@ type APIConfig struct {
 	ShutdownTimeout   time.Duration
 }
 
-// Address returns the HTTP listen address of the API process.
 func (c APIConfig) Address() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 }
 
-// WorkerConfig contains settings specific to the worker process.
 type WorkerConfig struct {
 	Shared      SharedConfig
 	Concurrency int
 }
 
-// LoadAPI loads the shared and API configuration. A .env file in the current
-// directory is loaded when present, but existing process environment variables
-// take precedence.
+// LoadAPI loads the API configuration; a .env file is read when present, but existing process environment variables take precedence.
 func LoadAPI() (APIConfig, error) {
 	return loadAPI(".env")
 }
 
-// LoadWorker loads the shared and worker configuration. A .env file in the
-// current directory is loaded when present, but existing process environment
-// variables take precedence.
+// LoadWorker loads the worker configuration; a .env file is read when present, but existing process environment variables take precedence.
 func LoadWorker() (WorkerConfig, error) {
 	return loadWorker(".env")
 }

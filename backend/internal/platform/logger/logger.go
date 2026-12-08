@@ -11,8 +11,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// New creates a logger using the supplied shared logging configuration.
-// A nil writer uses stdout.
 func New(cfg config.LogConfig, writer io.Writer) (*slog.Logger, error) {
 	level, err := slogLevel(cfg.Level)
 	if err != nil {

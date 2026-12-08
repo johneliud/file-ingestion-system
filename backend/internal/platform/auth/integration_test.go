@@ -22,8 +22,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// integrationMigrationsDir is the repository migrations directory, relative to
-// this package.
+// integrationMigrationsDir is the repository migrations directory, relative to this package.
 const integrationMigrationsDir = "../../../migrations"
 
 func TestIntegrationSessionTokenStoredAsHash(t *testing.T) {
@@ -73,9 +72,7 @@ func TestIntegrationSessionStoreAcceptsLimenFieldPayload(t *testing.T) {
 	token := "payload-session-token-" + uuid.NewString()
 	now := time.Now()
 
-	// This is the payload shape Limen's session manager uses when it creates a
-	// session. The metadata entry has no column in the approved schema and must
-	// be ignored.
+	// Limen's session-creation payload shape; metadata has no column and must be ignored.
 	err := store.Set(context.Background(), map[limen.SchemaField]any{
 		limen.SessionSchemaTokenField:      token,
 		limen.SessionSchemaUserIDField:     userID,
@@ -310,8 +307,7 @@ func TestIntegrationInactiveSessionIsRejected(t *testing.T) {
 	token := "inactive-session-token-" + uuid.NewString()
 
 	now := time.Now()
-	// The absolute expiry is still in the future, but the session has been idle
-	// for longer than the inactivity timeout.
+	// Absolute expiry is still in the future, but the session has been idle past the inactivity timeout.
 	seedSession(t, pool, userID, token, now.Add(-sessionIdleTimeout-time.Hour), now.Add(sessionDuration), now.Add(-sessionIdleTimeout-time.Minute))
 
 	if _, err := authenticator.GetSession(sessionRequest(token)); err == nil {
@@ -467,8 +463,7 @@ func TestIntegrationCSRFTokenRejectedForInactiveSessions(t *testing.T) {
 	})
 }
 
-// newIntegrationPool returns a pool against the test database with the
-// repository migrations applied and the test tables emptied.
+// newIntegrationPool returns a pool against the test database with migrations applied and the test tables emptied.
 func newIntegrationPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -488,7 +483,6 @@ func newIntegrationPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// applyMigrations applies the repository migrations to the test database.
 func applyMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -513,7 +507,6 @@ func applyMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// truncateTables empties the tables the integration tests use.
 func truncateTables(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -522,7 +515,6 @@ func truncateTables(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// newIntegrationStore returns a session store for the test database.
 func newIntegrationStore(t *testing.T, pool *pgxpool.Pool) *sessionStore {
 	t.Helper()
 
@@ -535,8 +527,6 @@ func newIntegrationStore(t *testing.T, pool *pgxpool.Pool) *sessionStore {
 	return newSessionStore(db)
 }
 
-// newIntegrationAuthenticator returns an authenticator bound to the test
-// database.
 func newIntegrationAuthenticator(t *testing.T, pool *pgxpool.Pool) *Authenticator {
 	t.Helper()
 
@@ -555,7 +545,6 @@ func newIntegrationAuthenticator(t *testing.T, pool *pgxpool.Pool) *Authenticato
 	return authenticator
 }
 
-// seedUser inserts a user and returns its id.
 func seedUser(t *testing.T, pool *pgxpool.Pool, email string) string {
 	t.Helper()
 
@@ -571,7 +560,6 @@ func seedUser(t *testing.T, pool *pgxpool.Pool, email string) string {
 	return id
 }
 
-// seedSession inserts a session and returns its id.
 func seedSession(t *testing.T, pool *pgxpool.Pool, userID, token string, createdAt, expiresAt, lastSeenAt time.Time) string {
 	t.Helper()
 
@@ -588,7 +576,6 @@ func seedSession(t *testing.T, pool *pgxpool.Pool, userID, token string, created
 	return id
 }
 
-// readLastSeen returns the stored last_seen_at of a session.
 func readLastSeen(t *testing.T, pool *pgxpool.Pool, tokenHash string) time.Time {
 	t.Helper()
 
@@ -600,10 +587,7 @@ func readLastSeen(t *testing.T, pool *pgxpool.Pool, tokenHash string) time.Time 
 	return lastSeen
 }
 
-// sessionRequest builds a request carrying a signed session cookie.
-//
-// The cookie value uses Limen's signed format: the raw token followed by a dot
-// and the base64 raw URL encoding of the HMAC-SHA256 signature of the raw token.
+// sessionRequest builds a request carrying a signed session cookie (raw token . base64 raw URL HMAC-SHA256 signature).
 func sessionRequest(rawToken string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
 	request.AddCookie(&http.Cookie{
@@ -613,7 +597,6 @@ func sessionRequest(rawToken string) *http.Request {
 	return request
 }
 
-// signedCookieValue signs a raw token the way Limen does.
 func signedCookieValue(rawToken string, secret []byte) string {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(rawToken))

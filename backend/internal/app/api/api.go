@@ -13,19 +13,15 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/database"
 )
 
-// Server is the HTTP server contract required by the API application. The
-// implementation lives in the transport layer so that the application package
-// stays independent of any HTTP framework.
+// Server is the HTTP server contract required by the API application; the implementation lives in the transport layer to keep this package HTTP-framework independent.
 type Server interface {
 	Run() error
 	Shutdown(ctx context.Context) error
 }
 
-// ServerFactory builds the HTTP server of the API application. The
-// authenticator may be nil; auth routes are only mounted when it is set.
+// ServerFactory builds the HTTP server of the API application; the authenticator may be nil, leaving auth routes unmounted.
 type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator) Server
 
-// Application owns the API process dependencies and lifecycle.
 type Application struct {
 	logger          *slog.Logger
 	server          Server
@@ -35,7 +31,6 @@ type Application struct {
 	shutdownTimeout time.Duration
 }
 
-// New creates and initializes an API application.
 func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*Application, error) {
 	if cfg.ShutdownTimeout <= 0 {
 		return nil, errors.New("initialize API application: shutdown timeout must be positive")
@@ -70,18 +65,14 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 	}, nil
 }
 
-// Logger returns the application logger.
 func (a *Application) Logger() *slog.Logger {
 	return a.logger
 }
 
-// Auth returns the initialized LimenAuth instance.
 func (a *Application) Auth() *auth.Authenticator {
 	return a.auth
 }
 
-// Run serves HTTP requests until the process is terminated and then performs
-// the graceful shutdown sequence.
 func (a *Application) Run(ctx context.Context) error {
 	a.logger.Info("API application started")
 
@@ -105,8 +96,7 @@ func (a *Application) Run(ctx context.Context) error {
 	shutdownError := a.Shutdown(shutdownContext)
 
 	if !serverStopped {
-		// Collect a server error that raced with the termination signal so
-		// that it is not silently discarded.
+		// Collect a server error that raced with the termination signal.
 		select {
 		case err := <-serverResult:
 			runError = err
@@ -124,10 +114,7 @@ func (a *Application) Run(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown stops the HTTP server, closes the authenticator, and closes the
-// database pool. The pool is closed only after the HTTP server and authenticator
-// stopped so that in-flight requests can still use them. Authenticator and pool
-// cleanup are each bounded by the configured shutdown timeout.
+// Shutdown stops the HTTP server, then closes the authenticator and the pool so in-flight requests can still use them.
 func (a *Application) Shutdown(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("shutdown API application: %w", err)

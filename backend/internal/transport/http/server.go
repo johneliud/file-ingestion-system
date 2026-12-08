@@ -17,14 +17,11 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// readinessTimeout bounds a single readiness check so a slow database cannot
-// hold the request open indefinitely.
+// readinessTimeout bounds a single readiness check so a slow database cannot hold the request open indefinitely.
 const readinessTimeout = 5 * time.Second
 
-// ReadinessCheck reports whether a dependency is ready to serve traffic.
 type ReadinessCheck func(ctx context.Context) error
 
-// Server serves the API HTTP endpoints.
 type Server struct {
 	server *http.Server
 	logger *slog.Logger
@@ -33,8 +30,7 @@ type Server struct {
 	address string
 }
 
-// New builds the HTTP server for the API process. Auth routes are mounted only
-// when an authenticator is provided.
+// New builds the HTTP server for the API process; auth routes are mounted only when an authenticator is provided.
 func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator) *Server {
 	engine := newEngine(cfg, logger, check, authenticator)
 
@@ -49,8 +45,6 @@ func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authen
 	}
 }
 
-// addr returns the address the server listens on. It returns the configured
-// address until the server bound its listener.
 func (s *Server) addr() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -61,8 +55,6 @@ func (s *Server) addr() string {
 	return s.server.Addr
 }
 
-// Run serves HTTP requests until the server is shut down. It returns nil when
-// the server was stopped by Shutdown.
 func (s *Server) Run() error {
 	listener, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
@@ -81,9 +73,6 @@ func (s *Server) Run() error {
 	return nil
 }
 
-// Shutdown stops accepting new connections and waits for in-flight requests to
-// finish within the given deadline. Connections still active when the deadline
-// expires are closed immediately.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if err := s.server.Shutdown(ctx); err != nil {
 		shutdownError := fmt.Errorf("shutdown HTTP server: %w", err)
@@ -106,6 +95,7 @@ func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, 
 
 	if authenticator != nil {
 		engine.POST("/auth/users", registerHandler(logger, authenticator))
+		engine.POST("/auth/sessions", loginHandler(logger, authenticator))
 	}
 
 	return engine

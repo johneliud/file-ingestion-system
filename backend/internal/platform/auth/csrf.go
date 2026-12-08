@@ -11,11 +11,7 @@ import (
 	"time"
 )
 
-// IssueCSRFToken generates a synchronizer token for a session and stores only
-// its SHA-256 hash. The raw token is returned once and is never logged.
-//
-// Only an active session can receive a token: revoked, absolutely expired and
-// inactivity-expired sessions are rejected.
+// IssueCSRFToken issues a synchronizer token, storing only its SHA-256 hash (never the raw token).
 func (a *Authenticator) IssueCSRFToken(ctx context.Context, sessionID string) (string, error) {
 	if sessionID == "" {
 		return "", errors.New("issue csrf token: session id is required")
@@ -50,11 +46,7 @@ func (a *Authenticator) IssueCSRFToken(ctx context.Context, sessionID string) (s
 	return token, nil
 }
 
-// ValidateCSRFToken reports whether token is the synchronizer token of an
-// active session.
-//
-// A mismatch returns false without an error. A missing session or a storage
-// failure returns an error.
+// ValidateCSRFToken reports whether token matches the stored hash; a mismatch is false, a missing session or storage failure is an error.
 func (a *Authenticator) ValidateCSRFToken(ctx context.Context, sessionID string, token string) (bool, error) {
 	if sessionID == "" {
 		return false, errors.New("validate csrf token: session id is required")
