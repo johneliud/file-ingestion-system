@@ -21,8 +21,9 @@ type Server interface {
 	Shutdown(ctx context.Context) error
 }
 
-// ServerFactory builds the HTTP server of the API application.
-type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error) Server
+// ServerFactory builds the HTTP server of the API application. The
+// authenticator may be nil; auth routes are only mounted when it is set.
+type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator) Server
 
 // Application owns the API process dependencies and lifecycle.
 type Application struct {
@@ -57,7 +58,7 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 
 	server := newServer(cfg, dependencies.Logger, func(ctx context.Context) error {
 		return database.VerifyConnection(ctx, pool)
-	})
+	}, authenticator)
 
 	return &Application{
 		logger:          dependencies.Logger,
