@@ -225,6 +225,8 @@ github.com/thecodearcher/limen v0.2.5 h1:ovIovzlVGyDDTY29BtI3V+hF0vpYORxXSslSqAv
 github.com/thecodearcher/limen v0.2.5/go.mod h1:8ag1/QLtO2FpsKDs+gP/JiXUBTP0uTsV0lMQhJLerDg=
 github.com/thecodearcher/limen/adapters/sql v0.2.2 h1:AiCuBIlovzM60ydZygzl3s1Qu0/D9OsVDJpkmgmVR3w=
 github.com/thecodearcher/limen/adapters/sql v0.2.2/go.mod h1:WwQlbYteUCKT8ApZCFhzivZCOM/2jq6iNNsRS7d0pV0=
+github.com/thecodearcher/limen/plugins/credential-password v0.2.3 h1:MPt6e/5W/vSshljwrhgTqt6NCcxu7ljq4kTeRuZKrhk=
+github.com/thecodearcher/limen/plugins/credential-password v0.2.3/go.mod h1:HCVocTkj6km0gusSm2y71mYwKoR/XUzHvbaUZEX2fb8=
 github.com/tursodatabase/libsql-client-go v0.0.0-20260528064733-9d5d30a29a60 h1:TfQEwhr0Q9t+Bgs0TNk2eHZ9EGD107Mimic0kcoGS1M=
 github.com/tursodatabase/libsql-client-go v0.0.0-20260528064733-9d5d30a29a60/go.mod h1:08inkKyguB6CGGssc/JzhmQWwBgFQBgjlYFjxjRh7nU=
 github.com/twitchyliquid64/golang-asm v0.15.1 h1:SU5vSMR7hnwNxj24w34ZyCi/FmDZTkS4MhqMhdFk5YI=
