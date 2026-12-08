@@ -12,24 +12,17 @@ import (
 	credentialpassword "github.com/thecodearcher/limen/plugins/credential-password"
 )
 
-// Registration errors surfaced to the transport layer. ErrDuplicateEmail and
-// ErrInvalidInput carry messages that are safe to return to clients;
-// ErrRegistration wraps internal details that must not leave the process.
+// ErrDuplicateEmail and ErrInvalidInput carry client-safe messages; ErrRegistration wraps internal details that must not leave the process.
 var (
 	ErrDuplicateEmail = errors.New("email already exists")
 	ErrInvalidInput   = errors.New("invalid registration input")
 	ErrRegistration   = errors.New("registration failed")
 )
 
-// maxPasswordLength is the password upper bound approved in
-// docs/database-design-specification.md (section 4.1). The plugin does not
-// enforce one, so it is applied here.
+// maxPasswordLength is the password upper bound from docs/database-design-specification.md (section 4.1); the plugin enforces none, so it is applied here.
 const maxPasswordLength = 128
 
-// Register creates a user account from an email credential and a password.
-//
-// The password is hashed with Argon2id by the credential-password plugin and
-// is never returned. Registration issues no session and sends no email.
+// Register creates a user account; the credential-password plugin hashes the password with Argon2id and never returns it.
 func (a *Authenticator) Register(ctx context.Context, email, password string) (*limen.User, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
@@ -59,10 +52,7 @@ func (a *Authenticator) Register(ctx context.Context, email, password string) (*
 	return result.User, nil
 }
 
-// mapRegistrationError classifies plugin failures: duplicate emails become
-// ErrDuplicateEmail, validation failures become ErrInvalidInput with the
-// client-safe plugin message, and everything else is wrapped as
-// ErrRegistration so internal details never reach a client.
+// mapRegistrationError classifies plugin failures so internal details never reach a client.
 func mapRegistrationError(err error) error {
 	if errors.Is(err, credentialpassword.ErrEmailAlreadyExists) {
 		return ErrDuplicateEmail

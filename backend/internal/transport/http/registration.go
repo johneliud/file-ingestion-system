@@ -10,9 +10,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 )
 
-// registerHandler creates a user account from an {"email", "password"}
-// request. Validation failures are reported with their client-safe message;
-// unexpected failures are logged and answered with a generic message.
 func registerHandler(logger *slog.Logger, authenticator *auth.Authenticator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var request struct {

@@ -15,24 +15,16 @@ import (
 	"github.com/thecodearcher/limen"
 )
 
-// sessionStore persists opaque sessions in the approved `sessions` table.
-//
-// Only the SHA-256 hash of a session token is stored. The raw token is handed
-// back to Limen by Get and is never written to PostgreSQL. Column names match
-// the approved schema in docs/database-design-specification.md (section 4.2).
+// sessionStore persists opaque sessions in the approved `sessions` table, storing only the SHA-256 hash of a session token (never the raw token).
 type sessionStore struct {
 	db *sql.DB
 }
 
-// newSessionStore returns a session store backed by db.
 func newSessionStore(db *sql.DB) *sessionStore {
 	return &sessionStore{db: db}
 }
 
-// Get loads the active session of a raw token.
-//
-// Unknown and revoked sessions return limen.ErrRecordNotFound. Absolute and
-// inactivity expiry are enforced by Limen's session manager, not here.
+// Get loads the active session of a raw token; expiry is enforced by Limen's session manager, not here.
 func (s *sessionStore) Get(ctx context.Context, token string) (*limen.Session, error) {
 	if token == "" {
 		return nil, limen.ErrRecordNotFound
@@ -68,13 +60,7 @@ func (s *sessionStore) Get(ctx context.Context, token string) (*limen.Session, e
 	}, nil
 }
 
-// Set persists a session, upserting by token hash.
-//
-// It accepts the *limen.Session form used by Limen's session manager and the
-// map[limen.SchemaField]any form used when a session is created. The map form
-// must carry the same fields as the session form; anything else returns a
-// descriptive error. Limen's session metadata is ignored because the approved
-// schema has no metadata column.
+// Set persists a session, upserting by token hash; Limen's session metadata is dropped because the approved schema has no metadata column.
 func (s *sessionStore) Set(ctx context.Context, data any) error {
 	session, err := sessionFromStoreData(data)
 	if err != nil {
@@ -122,8 +108,7 @@ func (s *sessionStore) Set(ctx context.Context, data any) error {
 	return nil
 }
 
-// Delete revokes the session of a raw token. The row is kept for auditing and
-// the call is idempotent.
+// Delete revokes the session of a raw token; the row is kept for auditing, so the call is idempotent.
 func (s *sessionStore) Delete(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
@@ -136,7 +121,6 @@ func (s *sessionStore) Delete(ctx context.Context, token string) error {
 	return nil
 }
 
-// DeleteByUserID revokes every active session of a user.
 func (s *sessionStore) DeleteByUserID(ctx context.Context, userID any) error {
 	const query = `UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`
 	if _, err := s.db.ExecContext(ctx, query, userID); err != nil {
@@ -145,11 +129,7 @@ func (s *sessionStore) DeleteByUserID(ctx context.Context, userID any) error {
 	return nil
 }
 
-// ListByUserID returns the active sessions of a user.
-//
-// Raw tokens are left empty because only their hashes are stored. Sessions that
-// are inactivity-expired are still listed; Limen's session manager rejects them
-// on validation.
+// ListByUserID lists a user's active sessions; raw tokens stay empty because only hashes are stored.
 func (s *sessionStore) ListByUserID(ctx context.Context, userID any) ([]limen.Session, error) {
 	const query = `
 		SELECT id, user_id, created_at, expires_at, last_seen_at
@@ -185,7 +165,6 @@ func (s *sessionStore) ListByUserID(ctx context.Context, userID any) ([]limen.Se
 	return sessions, nil
 }
 
-// sessionFromStoreData normalises the data Limen passes to Set.
 func sessionFromStoreData(data any) (*limen.Session, error) {
 	switch value := data.(type) {
 	case *limen.Session:
@@ -200,8 +179,6 @@ func sessionFromStoreData(data any) (*limen.Session, error) {
 	}
 }
 
-// sessionFromFields builds a session from the field-keyed payload Limen uses
-// when it creates a session.
 func sessionFromFields(fields map[limen.SchemaField]any) (*limen.Session, error) {
 	token, ok := fields[limen.SessionSchemaTokenField].(string)
 	if !ok || token == "" {
@@ -239,7 +216,6 @@ func sessionFromFields(fields map[limen.SchemaField]any) (*limen.Session, error)
 	return session, nil
 }
 
-// fieldTime reads a timestamp field from a field-keyed payload.
 func fieldTime(fields map[limen.SchemaField]any, field limen.SchemaField) (time.Time, error) {
 	value, ok := fields[field].(time.Time)
 	if !ok {
@@ -248,7 +224,6 @@ func fieldTime(fields map[limen.SchemaField]any, field limen.SchemaField) (time.
 	return value, nil
 }
 
-// sessionID returns the session identifier, generating one when it is missing.
 func sessionID(session *limen.Session) (string, error) {
 	if session.ID == nil {
 		return uuid.NewString(), nil
@@ -260,8 +235,7 @@ func sessionID(session *limen.Session) (string, error) {
 	return id, nil
 }
 
-// placeholderCSRFHash returns the hash of a random throwaway value. The raw
-// value is discarded: a real CSRF token is issued by IssueCSRFToken.
+// placeholderCSRFHash fills the NOT NULL csrf_token_hash column with a random hash; a real token comes from IssueCSRFToken.
 func placeholderCSRFHash() (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -270,7 +244,6 @@ func placeholderCSRFHash() (string, error) {
 	return hashToken(base64.RawURLEncoding.EncodeToString(raw)), nil
 }
 
-// hashToken returns the lowercase hex SHA-256 hash of a token.
 func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])

@@ -26,22 +26,14 @@ const (
 	sessionCookieName            = "__Host-session"
 )
 
-// Authenticator wraps the configured LimenAuth instance and its database handle.
 type Authenticator struct {
 	*limen.Limen
 	db     *sql.DB
 	config *limen.Config
-	// bridge holds the core captured by the core-bridge plugin, the only way
-	// to reach LimenCore.CreateSession.
+	// bridge holds the core captured by the core-bridge plugin, the only way to reach LimenCore.CreateSession.
 	bridge *coreBridge
 }
 
-// New builds a LimenAuth instance on top of the existing pgx pool.
-//
-// Sessions are persisted by the custom session store, which stores token hashes
-// only and keeps the approved `sessions` table unchanged. The built-in CSRF and
-// origin checks are disabled because the approved synchronizer-token design is
-// application-owned; no Limen HTTP handler is mounted by this package.
 func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 	if pool == nil {
 		return nil, errors.New("create authenticator: database pool is required")
@@ -52,14 +44,9 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 	limenConfig := &limen.Config{
 		BaseURL:  cfg.BaseURL,
 		Database: sqladapter.NewPostgreSQL(db),
-		// Email verification is out of scope and the approved schema has no
-		// verifications table, so the core feature stays disabled.
+		// Email verification stays disabled: the approved schema has no verifications table and it is out of scope.
 		Email: limen.NewDefaultEmailConfig(limen.WithEmailVerification(limen.WithDisableEmailVerification())),
-		// Password policy and Argon2id parameters follow
-		// docs/database-design-specification.md (section 4.1): minimum 15
-		// characters, no mandatory character classes, time 2, memory 19 MiB,
-		// parallelism 1 (salt 16 and key 32 are plugin defaults). Registration
-		// never signs the user in and never requires email verification.
+		// Password policy and Argon2id parameters follow docs/database-design-specification.md (section 4.1).
 		Plugins: []limen.Plugin{
 			credentialpassword.New(
 				credentialpassword.WithPasswordMinLength(15),
@@ -74,8 +61,7 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 				credentialpassword.WithAutoSignInOnSignUp(false),
 				credentialpassword.WithRequireEmailVerification(false),
 			),
-			// The core bridge plugin captures LimenCore so login can call
-			// CreateSession through Limen's official path.
+			// Captures LimenCore because limen.Limen exposes no CreateSession; see core_bridge.go.
 			bridge,
 		},
 		CLI:    &limen.CLIConfig{Enabled: false},
@@ -102,9 +88,11 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 		HTTP: limen.NewDefaultHTTPConfig(
 			limen.WithHTTPSessionCookieName(sessionCookieName),
 			limen.WithHTTPCookiePath("/"),
+			// __Host- cookie prefixes require Secure and a host-only scope.
 			limen.WithHTTPCookieSecure(true),
 			limen.WithHTTPCookieHTTPOnly(true),
 			limen.WithHTTPCookieSameSite(http.SameSiteLaxMode),
+			// Limen's CSRF/origin middleware is disabled: the synchronizer-token design is application-owned.
 			limen.WithHTTPCSRFProtection(false),
 			limen.WithHTTPOriginCheck(false),
 		),

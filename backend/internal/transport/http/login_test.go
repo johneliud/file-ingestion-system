@@ -18,7 +18,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// loginTestEmail is the account the login endpoint tests sign in with.
 const loginTestEmail = "login.session@example.com"
 
 func TestLoginEndpointCreatesSession(t *testing.T) {
@@ -203,8 +202,7 @@ func TestLoginEndpointReturnsGeneric500(t *testing.T) {
 	engine, _, authenticator := newLoginTestEngine(t)
 	registerLoginUser(t, engine, loginTestEmail)
 
-	// Closing the authenticator's database handle forces an unexpected
-	// failure on the next login; the response must stay generic.
+	// Closing the authenticator's database handle forces an unexpected failure; the response must stay generic.
 	if err := authenticator.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -240,9 +238,7 @@ func TestLoginRouteRequiresAuthenticator(t *testing.T) {
 	}
 }
 
-// newLoginTestEngine returns an engine with the auth routes mounted, a pool to
-// the migrated, truncated test database, and the authenticator the routes use
-// (needed to validate issued session cookies).
+// newLoginTestEngine returns an engine with the auth routes mounted over a migrated test database, plus its authenticator.
 func newLoginTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool, *auth.Authenticator) {
 	t.Helper()
 
@@ -280,7 +276,6 @@ func newLoginTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool, *auth.Authent
 	return engine, pool, authenticator
 }
 
-// registerLoginUser creates the account the login tests sign in with.
 func registerLoginUser(t *testing.T, engine *gin.Engine, email string) {
 	t.Helper()
 
@@ -290,7 +285,6 @@ func registerLoginUser(t *testing.T, engine *gin.Engine, email string) {
 	}
 }
 
-// serveLogin posts a JSON body to POST /auth/sessions.
 func serveLogin(engine *gin.Engine, body string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/auth/sessions", strings.NewReader(body))

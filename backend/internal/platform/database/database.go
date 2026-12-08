@@ -15,7 +15,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// NewPool creates a PostgreSQL connection pool from the shared configuration.
 func NewPool(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, error) {
 	if strings.TrimSpace(cfg.URL) == "" {
 		return nil, errors.New("database connection URL is required")
@@ -34,7 +33,6 @@ func NewPool(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, err
 	return pool, nil
 }
 
-// VerifyConnection checks that the database is reachable and accepting queries.
 func VerifyConnection(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
 		return errors.New("verify database connectivity: pool is nil")

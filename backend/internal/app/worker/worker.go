@@ -11,13 +11,11 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// Application owns the worker process dependencies and lifecycle.
 type Application struct {
 	logger *slog.Logger
 	pool   *pgxpool.Pool
 }
 
-// New creates and initializes a worker application.
 func New(ctx context.Context, cfg config.WorkerConfig) (*Application, error) {
 	dependencies, err := platformapp.Initialize(ctx, cfg.Shared.Log, cfg.Shared.Database)
 	if err != nil {
@@ -27,12 +25,11 @@ func New(ctx context.Context, cfg config.WorkerConfig) (*Application, error) {
 	return &Application{logger: dependencies.Logger, pool: dependencies.Pool}, nil
 }
 
-// Logger returns the application logger.
 func (a *Application) Logger() *slog.Logger {
 	return a.logger
 }
 
-// Run waits for termination. Job execution is intentionally not implemented.
+// Run waits for termination; job execution is intentionally not implemented yet.
 func (a *Application) Run(ctx context.Context) error {
 	a.logger.Info("worker application started")
 

@@ -20,8 +20,7 @@ import (
 )
 
 const (
-	// registrationMigrationsDir is the repository migrations directory,
-	// relative to this package.
+	// registrationMigrationsDir is the repository migrations directory.
 	registrationMigrationsDir = "../../../migrations"
 	registrationTestSecret    = "0123456789abcdef0123456789abcdef"
 	registrationPassword      = "correct horse battery staple"
@@ -145,8 +144,7 @@ func TestRegistrationRouteRequiresAuthenticator(t *testing.T) {
 	}
 }
 
-// newRegistrationTestEngine returns an engine with the registration route
-// mounted and a pool to the migrated, truncated test database.
+// newRegistrationTestEngine returns an engine with the registration route mounted over a migrated test database.
 func newRegistrationTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool) {
 	t.Helper()
 
@@ -183,8 +181,6 @@ func newRegistrationTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool) {
 	return newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error { return nil }, authenticator), pool
 }
 
-// applyRegistrationMigrations applies the repository migrations to the test
-// database using the pinned goose provider.
 func applyRegistrationMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -209,7 +205,6 @@ func applyRegistrationMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// serveRegistration posts a JSON body to POST /auth/users.
 func serveRegistration(engine *gin.Engine, body string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/auth/users", strings.NewReader(body))
@@ -218,7 +213,6 @@ func serveRegistration(engine *gin.Engine, body string) *httptest.ResponseRecord
 	return recorder
 }
 
-// decodeRegistrationResponse decodes a JSON response body.
 func decodeRegistrationResponse(t *testing.T, body io.Reader, target any) {
 	t.Helper()
 

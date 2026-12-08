@@ -262,8 +262,7 @@ func testConfig(t *testing.T) config.APIConfig {
 
 	return config.APIConfig{
 		Shared: config.SharedConfig{
-			// The production environment keeps Gin in release mode so the
-			// tests stay quiet and do not depend on global debug output.
+			// Production mode keeps Gin quiet so the tests do not depend on global debug output.
 			Environment: "production",
 			Log:         config.LogConfig{Level: "INFO", Format: "text"},
 		},

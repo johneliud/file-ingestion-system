@@ -43,8 +43,7 @@ func TestRegisterCreatesUser(t *testing.T) {
 	if strings.Contains(passwordHash, registrationPassword) {
 		t.Error("password_hash contains the raw password")
 	}
-	// Argon2id with the approved parameters (time 2, memory 19 MiB,
-	// parallelism 1) per docs/database-design-specification.md section 4.1.
+	// Argon2id with the approved parameters per docs/database-design-specification.md section 4.1.
 	if !strings.Contains(passwordHash, "$argon2id$v=19$m=19456,t=2,p=1$") {
 		t.Errorf("password_hash = %q, want the approved Argon2id parameters", passwordHash)
 	}

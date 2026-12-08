@@ -10,12 +10,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 )
 
-// loginHandler authenticates an {"email", "password"} request and creates a
-// session. A success answers 201 with the session cookie set and a flat
-// {"id", "email"} body; the session token travels only in the cookie, never in
-// the body. Every credential failure answers the same 401 so a caller cannot
-// tell an unknown email from a wrong password. Input problems answer 422 and
-// unexpected failures a generic 500 whose details stay in the server logs.
+// loginHandler authenticates and creates a session; the session token travels only in the cookie, never in the body, and every credential failure answers the same 401.
 func loginHandler(logger *slog.Logger, authenticator *auth.Authenticator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var request struct {
