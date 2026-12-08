@@ -15,6 +15,7 @@ Follow these principles:
 - Do not implement functionality that has not been requested.
 - Do not silently change established behaviour or engineering decisions.
 - Write code that can be understood and maintained by another developer.
+- Comments explain why, never restate the code. Keep them to one line where possible. Multi-paragraph comments are reserved for approved security invariants, mandated specification values, and non-obvious workarounds with their rationale.
 
 ## 2. Repository Structure
 
