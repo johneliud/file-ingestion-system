@@ -104,6 +104,12 @@ built binaries when you rely on the graceful shutdown sequence.
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DELETE /auth/sessions/current` | Revokes the current session and clears the `__Host-session` cookie (`Max-Age=-1`, empty value, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`). Returns 204 whether or not a valid session was presented (logout is idempotent), 500 on failure. Other sessions of the same user stay valid. |
 
+## Current user endpoint
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /auth/users/me` | Returns the authenticated user as `{"id", "email"}`. Requires the `__Host-session` session cookie issued by `POST /auth/sessions`; a missing, invalid, expired, or revoked session all answer 401 `{"error": "authentication required"}`. |
+
 ## Testing
 
 ```bash
