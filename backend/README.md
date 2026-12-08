@@ -86,6 +86,26 @@ built binaries when you rely on the graceful shutdown sequence.
 | `GET /health/live`  | Reports that the process is alive. Does not use the database.               |
 | `GET /health/ready` | Reports readiness by checking PostgreSQL connectivity. Answers 503 when the database is unavailable. |
 
+## API versioning
+
+Application API requests carry their version in the `API-Version` request
+header (header names are case-insensitive). Exactly one version is supported:
+
+| Header value   | Meaning                                       |
+| -------------- | --------------------------------------------- |
+| `1`            | Supported. Surrounding whitespace is ignored. |
+
+The rules:
+
+- A missing header (including a header sent with an empty value) on any
+  application API endpoint answers **400** with `{"error": "missing API version header"}`.
+- Any other value answers **406** with `{"error": "unsupported API version"}`.
+- The check runs before authentication, so a request without the header is
+  answered 400 or 406 rather than 401.
+- `/health/live` and `/health/ready` are exempt and stay reachable with no
+  header at all.
+- There is no URL-based versioning: no path contains a version number.
+
 ## Registration endpoint
 
 | Endpoint           | Description                                                                 |
@@ -103,6 +123,12 @@ built binaries when you rely on the graceful shutdown sequence.
 | Endpoint                       | Description                                                                                                                                                                                                       |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DELETE /auth/sessions/current` | Revokes the current session and clears the `__Host-session` cookie (`Max-Age=-1`, empty value, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`). Returns 204 whether or not a valid session was presented (logout is idempotent), 500 on failure. Other sessions of the same user stay valid. |
+
+## Current user endpoint
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /auth/users/me` | Returns the authenticated user as `{"id", "email"}`. Requires the `__Host-session` session cookie issued by `POST /auth/sessions`; a missing, invalid, expired, or revoked session all answer 401 `{"error": "authentication required"}`. |
 
 ## Testing
 

@@ -94,9 +94,12 @@ func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, 
 	engine.GET("/health/ready", readyHandler(logger, check))
 
 	if authenticator != nil {
-		engine.POST("/auth/users", registerHandler(logger, authenticator))
-		engine.POST("/auth/sessions", loginHandler(logger, authenticator))
-		engine.DELETE("/auth/sessions/current", logoutHandler(logger, authenticator))
+		// The version check runs on the group, so it precedes requireAuth on the protected route; health routes stay outside it.
+		api := engine.Group("/auth", apiVersion())
+		api.POST("/users", registerHandler(logger, authenticator))
+		api.POST("/sessions", loginHandler(logger, authenticator))
+		api.DELETE("/sessions/current", logoutHandler(logger, authenticator))
+		api.GET("/users/me", requireAuth(authenticator), currentUserHandler())
 	}
 
 	return engine

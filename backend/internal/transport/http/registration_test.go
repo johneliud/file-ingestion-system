@@ -137,6 +137,7 @@ func TestRegistrationRouteRequiresAuthenticator(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/auth/users", strings.NewReader(`{}`))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
 	engine.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusNotFound {
@@ -209,6 +210,7 @@ func serveRegistration(engine *gin.Engine, body string) *httptest.ResponseRecord
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/auth/users", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
 	engine.ServeHTTP(recorder, request)
 	return recorder
 }
