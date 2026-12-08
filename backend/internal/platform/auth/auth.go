@@ -31,6 +31,9 @@ type Authenticator struct {
 	*limen.Limen
 	db     *sql.DB
 	config *limen.Config
+	// bridge holds the core captured by the core-bridge plugin, the only way
+	// to reach LimenCore.CreateSession.
+	bridge *coreBridge
 }
 
 // New builds a LimenAuth instance on top of the existing pgx pool.
@@ -45,6 +48,7 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 	}
 
 	db := stdlib.OpenDBFromPool(pool)
+	bridge := &coreBridge{}
 	limenConfig := &limen.Config{
 		BaseURL:  cfg.BaseURL,
 		Database: sqladapter.NewPostgreSQL(db),
@@ -70,6 +74,9 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 				credentialpassword.WithAutoSignInOnSignUp(false),
 				credentialpassword.WithRequireEmailVerification(false),
 			),
+			// The core bridge plugin captures LimenCore so login can call
+			// CreateSession through Limen's official path.
+			bridge,
 		},
 		CLI:    &limen.CLIConfig{Enabled: false},
 		Secret: []byte(cfg.Secret),
@@ -112,7 +119,7 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 		return nil, errors.Join(fmt.Errorf("create authenticator: %w", err), closeErr)
 	}
 
-	return &Authenticator{Limen: instance, db: db, config: limenConfig}, nil
+	return &Authenticator{Limen: instance, db: db, config: limenConfig, bridge: bridge}, nil
 }
 
 // Close releases the database/sql handle without closing the shared pgx pool.
