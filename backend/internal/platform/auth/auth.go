@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/thecodearcher/limen"
 	sqladapter "github.com/thecodearcher/limen/adapters/sql"
+	credentialpassword "github.com/thecodearcher/limen/plugins/credential-password"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
@@ -47,9 +48,31 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 	limenConfig := &limen.Config{
 		BaseURL:  cfg.BaseURL,
 		Database: sqladapter.NewPostgreSQL(db),
-		Plugins:  []limen.Plugin{},
-		CLI:      &limen.CLIConfig{Enabled: false},
-		Secret:   []byte(cfg.Secret),
+		// Email verification is out of scope and the approved schema has no
+		// verifications table, so the core feature stays disabled.
+		Email: limen.NewDefaultEmailConfig(limen.WithEmailVerification(limen.WithDisableEmailVerification())),
+		// Password policy and Argon2id parameters follow
+		// docs/database-design-specification.md (section 4.1): minimum 15
+		// characters, no mandatory character classes, time 2, memory 19 MiB,
+		// parallelism 1 (salt 16 and key 32 are plugin defaults). Registration
+		// never signs the user in and never requires email verification.
+		Plugins: []limen.Plugin{
+			credentialpassword.New(
+				credentialpassword.WithPasswordMinLength(15),
+				credentialpassword.WithPasswordRequireUppercase(false),
+				credentialpassword.WithPasswordRequireNumbers(false),
+				credentialpassword.WithPasswordRequireSymbols(false),
+				credentialpassword.WithPasswordHasherConfigOptions(
+					credentialpassword.WithPasswordHasherTime(2),
+					credentialpassword.WithPasswordHasherMemoryKiB(19*1024),
+					credentialpassword.WithPasswordHasherParallel(1),
+				),
+				credentialpassword.WithAutoSignInOnSignUp(false),
+				credentialpassword.WithRequireEmailVerification(false),
+			),
+		},
+		CLI:    &limen.CLIConfig{Enabled: false},
+		Secret: []byte(cfg.Secret),
 		Schema: limen.NewDefaultSchemaConfig(
 			limen.WithSchemaIDGenerator(uuidGenerator{}),
 			limen.WithSchemaUser(
