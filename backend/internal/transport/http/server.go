@@ -96,6 +96,7 @@ func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, 
 	if authenticator != nil {
 		engine.POST("/auth/users", registerHandler(logger, authenticator))
 		engine.POST("/auth/sessions", loginHandler(logger, authenticator))
+		engine.DELETE("/auth/sessions/current", logoutHandler(logger, authenticator))
 	}
 
 	return engine
