@@ -271,6 +271,7 @@ func serveCurrentUser(engine *gin.Engine, cookie *http.Cookie) *httptest.Respons
 	if cookie != nil {
 		request.AddCookie(cookie)
 	}
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
 	engine.ServeHTTP(recorder, request)
 	return recorder
 }

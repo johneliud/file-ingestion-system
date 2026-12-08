@@ -145,6 +145,7 @@ func TestLogoutEndpointReturnsGeneric500(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodDelete, "/auth/sessions/current", nil)
 	request.AddCookie(cookies[1])
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
 	request = request.WithContext(ctx)
 	engine.ServeHTTP(recorder, request)
 
@@ -200,6 +201,7 @@ func serveLogout(engine *gin.Engine, cookie *http.Cookie) *httptest.ResponseReco
 	if cookie != nil {
 		request.AddCookie(cookie)
 	}
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
 	engine.ServeHTTP(recorder, request)
 	return recorder
 }
