@@ -10,6 +10,7 @@ require (
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/thecodearcher/limen v0.2.5
 	github.com/thecodearcher/limen/adapters/sql v0.2.2
+	github.com/thecodearcher/limen/plugins/credential-password v0.2.3
 )
 
 require (

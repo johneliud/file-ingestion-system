@@ -3,7 +3,7 @@
 Go backend of the Intelligent File Ingestion System. It runs as two independent
 processes:
 
-- **API** (`cmd/api`) — HTTP service that currently exposes the health endpoints.
+- **API** (`cmd/api`) — HTTP service that exposes the health endpoints and user registration.
 - **Worker** (`cmd/worker`) — background process.
 
 ## Requirements
@@ -86,6 +86,12 @@ built binaries when you rely on the graceful shutdown sequence.
 | `GET /health/live`  | Reports that the process is alive. Does not use the database.               |
 | `GET /health/ready` | Reports readiness by checking PostgreSQL connectivity. Answers 503 when the database is unavailable. |
 
+## Registration endpoint
+
+| Endpoint           | Description                                                                 |
+| ------------------ | --------------------------------------------------------------------------- |
+| `POST /auth/users` | Creates a user account from `{"email": "...", "password": "..."}`. Returns 201 with `{"id", "email"}`, 422 on invalid input, 409 on a duplicate email, 500 on failure. |
+
 ## Testing
 
 ```bash
@@ -94,15 +100,21 @@ go test -race ./...
 go vet ./...
 ```
 
+When `TEST_DATABASE_URL` is set, multi-package test runs should use `-p 1`
+because the DB-backed packages share one test database.
+
 ### PostgreSQL integration tests
 
-The `internal/platform/auth` tests are integration tests and need a PostgreSQL
-database. Point `TEST_DATABASE_URL` at a disposable database: the tests apply
-the repository migrations to it and truncate the tables they use.
+The `internal/platform/auth` and `internal/transport/http` packages contain
+integration tests that need a PostgreSQL database. Point `TEST_DATABASE_URL` at
+a disposable database: the tests apply the repository migrations to it and
+truncate the tables they use.
 
 ```bash
 TEST_DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=disable" \
-  go test ./internal/platform/auth -count=1 -v
+  go test -p 1 ./internal/platform/auth ./internal/transport/http -count=1 -v
 ```
+
+`-p 1` serializes the packages because they share one test database.
 
 The integration tests are skipped when `TEST_DATABASE_URL` is not set.

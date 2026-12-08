@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
@@ -32,9 +33,10 @@ type Server struct {
 	address string
 }
 
-// New builds the HTTP server for the API process.
-func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck) *Server {
-	engine := newEngine(cfg, logger, check)
+// New builds the HTTP server for the API process. Auth routes are mounted only
+// when an authenticator is provided.
+func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator) *Server {
+	engine := newEngine(cfg, logger, check, authenticator)
 
 	return &Server{
 		server: &http.Server{
@@ -93,7 +95,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck) *gin.Engine {
+func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator) *gin.Engine {
 	setMode(cfg.Shared.Environment)
 
 	engine := gin.New()
@@ -101,6 +103,10 @@ func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck) 
 
 	engine.GET("/health/live", liveHandler())
 	engine.GET("/health/ready", readyHandler(logger, check))
+
+	if authenticator != nil {
+		engine.POST("/auth/users", registerHandler(logger, authenticator))
+	}
 
 	return engine
 }

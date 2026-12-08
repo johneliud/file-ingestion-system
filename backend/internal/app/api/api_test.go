@@ -328,7 +328,7 @@ func newTestApplication(t *testing.T, writer io.Writer, server Server, closePool
 	}
 }
 
-func stubServerFactory(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error) Server {
+func stubServerFactory(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator) Server {
 	return newStubServer()
 }
 

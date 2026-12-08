@@ -9,6 +9,7 @@ import (
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/app"
 	appapi "github.com/johneliud/file-ingestion-system/backend/internal/app/api"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	httptransport "github.com/johneliud/file-ingestion-system/backend/internal/transport/http"
 )
@@ -46,6 +47,6 @@ func run(ctx context.Context) error {
 	return nil
 }
 
-func newHTTPServer(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error) appapi.Server {
-	return httptransport.New(cfg, logger, check)
+func newHTTPServer(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator) appapi.Server {
+	return httptransport.New(cfg, logger, check, authenticator)
 }
