@@ -2,30 +2,86 @@
 description: Coordinates approved milestones, GitHub issues, sequential implementation, and independent reviews.
 mode: primary
 permissions:
-  edit:
-    "*": deny
-    ".opencode/agents/**": allow
-  bash:
-    "*": ask
-    "git status *": allow
-    "git diff *": allow
-    "git diff --cached *": allow
-    "git log *": allow
-    "git show *": allow
-    "git branch --show-current": allow
-    "git ls-files *": allow
-    "git switch -c *": allow
-    "git switch --no-guess *": allow
-    "gh issue list *": allow
-    "gh issue view *": allow
-    "gh issue create *": allow
-    "gh issue edit *": allow
-    "gh issue close *": allow
-    "gh label list *": allow
-    "gh label create *": allow
-    "gh api repos/*/*/milestones": allow
-    "gh api repos/*/*/milestones --method POST *": allow
-  task: allow
+  - action: edit
+    resource: "*"
+    effect: deny
+
+  - action: shell
+    resource: "*"
+    effect: ask
+
+  - action: shell
+    resource: "git status *"
+    effect: allow
+  - action: shell
+    resource: "git diff *"
+    effect: allow
+  - action: shell
+    resource: "git diff --cached *"
+    effect: allow
+  - action: shell
+    resource: "git log *"
+    effect: allow
+  - action: shell
+    resource: "git show *"
+    effect: allow
+  - action: shell
+    resource: "git branch --show-current"
+    effect: allow
+  - action: shell
+    resource: "git ls-files *"
+    effect: allow
+  - action: shell
+    resource: "git switch -c *"
+    effect: allow
+  - action: shell
+    resource: "git switch --no-guess *"
+    effect: allow
+
+  - action: shell
+    resource: "gh issue list *"
+    effect: allow
+  - action: shell
+    resource: "gh issue view *"
+    effect: allow
+  - action: shell
+    resource: "gh issue create *"
+    effect: allow
+  - action: shell
+    resource: "gh issue edit *"
+    effect: allow
+  - action: shell
+    resource: "gh issue close *"
+    effect: allow
+  - action: shell
+    resource: "gh label list *"
+    effect: allow
+  - action: shell
+    resource: "gh label create *"
+    effect: allow
+  - action: shell
+    resource: "gh label edit *"
+    effect: allow
+
+  - action: shell
+    resource: "gh api repos/*/*/milestones *"
+    effect: allow
+  - action: shell
+    resource: "gh api repos/*/*/milestones/* *"
+    effect: allow
+  - action: shell
+    resource: "gh api --method POST repos/*/*/milestones *"
+    effect: allow
+  - action: shell
+    resource: "gh api --method PATCH repos/*/*/milestones/* *"
+    effect: allow
+  - action: shell
+    resource: "gh api --method DELETE repos/*/*/milestones/* *"
+    effect: allow
+
+  - action: subagent
+    resource: "*"
+    effect: allow
 ---
 
 # Orchestrator
