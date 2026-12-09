@@ -1,59 +1,231 @@
 # Frontend
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 22.1.3.
+Angular application of the Intelligent File Ingestion System. This document covers what is
+specific to this application: environment configuration, the development proxy, the
+authentication flows it implements, and how to verify them against the real backend.
 
 ## Development server
 
-To start a local development server, run:
-
 ```bash
-ng serve
+npm install
+npm start        # ng serve, http://localhost:4200/
 ```
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
+`npm start` first runs `npm run generate:env`, which reads `.env` and writes
+`src/environments/generated-environment.ts`. With no `.env` the documented defaults apply. That
+generated module is gitignored, so a first checkout does not have it yet: run `npm run
+generate:env` once — or go through the npm scripts, which run it before build, serve and test —
+before invoking raw `ng` commands.
 
-## Code scaffolding
+The dev server proxies `/auth` and `/health` to the backend (`proxy.conf.js` →
+`API_PROXY_TARGET`, default `http://localhost:8080`), so the browser only ever talks to
+`http://localhost:4200` and the session cookie stays first-party. Production is same-origin as
+well; `API_BASE_URL` therefore stays empty by default, and that key is the single place to change
+it if the API is ever served from another origin.
 
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
+## Environment configuration
+
+`.env` is the single source of the public build-time configuration.
+`scripts/generate-env.mjs` parses it and emits `src/environments/generated-environment.ts`. Both
+environment files derive from that generated module, which is why tests and builds see the same
+values.
+
+The parser accepts bare `KEY=VALUE` values only. Full-line `#` comments and blank lines are fine;
+an inline `#` after a value and surrounding quotes are kept literally — quoting
+`API_PROXY_TARGET="http://localhost:8080"` would make the proxy target fail. Copy the value shape
+from `.env.example` and leave it unquoted.
+
+| Key                | Default                 | Meaning                                             |
+| ------------------ | ----------------------- | --------------------------------------------------- |
+| `API_BASE_URL`     | `''`                    | Origin of the API; empty keeps requests same-origin |
+| `API_PROXY_TARGET` | `http://localhost:8080` | Where the dev server proxies `/auth` and `/health`  |
+
+| File                                          | Used by                                               | `production` | `apiBaseUrl` |
+| --------------------------------------------- | ----------------------------------------------------- | ------------ | ------------ |
+| `src/environments/environment.ts`             | production build (`ng build`), unit tests (`ng test`) | `true`       | from `.env`  |
+| `src/environments/environment.development.ts` | development build (`ng serve`)                        | `false`      | from `.env`  |
+
+`.env` is gitignored, and the generated file is rewritten by every `npm run generate:env`,
+`npm start`, `npm run build`, and `npm test`; `.env.example` lists the supported keys. All of
+these values are bundled into the browser or read by build tooling, so they are public: `.env`
+holds no secrets, and a change to it needs a regeneration (and, for the proxy, a dev-server
+restart).
+
+## Authentication flows
+
+The backend is the only authority. Every protected page state shown in the browser is a
+representation of what the server last answered, re-read from `GET /auth/users/me`:
+
+| Flow                                 | Request                                                    | Afterwards                                                                              |
+| ------------------------------------ | ---------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Register                             | `POST /auth/users`                                         | The backend does not sign the user in, so the app routes to `/login?registered=<email>` |
+| Sign in                              | `POST /auth/sessions`, then `GET /auth/users/me`           | The identity the server confirms is what the dashboard shows, other tabs notified       |
+| Sign out                             | `DELETE /auth/sessions/current`, then `GET /auth/users/me` | State cleared from the server's answer, other tabs notified                             |
+| Enter `/dashboard`                   | `GET /auth/users/me` (in `authGuard`)                      | Signed-in visitors pass, everyone else is redirected to `/login?returnUrl=<url>`        |
+| Tab regains focus, other tab changes | `GET /auth/users/me`                                       | Same state as the server reports                                                        |
+
+All requests carry the header `API-Version: 1`; the version is never in the URL, and the health
+endpoints (which the backend exempts) are never called by this application.
+
+### Route guards
+
+`authGuard` and `guestGuard` decide which screen a visitor sees. They are user experience only:
+the enforcement point is the backend's `requireAuth` middleware, which validates the session
+cookie on every protected request. A guard that passes a visitor is a rendering decision, never
+an authorisation.
+
+### Cross-tab behaviour
+
+When a visitor signs in or out, this tab publishes one message on a `BroadcastChannel`. The
+message is `{ type: 'auth-state-changed' }` and carries no credentials — not the session cookie,
+not a token, not the identity. Every tab that receives it re-reads `GET /auth/users/me` and
+renders whatever the server answers, so a sign-out or sign-in in one tab appears in the others.
+
+### CSRF status
+
+**This application exchanges no CSRF token.** The backend has no issuance endpoint yet and does
+not enforce a token on the state-changing routes, so the token flow is deferred to a backend
+follow-up issue (the `IssueCSRFToken` / `ValidateCSRFToken` storage from issue #16 is not
+exposed over HTTP). Until that issue lands, the interim CSRF defence is the approved cookie
+configuration: `__Host-` prefix, `Secure`, `HttpOnly`, and `SameSite` behaviour. No token is
+read from, or written to, the browser by this application.
+
+### Error handling
+
+| Status                  | Shown to the visitor                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| 401 on sign-in          | "Incorrect email or password." (the backend answers identically for unknown email and wrong password, and the UI must not tell them apart) |
+| 401 on a protected read | "Your session has expired. Please sign in again." and the session state is cleared                                                         |
+| 409                     | The backend message verbatim, e.g. "email already exists"                                                                                  |
+| 422                     | The backend message verbatim, e.g. "invalid registration input: password must be at least 15 characters"                                   |
+| 400 / 406               | The status and the backend message; this indicates contract drift                                                                          |
+| 500                     | A generic message; backend detail is not shown                                                                                             |
+| no response             | A message about the server being unreachable                                                                                               |
+
+## Why the Limen TypeScript SDK is not used
+
+Issue #27 required the SDK (`limen-auth@0.2.2`) to be tried before the typed `HttpClient`
+service was written. The verification spike (run against the installed package's public
+exports) found no documented public API that points the SDK session store at our resource
+endpoints:
+
+- `createAuthClient` builds its session store with a hard-coded `GET <basePath>/me`. The
+  documented `overrides` only remount a _plugin's_ base path and do not affect that loader —
+  verified empirically: `overrides: { core: { basePath: '/users' } }` still requests
+  `/auth/me`.
+- `createAuthStore({ ctx, path })` can load another path, but a `RouteContext` is only
+  obtainable from inside an SDK plugin definition, so a framework-less consumer would have to
+  invent a hydration mechanism to reach it — which the issue's safeguards forbid.
+- Even ignoring those two, the SDK's own store would keep requesting a route this backend does
+  not serve (`/auth/me`) on mount, on focus and on cross-tab messages, and stay in a 404 error
+  state; the only way to stop it (`initialSession`) also freezes `createAuthStore` into its
+  signed-out branch.
+
+The approved fallback was therefore used: a typed `HttpClient` service (`src/app/auth`) with
+Angular signals. The SDK dependency is not part of `package.json`.
+
+## Backend integration runbook
+
+CI has neither the backend nor PostgreSQL, and no browser automation exists, so the flows below
+are documented and pending manual execution. They are deterministic and repeatable; run them
+once per change to the authentication surface.
+
+What has actually been executed against this code:
+
+- `npm run generate:env`, with and without `.env` present.
+- `npm test -- --watch=false` — unit tests (service, guards, state sync, components).
+- `npm run build` — production build.
+- `npx tsc -p tsconfig.app.json --noEmit` and `npx tsc -p tsconfig.spec.json --noEmit` — type
+  checks.
+- `npx prettier --check` on the changed files.
+- HTTP curl probes through the dev-server proxy against a local stub backend (not the real
+  backend): `/health/live`, `/health/ready`, and an unauthenticated `/auth/users/me`.
+
+The browser steps in this section have not been executed by anything; they are a manual runbook.
+
+### 1. Start the backend
+
+From `backend/`:
 
 ```bash
-ng generate component component-name
+cp .env.example .env   # then set APP_ENV, DATABASE_URL and AUTH_SECRET in .env
+go tool goose -dir migrations postgres "$DATABASE_URL" up
+go build -o bin/api ./cmd/api
+./bin/api
 ```
 
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
+Expect the API to log `HTTP server listening address=0.0.0.0:8080` and both health endpoints to
+answer:
 
 ```bash
-ng generate --help
+curl -i http://localhost:8080/health/live
+curl -i http://localhost:8080/health/ready
 ```
 
-## Building
+### 2. Start the frontend through the proxy
 
-To build the project run:
+From `frontend/`:
 
 ```bash
-ng build
+npm start
 ```
 
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
+The proxy only serves the application; the API must be running for `/auth` to answer.
 
-## Running unit tests
+### 3. Exercise the flows
 
-To execute unit tests with the [Vitest](https://vitest.dev/) test runner, use the following command:
+With the browser devtools network tab open on `http://localhost:4200/`, and following the
+links in the header:
+
+1. **Register** — `http://localhost:4200/register`. Submit `new.user@example.com` with a
+   password of at least 15 characters.
+   - Expect `POST /auth/users` with `API-Version: 1` → `201 {"id":"...","email":"..."}`.
+   - Expect a redirect to `/login` with the success notice.
+   - Submit the same email again → `409` and "email already exists" in the form.
+   - Submit a 5-character password → the form explains the policy and sends nothing.
+2. **Sign in** — `http://localhost:4200/login`. Use the account created above.
+   - Expect `POST /auth/sessions` → `201`, a `Set-Cookie: __Host-session=...` response, and
+     then `GET /auth/users/me` → `200` with the identity.
+   - The dashboard shows the id and email from that response.
+   - Sign in with a wrong password → `401` and "Incorrect email or password."; the typed
+     values stay in the form.
+3. **Protected route while signed out** — open `http://localhost:4200/dashboard` in a private
+   window (no cookie). Expect a redirect to `/login?returnUrl=/dashboard`; signing in returns
+   to `/dashboard`.
+4. **Sign out** — on the dashboard, choose _Sign out_.
+   - Expect `DELETE /auth/sessions/current` → `204`, then `GET /auth/users/me` → `401`.
+   - Expect a redirect to `/login` and the header to offer _Sign in_ again.
+5. **Refresh while signed in** — reload `/dashboard`. Expect `GET /auth/users/me` → `200` and
+   the identity still displayed (server-managed session; nothing is stored in the browser).
+6. **Two tabs** — sign out in one tab. The other tab re-reads `/auth/users/me`, answers `401`
+   and shows the signed-out state without a reload. Confirm in the devtools network tab that
+   the only cross-tab traffic is the `BroadcastChannel` message
+   `{ type: 'auth-state-changed' }`.
+
+### 4. Checks that do not need the backend
 
 ```bash
-ng test
+npm test -- --watch=false    # unit tests (service, guards, state sync, components)
+npm run build                 # production build
 ```
 
-## Running end-to-end tests
+These npm scripts run `npm run generate:env` first (`pretest`, `prebuild`), so they work on a
+fresh checkout; a raw `npx ng test` / `npx ng build` fails with `TS2307` until the environment
+module has been generated once.
 
-For end-to-end (e2e) testing, run:
+## Commands
 
-```bash
-ng e2e
-```
+| Command                    | Purpose                                                               |
+| -------------------------- | --------------------------------------------------------------------- |
+| `npm start`                | development server on `http://localhost:4200/` with the `/auth` proxy |
+| `npm run build`            | production build into `dist/frontend`                                 |
+| `npm test`                 | unit tests through the Angular CLI (Vitest)                           |
+| `npx prettier --check src` | formatting check                                                      |
+| `npm run generate:env`     | regenerate `src/environments/generated-environment.ts` from `.env`    |
 
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
+`npm start`, `npm run build`, and `npm test` regenerate the environment module first
+(`prestart`, `prebuild`, `pretest`), so `.env` is always the source the build resolves.
 
-## Additional Resources
+## Generated by
 
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
+Angular CLI version 22.1.3.

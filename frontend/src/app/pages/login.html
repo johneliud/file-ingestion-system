@@ -1,0 +1,214 @@
+<div class="m-auto w-full max-w-md">
+  <section
+    class="space-y-6 rounded-2xl border border-line bg-surface p-6 shadow-card sm:p-8"
+    aria-labelledby="login-heading"
+  >
+    <header class="space-y-2 text-center">
+      <h1 id="login-heading" class="text-2xl font-semibold tracking-tight">Sign in</h1>
+      <p class="text-sm text-muted">Use the email address and password you registered.</p>
+    </header>
+
+    @if (registeredEmail(); as email) {
+      <p
+        role="status"
+        class="flex items-start gap-2.5 rounded-xl border border-success/40 bg-success-bg px-3.5 py-2.5 text-sm text-success-fg"
+      >
+        <!-- lucide-static: check-circle -->
+        <svg
+          class="mt-0.5 size-4 shrink-0"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+          <path d="m9 11 3 3L22 4" />
+        </svg>
+        Account created for {{ email }}. Sign in to continue.
+      </p>
+    }
+
+    @if (sessionNotice(); as notice) {
+      <p
+        role="status"
+        class="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-bg px-3.5 py-2.5 text-sm text-warning-fg"
+      >
+        <!-- lucide-static: alert-circle -->
+        <svg
+          class="mt-0.5 size-4 shrink-0"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" x2="12" y1="8" y2="12" />
+          <line x1="12" x2="12.01" y1="16" y2="16" />
+        </svg>
+        {{ notice }}
+      </p>
+    }
+
+    <form [formRoot]="credentialsForm" class="space-y-5" novalidate>
+      @if (failure(); as failureMessage) {
+        <p
+          role="alert"
+          class="flex items-start gap-2.5 rounded-xl border border-danger/40 bg-danger-bg px-3.5 py-2.5 text-sm text-danger-fg"
+        >
+          <!-- lucide-static: alert-circle -->
+          <svg
+            class="mt-0.5 size-4 shrink-0"
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" x2="12" y1="8" y2="12" />
+            <line x1="12" x2="12.01" y1="16" y2="16" />
+          </svg>
+          {{ failureMessage }}
+        </p>
+      }
+
+      <div>
+        <label for="login-email" class="block text-sm font-medium">Email address</label>
+        <input
+          id="login-email"
+          type="email"
+          autocomplete="email"
+          [formField]="emailField"
+          [class]="emailClasses()"
+          [attr.aria-invalid]="emailInvalid() ? 'true' : null"
+          [attr.aria-describedby]="emailInvalid() ? 'email-hint email-error' : 'email-hint'"
+        />
+        <p id="email-hint" class="mt-1.5 text-xs text-muted">The address you registered with.</p>
+        @if (emailInvalid()) {
+          <p id="email-error" class="mt-1.5 text-xs font-medium text-danger">
+            {{ emailError() }}
+          </p>
+        }
+      </div>
+
+      <div>
+        <label for="login-password" class="block text-sm font-medium">Password</label>
+        <div class="relative">
+          <input
+            id="login-password"
+            [attr.type]="passwordVisible() ? 'text' : 'password'"
+            autocomplete="current-password"
+            [formField]="passwordField"
+            [class]="passwordClasses()"
+            [attr.aria-invalid]="passwordInvalid() ? 'true' : null"
+            [attr.aria-describedby]="
+              passwordInvalid() ? 'password-hint password-error' : 'password-hint'
+            "
+          />
+          <button
+            type="button"
+            (click)="togglePasswordVisibility()"
+            [attr.aria-pressed]="passwordVisible()"
+            [attr.aria-label]="passwordVisible() ? 'Hide password' : 'Show password'"
+            class="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-xl text-muted transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          >
+            @if (passwordVisible()) {
+              <!-- lucide-static: eye-off -->
+              <svg
+                class="size-4"
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+                <path
+                  d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"
+                />
+                <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+                <line x1="2" x2="22" y1="2" y2="22" />
+              </svg>
+            } @else {
+              <!-- lucide-static: eye -->
+              <svg
+                class="size-4"
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696A10.75 10.75 0 0 1 2.062 12.348"
+                />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            }
+          </button>
+        </div>
+        <p id="password-hint" class="mt-1.5 text-xs text-muted">
+          At least 15 characters; the maximum is 128.
+        </p>
+        @if (passwordInvalid()) {
+          <p id="password-error" class="mt-1.5 text-xs font-medium text-danger">
+            {{ passwordError() }}
+          </p>
+        }
+      </div>
+
+      <button
+        type="submit"
+        class="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60"
+        [disabled]="submitting()"
+      >
+        @if (submitting()) {
+          Signing in…
+        } @else {
+          Sign in
+        }
+        <!-- lucide-static: arrow-right -->
+        <svg
+          class="size-4"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 12h14" />
+          <path d="m12 5 7 7-7 7" />
+        </svg>
+      </button>
+    </form>
+
+    <p class="text-center text-sm text-muted">
+      Need an account?
+      <a
+        routerLink="/register"
+        class="font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >Create one</a
+      >
+    </p>
+  </section>
+</div>
