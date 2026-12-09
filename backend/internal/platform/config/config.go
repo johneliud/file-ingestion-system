@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -20,6 +21,8 @@ const (
 	apiReadHeaderTimeoutVariable = "API_READ_HEADER_TIMEOUT"
 	apiIdleTimeoutVariable       = "API_IDLE_TIMEOUT"
 	apiShutdownTimeoutVariable   = "API_SHUTDOWN_TIMEOUT"
+	authSecretVariable           = "AUTH_SECRET"
+	authBaseURLVariable          = "AUTH_BASE_URL"
 	databaseURLVariable          = "DATABASE_URL"
 	logLevelVariable             = "LOG_LEVEL"
 	logFormatVariable            = "LOG_FORMAT"
@@ -31,33 +34,37 @@ const (
 	defaultAPIReadHeaderTimeout = 5 * time.Second
 	defaultAPIIdleTimeout       = 2 * time.Minute
 	defaultAPIShutdownTimeout   = 30 * time.Second
+	defaultAuthBaseURL          = "http://localhost:8080"
+	authSecretLength            = 32
 	defaultWorkerConcurrency    = 1
 	defaultLogLevel             = "INFO"
 	defaultLogFormatText        = "text"
 	defaultLogFormatJSON        = "json"
 )
 
-// DatabaseConfig contains the PostgreSQL connection settings.
 type DatabaseConfig struct {
 	URL string
 }
 
-// LogConfig contains the shared logging settings.
 type LogConfig struct {
 	Level  string
 	Format string
 }
 
-// SharedConfig contains settings used by both the API and worker processes.
+type AuthConfig struct {
+	Secret  string
+	BaseURL string
+}
+
 type SharedConfig struct {
 	Environment string
 	Database    DatabaseConfig
 	Log         LogConfig
 }
 
-// APIConfig contains settings specific to the API process.
 type APIConfig struct {
 	Shared            SharedConfig
+	Auth              AuthConfig
 	Host              string
 	Port              int
 	ReadHeaderTimeout time.Duration
@@ -65,27 +72,21 @@ type APIConfig struct {
 	ShutdownTimeout   time.Duration
 }
 
-// Address returns the HTTP listen address of the API process.
 func (c APIConfig) Address() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 }
 
-// WorkerConfig contains settings specific to the worker process.
 type WorkerConfig struct {
 	Shared      SharedConfig
 	Concurrency int
 }
 
-// LoadAPI loads the shared and API configuration. A .env file in the current
-// directory is loaded when present, but existing process environment variables
-// take precedence.
+// LoadAPI loads the API configuration; a .env file is read when present, but existing process environment variables take precedence.
 func LoadAPI() (APIConfig, error) {
 	return loadAPI(".env")
 }
 
-// LoadWorker loads the shared and worker configuration. A .env file in the
-// current directory is loaded when present, but existing process environment
-// variables take precedence.
+// LoadWorker loads the worker configuration; a .env file is read when present, but existing process environment variables take precedence.
 func LoadWorker() (WorkerConfig, error) {
 	return loadWorker(".env")
 }
@@ -140,14 +141,47 @@ func loadAPI(envFile string) (APIConfig, error) {
 		}
 	}
 
+	authConfig, err := loadAuthConfig()
+	if err != nil {
+		return APIConfig{}, err
+	}
+
 	return APIConfig{
 		Shared:            shared,
+		Auth:              authConfig,
 		Host:              host,
 		Port:              port,
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		ShutdownTimeout:   shutdownTimeout,
 	}, nil
+}
+
+func loadAuthConfig() (AuthConfig, error) {
+	secret, ok := os.LookupEnv(authSecretVariable)
+	if !ok {
+		return AuthConfig{}, fmt.Errorf("%s is required", authSecretVariable)
+	}
+	if len(secret) != authSecretLength {
+		return AuthConfig{}, fmt.Errorf("%s must be exactly %d bytes", authSecretVariable, authSecretLength)
+	}
+
+	baseURL := defaultAuthBaseURL
+	if value, ok := os.LookupEnv(authBaseURLVariable); ok {
+		baseURL = strings.TrimSpace(value)
+		parsed, err := url.Parse(baseURL)
+		if err != nil || !parsed.IsAbs() || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+			return AuthConfig{}, fmt.Errorf("%s must be an absolute http or https URL with a host", authBaseURLVariable)
+		}
+		if port := parsed.Port(); port != "" {
+			number, err := strconv.Atoi(port)
+			if err != nil || number < 1 || number > 65535 {
+				return AuthConfig{}, fmt.Errorf("%s port must be between 1 and 65535", authBaseURLVariable)
+			}
+		}
+	}
+
+	return AuthConfig{Secret: secret, BaseURL: baseURL}, nil
 }
 
 func loadWorker(envFile string) (WorkerConfig, error) {

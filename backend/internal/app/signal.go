@@ -7,12 +7,7 @@ import (
 	"os/signal"
 )
 
-// SignalContext returns a context that is canceled when the first of the given
-// signals is received. Default signal handling is restored immediately after
-// that first signal, so a subsequent signal terminates the process immediately.
-//
-// The returned cancel function releases the signal registration and cancels the
-// context. It is safe to call more than once.
+// SignalContext cancels its context on the first of the given signals; default handling resumes immediately, so a second signal terminates the process.
 func SignalContext(parent context.Context, signals ...os.Signal) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(parent)
 	received := make(chan os.Signal, 1)
@@ -34,7 +29,6 @@ func SignalContext(parent context.Context, signals ...os.Signal) (context.Contex
 	}
 }
 
-// IsExpectedCancellation reports whether err was caused by context cancellation.
 func IsExpectedCancellation(err error) bool {
 	return errors.Is(err, context.Canceled)
 }

@@ -82,10 +82,13 @@ Stores registered user accounts and their acknowledgement of the AI processing n
 | `id` | UUID | No | `gen_random_uuid()` | Primary key |
 | `email` | VARCHAR(255) | No | None | Case-insensitive unique index |
 | `password_hash` | TEXT | No | None | Argon2id password hash |
+| `email_verified_at` | TIMESTAMPTZ | Yes | `NULL` | Records email ownership verification |
 | `ai_processing_notice_version` | TEXT | Yes | `NULL` | Version of the AI processing notice acknowledged by the user |
 | `ai_processing_notice_acknowledged_at` | TIMESTAMPTZ | Yes | `NULL` | Timestamp when the user acknowledged the notice |
 | `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
 | `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
+
+The `email_verified_at` column records email ownership verification. It is `NULL` until the address is verified; no verification flow is implemented yet.
 
 **Indexes and constraints**
 

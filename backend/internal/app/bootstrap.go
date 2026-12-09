@@ -12,13 +12,12 @@ import (
 	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
 )
 
-// Dependencies contains the infrastructure shared by the API and worker processes.
+// Dependencies holds the logger and pool shared by the API and worker processes.
 type Dependencies struct {
 	Logger *slog.Logger
 	Pool   *pgxpool.Pool
 }
 
-// Initialize creates and verifies the shared process dependencies.
 func Initialize(ctx context.Context, logConfig config.LogConfig, databaseConfig config.DatabaseConfig) (*Dependencies, error) {
 	log, err := platformlogger.New(logConfig, nil)
 	if err != nil {

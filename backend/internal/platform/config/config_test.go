@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const testDatabaseURL = "postgres://localhost/file_ingestion?sslmode=disable"
+const (
+	testDatabaseURL = "postgres://localhost/file_ingestion?sslmode=disable"
+	testAuthSecret  = "0123456789abcdef0123456789abcdef"
+)
 
 func TestLoadAPI(t *testing.T) {
 	clearConfigEnvironment(t)
@@ -24,6 +27,17 @@ func TestLoadAPI(t *testing.T) {
 
 		_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
 		assertErrorContains(t, err, "DATABASE_URL is required")
+	})
+
+	t.Run("requires auth secret", func(t *testing.T) {
+		t.Setenv(environmentVariable, "test")
+		t.Setenv(databaseURLVariable, testDatabaseURL)
+		if err := os.Unsetenv(authSecretVariable); err != nil {
+			t.Fatalf("os.Unsetenv(%q) error = %v", authSecretVariable, err)
+		}
+
+		_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		assertErrorContains(t, err, "AUTH_SECRET is required")
 	})
 
 	t.Run("uses defaults", func(t *testing.T) {
@@ -60,6 +74,12 @@ func TestLoadAPI(t *testing.T) {
 		if got.ShutdownTimeout != defaultAPIShutdownTimeout {
 			t.Errorf("ShutdownTimeout = %s, want %s", got.ShutdownTimeout, defaultAPIShutdownTimeout)
 		}
+		if got.Auth.Secret != testAuthSecret {
+			t.Errorf("Auth.Secret = %q, want %q", got.Auth.Secret, testAuthSecret)
+		}
+		if got.Auth.BaseURL != defaultAuthBaseURL {
+			t.Errorf("Auth.BaseURL = %q, want %q", got.Auth.BaseURL, defaultAuthBaseURL)
+		}
 	})
 
 	t.Run("loads supplied values", func(t *testing.T) {
@@ -69,6 +89,7 @@ func TestLoadAPI(t *testing.T) {
 		t.Setenv(apiReadHeaderTimeoutVariable, "10s")
 		t.Setenv(apiIdleTimeoutVariable, "90s")
 		t.Setenv(apiShutdownTimeoutVariable, "45s")
+		t.Setenv(authBaseURLVariable, "https://api.example.com")
 
 		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
 		if err != nil {
@@ -88,6 +109,9 @@ func TestLoadAPI(t *testing.T) {
 		}
 		if got.ShutdownTimeout != 45*time.Second {
 			t.Errorf("ShutdownTimeout = %s, want %s", got.ShutdownTimeout, 45*time.Second)
+		}
+		if got.Auth.BaseURL != "https://api.example.com" {
+			t.Errorf("Auth.BaseURL = %q, want %q", got.Auth.BaseURL, "https://api.example.com")
 		}
 		if got.Address() != "127.0.0.1:1024" {
 			t.Errorf("Address() = %q, want %q", got.Address(), "127.0.0.1:1024")
@@ -129,6 +153,15 @@ func TestLoadAPI(t *testing.T) {
 			{name: "invalid shutdown timeout", key: apiShutdownTimeoutVariable, value: "soon", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
 			{name: "zero shutdown timeout", key: apiShutdownTimeoutVariable, value: "0s", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
 			{name: "negative shutdown timeout", key: apiShutdownTimeoutVariable, value: "-1s", want: "API_SHUTDOWN_TIMEOUT must be a positive duration"},
+			{name: "short auth secret", key: authSecretVariable, value: "too-short", want: "AUTH_SECRET must be exactly 32 bytes"},
+			{name: "long auth secret", key: authSecretVariable, value: testAuthSecret + "x", want: "AUTH_SECRET must be exactly 32 bytes"},
+			{name: "empty auth secret", key: authSecretVariable, value: "", want: "AUTH_SECRET must be exactly 32 bytes"},
+			{name: "relative auth base URL", key: authBaseURLVariable, value: "/auth", want: "AUTH_BASE_URL must be an absolute http or https URL with a host"},
+			{name: "hostless auth base URL", key: authBaseURLVariable, value: "https:///auth", want: "AUTH_BASE_URL must be an absolute http or https URL with a host"},
+			{name: "port-only auth base URL", key: authBaseURLVariable, value: "http://:8080", want: "AUTH_BASE_URL must be an absolute http or https URL with a host"},
+			{name: "unsupported auth base URL scheme", key: authBaseURLVariable, value: "ftp://example.com", want: "AUTH_BASE_URL must be an absolute http or https URL with a host"},
+			{name: "out-of-range auth base URL port", key: authBaseURLVariable, value: "http://example.com:99999", want: "AUTH_BASE_URL port must be between 1 and 65535"},
+			{name: "empty auth base URL", key: authBaseURLVariable, value: "", want: "AUTH_BASE_URL must be an absolute http or https URL with a host"},
 		}
 
 		for _, tt := range tests {
@@ -149,6 +182,25 @@ func TestLoadWorker(t *testing.T) {
 	t.Run("requires environment", func(t *testing.T) {
 		_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
 		assertErrorContains(t, err, "APP_ENV is required")
+	})
+
+	t.Run("does not require auth settings", func(t *testing.T) {
+		t.Setenv(environmentVariable, "test")
+		t.Setenv(databaseURLVariable, testDatabaseURL)
+		if err := os.Unsetenv(authSecretVariable); err != nil {
+			t.Fatalf("os.Unsetenv(%q) error = %v", authSecretVariable, err)
+		}
+		if err := os.Unsetenv(authBaseURLVariable); err != nil {
+			t.Fatalf("os.Unsetenv(%q) error = %v", authBaseURLVariable, err)
+		}
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Concurrency != defaultWorkerConcurrency {
+			t.Errorf("Concurrency = %d, want %d", got.Concurrency, defaultWorkerConcurrency)
+		}
 	})
 
 	t.Run("uses default concurrency", func(t *testing.T) {
@@ -259,7 +311,7 @@ func TestLoadEnvFile(t *testing.T) {
 	clearConfigEnvironment(t)
 
 	t.Run("loads values when environment variables are not set", func(t *testing.T) {
-		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nLOG_LEVEL=WARN\nLOG_FORMAT=json\n")
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nAUTH_SECRET="+testAuthSecret+"\nLOG_LEVEL=WARN\nLOG_FORMAT=json\n")
 
 		got, err := loadAPI(envFile)
 		if err != nil {
@@ -277,16 +329,20 @@ func TestLoadEnvFile(t *testing.T) {
 		if got.Shared.Log.Format != defaultLogFormatJSON {
 			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatJSON)
 		}
+		if got.Auth.Secret != testAuthSecret {
+			t.Errorf("Auth.Secret = %q, want value from env file", got.Auth.Secret)
+		}
 		if got.Port != 9090 {
 			t.Errorf("Port = %d, want %d", got.Port, 9090)
 		}
 	})
 
 	t.Run("process environment takes precedence", func(t *testing.T) {
-		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nLOG_LEVEL=WARN\nLOG_FORMAT=json\n")
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nAUTH_SECRET="+testAuthSecret+"\nLOG_LEVEL=WARN\nLOG_FORMAT=json\n")
 		t.Setenv(environmentVariable, "from-process")
 		t.Setenv(apiPortVariable, "8081")
 		t.Setenv(databaseURLVariable, "postgres://from-process/file_ingestion")
+		t.Setenv(authSecretVariable, "abcdef0123456789abcdef0123456789")
 		t.Setenv(logLevelVariable, "ERROR")
 		t.Setenv(logFormatVariable, "text")
 
@@ -305,6 +361,9 @@ func TestLoadEnvFile(t *testing.T) {
 		}
 		if got.Shared.Log.Format != defaultLogFormatText {
 			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatText)
+		}
+		if got.Auth.Secret != "abcdef0123456789abcdef0123456789" {
+			t.Errorf("Auth.Secret = %q, want value from process environment", got.Auth.Secret)
 		}
 		if got.Port != 8081 {
 			t.Errorf("Port = %d, want %d", got.Port, 8081)
@@ -337,6 +396,8 @@ func clearConfigEnvironment(t *testing.T) {
 		apiReadHeaderTimeoutVariable,
 		apiIdleTimeoutVariable,
 		apiShutdownTimeoutVariable,
+		authSecretVariable,
+		authBaseURLVariable,
 		databaseURLVariable,
 		logLevelVariable,
 		logFormatVariable,
@@ -361,6 +422,7 @@ func setRequiredEnvironment(t *testing.T, environment string) {
 	t.Helper()
 	t.Setenv(environmentVariable, environment)
 	t.Setenv(databaseURLVariable, testDatabaseURL)
+	t.Setenv(authSecretVariable, testAuthSecret)
 }
 
 func writeEnvFile(t *testing.T, content string) string {

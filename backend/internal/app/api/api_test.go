@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
 )
@@ -106,6 +109,44 @@ func TestShutdownClosesThePoolAfterTheHTTPServer(t *testing.T) {
 
 	if len(order) != 2 || order[0] != "http" || order[1] != "pool" {
 		t.Errorf("shutdown order = %v, want [http pool]", order)
+	}
+}
+
+func TestAuthIsExposedAndClosedBeforeThePool(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), "postgres://localhost/file_ingestion_test?sslmode=disable")
+	if err != nil {
+		t.Fatalf("pgxpool.New() error = %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	authenticator, err := auth.New(config.AuthConfig{
+		Secret: "0123456789abcdef0123456789abcdef",
+	}, pool)
+	if err != nil {
+		t.Fatalf("auth.New() error = %v", err)
+	}
+
+	var order []string
+	server := newStubServer()
+	app := newTestApplication(t, io.Discard, server, func() {
+		order = append(order, "pool")
+	})
+	app.auth = authenticator
+	app.closeAuth = func() error {
+		order = append(order, "auth")
+		return authenticator.Close()
+	}
+
+	if app.Auth() != authenticator {
+		t.Fatal("Auth() did not return the initialized authenticator")
+	}
+
+	if err := app.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+
+	if len(order) != 2 || order[0] != "auth" || order[1] != "pool" {
+		t.Errorf("shutdown order = %v, want [auth pool]", order)
 	}
 }
 
@@ -287,7 +328,7 @@ func newTestApplication(t *testing.T, writer io.Writer, server Server, closePool
 	}
 }
 
-func stubServerFactory(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error) Server {
+func stubServerFactory(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator) Server {
 	return newStubServer()
 }
 

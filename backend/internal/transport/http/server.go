@@ -13,17 +13,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// readinessTimeout bounds a single readiness check so a slow database cannot
-// hold the request open indefinitely.
+// readinessTimeout bounds a single readiness check so a slow database cannot hold the request open indefinitely.
 const readinessTimeout = 5 * time.Second
 
-// ReadinessCheck reports whether a dependency is ready to serve traffic.
 type ReadinessCheck func(ctx context.Context) error
 
-// Server serves the API HTTP endpoints.
 type Server struct {
 	server *http.Server
 	logger *slog.Logger
@@ -32,9 +30,9 @@ type Server struct {
 	address string
 }
 
-// New builds the HTTP server for the API process.
-func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck) *Server {
-	engine := newEngine(cfg, logger, check)
+// New builds the HTTP server for the API process; auth routes are mounted only when an authenticator is provided.
+func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator) *Server {
+	engine := newEngine(cfg, logger, check, authenticator)
 
 	return &Server{
 		server: &http.Server{
@@ -47,8 +45,6 @@ func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck) *Serve
 	}
 }
 
-// addr returns the address the server listens on. It returns the configured
-// address until the server bound its listener.
 func (s *Server) addr() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -59,8 +55,6 @@ func (s *Server) addr() string {
 	return s.server.Addr
 }
 
-// Run serves HTTP requests until the server is shut down. It returns nil when
-// the server was stopped by Shutdown.
 func (s *Server) Run() error {
 	listener, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
@@ -79,9 +73,6 @@ func (s *Server) Run() error {
 	return nil
 }
 
-// Shutdown stops accepting new connections and waits for in-flight requests to
-// finish within the given deadline. Connections still active when the deadline
-// expires are closed immediately.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if err := s.server.Shutdown(ctx); err != nil {
 		shutdownError := fmt.Errorf("shutdown HTTP server: %w", err)
@@ -93,7 +84,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck) *gin.Engine {
+func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator) *gin.Engine {
 	setMode(cfg.Shared.Environment)
 
 	engine := gin.New()
@@ -101,6 +92,15 @@ func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck) 
 
 	engine.GET("/health/live", liveHandler())
 	engine.GET("/health/ready", readyHandler(logger, check))
+
+	if authenticator != nil {
+		// The version check runs on the group, so it precedes requireAuth on the protected route; health routes stay outside it.
+		api := engine.Group("/auth", apiVersion())
+		api.POST("/users", registerHandler(logger, authenticator))
+		api.POST("/sessions", loginHandler(logger, authenticator))
+		api.DELETE("/sessions/current", logoutHandler(logger, authenticator))
+		api.GET("/users/me", requireAuth(authenticator), currentUserHandler())
+	}
 
 	return engine
 }

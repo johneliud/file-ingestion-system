@@ -1,3 +1,126 @@
 /* You can add global styles to this file, and also import other style files */
 
 @import 'tailwindcss';
+
+/* Design tokens. Semantic variables flip automatically with the OS light/dark
+   preference, so utilities like bg-surface or text-muted need no dark: variant. */
+:root {
+  --color-bg: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f5f5f5;
+  --color-fg: #171717;
+  --color-fg-muted: #525252;
+  --color-line: #e5e5e5;
+
+  --color-primary: #c2410c;
+  --color-primary-hover: #9a3412;
+  --color-primary-fg: #ffffff;
+  --color-primary-soft: #fff7ed;
+
+  --color-success: #059669;
+  --color-success-bg: #ecfdf5;
+  --color-success-fg: #064e3b;
+
+  --color-warning: #d97706;
+  --color-warning-bg: #fffbeb;
+  --color-warning-fg: #78350f;
+
+  --color-danger: #dc2626;
+  --color-danger-bg: #fef2f2;
+  --color-danger-fg: #7f1d1d;
+
+  /* Form field boundary and focus indicator need 3:1 against the field background (WCAG 1.4.11); the decorative card border stays --color-line. */
+  --color-field-border: #8f8f8f;
+  --color-ring: #c2410c;
+
+  --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 4px 16px -4px rgb(15 23 42 / 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #000000;
+    --color-surface: #0a0a0a;
+    --color-surface-muted: #171717;
+    --color-fg: #fafafa;
+    --color-fg-muted: #a3a3a3;
+    --color-line: #262626;
+
+    --color-primary: #f97316;
+    --color-primary-hover: #fb923c;
+    --color-primary-fg: #000000;
+    --color-primary-soft: #2a1607;
+
+    --color-success: #34d399;
+    --color-success-bg: #06281d;
+    --color-success-fg: #a7f3d0;
+
+    --color-warning: #fbbf24;
+    --color-warning-bg: #2c2005;
+    --color-warning-fg: #fde68a;
+
+    --color-danger: #f87171;
+    --color-danger-bg: #2c0d0d;
+    --color-danger-fg: #fecaca;
+
+    --color-field-border: #a3a3a3;
+    --color-ring: #fb923c;
+
+    --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.4), 0 4px 16px -4px rgb(0 0 0 / 0.5);
+  }
+}
+
+/* Expose tokens as Tailwind theme colors so bg-surface, text-muted, border-line
+   etc. resolve through the variables (inline keeps the var() reference). */
+@theme inline {
+  --color-background: var(--color-bg);
+  --color-surface: var(--color-surface);
+  --color-surface-muted: var(--color-surface-muted);
+  --color-foreground: var(--color-fg);
+  --color-muted: var(--color-fg-muted);
+  --color-line: var(--color-line);
+  --color-field-border: var(--color-field-border);
+
+  --color-primary: var(--color-primary);
+  --color-primary-hover: var(--color-primary-hover);
+  --color-primary-foreground: var(--color-primary-fg);
+  --color-primary-soft: var(--color-primary-soft);
+
+  --color-success: var(--color-success);
+  --color-success-bg: var(--color-success-bg);
+  --color-success-fg: var(--color-success-fg);
+  --color-warning: var(--color-warning);
+  --color-warning-bg: var(--color-warning-bg);
+  --color-warning-fg: var(--color-warning-fg);
+  --color-danger: var(--color-danger);
+  --color-danger-bg: var(--color-danger-bg);
+  --color-danger-fg: var(--color-danger-fg);
+
+  --color-ring: var(--color-ring);
+
+  --font-sans: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+
+  --shadow-card: var(--shadow-card);
+
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1rem;
+}
+
+* {
+  font-family: var(--font-sans);
+}
+
+/* Interactive elements signal clickability with the pointer cursor. */
+button:not(:disabled),
+a,
+summary {
+  cursor: pointer;
+}
+
+/* Routed auth hosts must be full-size flex children of the shell main so the
+   inner card's m-auto can center it in both axes. */
+main > app-login,
+main > app-register {
+  display: flex;
+  width: 100%;
+  flex: 1 1 auto;
+}

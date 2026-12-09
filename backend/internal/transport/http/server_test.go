@@ -245,7 +245,7 @@ func newTestServer(t *testing.T, cfg config.APIConfig, check func(ctx context.Co
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return New(cfg, testLogger(t), check)
+	return New(cfg, testLogger(t), check, nil)
 }
 
 func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Engine {
@@ -254,7 +254,7 @@ func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Eng
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return newEngine(testConfig(t), testLogger(t), check)
+	return newEngine(testConfig(t), testLogger(t), check, nil)
 }
 
 func testConfig(t *testing.T) config.APIConfig {
@@ -262,8 +262,7 @@ func testConfig(t *testing.T) config.APIConfig {
 
 	return config.APIConfig{
 		Shared: config.SharedConfig{
-			// The production environment keeps Gin in release mode so the
-			// tests stay quiet and do not depend on global debug output.
+			// Production mode keeps Gin quiet so the tests do not depend on global debug output.
 			Environment: "production",
 			Log:         config.LogConfig{Level: "INFO", Format: "text"},
 		},

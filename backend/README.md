@@ -1,95 +1,123 @@
 # Backend
 
 Go backend of the Intelligent File Ingestion System. It runs as two independent
-processes:
+processes: the **API** (`cmd/api`) and the **worker** (`cmd/worker`).
 
-- **API** (`cmd/api`) — HTTP service that currently exposes the health endpoints.
-- **Worker** (`cmd/worker`) — background process.
-
-## Requirements
+## Prerequisites
 
 - Go (see the `go` directive in `go.mod`)
-- PostgreSQL
+- `goose` — already pinned as a tool dependency in `go.mod`, so `go tool goose`
+  works without a separate install
+- A reachable PostgreSQL server
 
-## Setup
+## Configuration
 
-1. Install the Go dependencies:
+Both processes read their configuration from environment variables. A `.env`
+file in this directory is loaded automatically when present, but variables that
+are already set in the environment take precedence. Every command below is run
+from this directory.
 
-   ```bash
-   go mod download
-   ```
+Create your local file from the template:
 
-2. Create the environment file:
+```bash
+cp .env.example .env
+```
 
-   ```bash
-   cp .env.example .env
-   ```
+| Variable                  | Used by        | Default                 | Notes                                                                   |
+| ------------------------- | -------------- | ----------------------- | ----------------------------------------------------------------------- |
+| `APP_ENV`                 | API and worker | —                       | Required. Free-form (`local`, `test`, `production`); `production` makes the log format default to JSON. |
+| `DATABASE_URL`            | API and worker | —                       | Required. PostgreSQL URL: `postgres://USER:PASSWORD@HOST:5432/DATABASE`. |
+| `AUTH_SECRET`             | API            | —                       | Required. Exactly 32 bytes; generate with `openssl rand -hex 16`.       |
+| `AUTH_BASE_URL`           | API            | `http://localhost:8080` | Absolute `http`/`https` URL with a host.                                |
+| `API_HOST`                | API            | `0.0.0.0`               | Must not be empty.                                                      |
+| `API_PORT`                | API            | `8080`                  | Integer between 1024 and 65535.                                         |
+| `API_READ_HEADER_TIMEOUT` | API            | `5s`                    | Positive Go duration.                                                   |
+| `API_IDLE_TIMEOUT`        | API            | `2m`                    | Positive Go duration.                                                   |
+| `API_SHUTDOWN_TIMEOUT`    | API            | `30s`                   | Positive Go duration.                                                   |
+| `WORKER_CONCURRENCY`      | Worker         | `1`                     | Integer greater than zero.                                              |
+| `LOG_LEVEL`               | API and worker | `INFO`                  | One of `DEBUG`, `INFO`, `WARN`, `ERROR`.                                |
+| `LOG_FORMAT`              | API and worker | `text`                  | One of `text` or `json`.                                                |
 
-   The `.env` file is read from the current working directory, so run every
-   command below from this directory. Environment variables that are already set
-   take precedence over the values in `.env`.
+Never commit real values — `.env` is git-ignored; use placeholders such as
+`postgres://USER:PASSWORD@HOST:5432/DATABASE` in any command you share.
 
-3. Set `APP_ENV` and `DATABASE_URL` in `.env`. All other settings are optional
-   and documented in `.env.example`.
+## Database
 
-4. Apply the database migrations (the `goose` tool is pinned in `go.mod`):
+Create the database named in `DATABASE_URL` before starting either process —
+both fail to start when the database is missing or unreachable:
 
-   ```bash
-   go tool goose -dir migrations postgres "$DATABASE_URL" up
-   ```
+```bash
+createdb DATABASE_NAME
+```
 
-   Check the migration state with:
+(`psql -c 'CREATE DATABASE DATABASE_NAME;'` works equally well.)
 
-   ```bash
-   go tool goose -dir migrations postgres "$DATABASE_URL" status
-   ```
+Apply the migrations, then check their state:
+
+```bash
+go tool goose -dir migrations postgres "$DATABASE_URL" up
+go tool goose -dir migrations postgres "$DATABASE_URL" status
+```
+
+Roll back the most recent migration with:
+
+```bash
+go tool goose -dir migrations postgres "$DATABASE_URL" down
+```
 
 ## Running
 
-Build the binaries:
+Start the API (it listens on `API_HOST:API_PORT`, `0.0.0.0:8080` by default):
 
 ```bash
-go build -o bin/api ./cmd/api
-go build -o bin/worker ./cmd/worker
+go run ./cmd/api
 ```
-
-Start the API:
-
-```bash
-./bin/api
-```
-
-The API listens on `API_HOST:API_PORT` (`0.0.0.0:8080` by default).
 
 Start the worker in a second terminal:
 
 ```bash
-./bin/worker
-```
-
-Both processes log to stdout and shut down gracefully on `SIGINT` or `SIGTERM`.
-
-For a quick local run without building first:
-
-```bash
-go run ./cmd/api
 go run ./cmd/worker
 ```
 
-Note that `go run` does not always let the program handle `SIGTERM`, so use the
-built binaries when you rely on the graceful shutdown sequence.
+### Health endpoints
 
-## Health endpoints
+| Endpoint         | Description                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| `GET /health/live`  | Reports the process is alive. Does not use the database.                        |
+| `GET /health/ready` | Reports readiness by checking PostgreSQL connectivity. 503 when it is unavailable. |
 
-| Endpoint         | Description                                                                    |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `GET /health/live`  | Reports that the process is alive. Does not use the database.               |
-| `GET /health/ready` | Reports readiness by checking PostgreSQL connectivity. Answers 503 when the database is unavailable. |
+Use them to verify a run:
 
-## Testing
+```bash
+curl http://localhost:8080/health/live
+curl http://localhost:8080/health/ready
+```
+
+## Tests
 
 ```bash
 go test ./...
 go test -race ./...
 go vet ./...
+gofmt -l .   # prints nothing when every file is formatted
 ```
+
+### PostgreSQL integration tests
+
+`internal/platform/auth` and `internal/transport/http` contain integration
+tests that need a PostgreSQL database. The database must already exist; the
+tests apply the repository migrations to it and truncate the tables they use.
+
+```bash
+TEST_DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=disable" \
+  go test -p 1 ./internal/platform/auth ./internal/transport/http -count=1 -v
+```
+
+`-p 1` serializes the packages because they share one test database, and
+`-count=1` disables the test cache. These tests are skipped when
+`TEST_DATABASE_URL` is not set.
+
+## Related documentation
+
+- Routes, API versioning and cookie behaviour: `internal/transport/http/`.
+- Schema: `migrations/` and `docs/database-design-specification.md`.

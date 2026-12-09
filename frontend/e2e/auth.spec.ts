@@ -1,0 +1,163 @@
+import { expect, test } from 'playwright/test';
+
+import { expireUserSessions, loginUser, registerUser, uniqueEmail } from './helpers';
+
+/**
+ * Browser-level authentication flows against the real backend contract. Every step drives the
+ * real UI over the real HTTP surface; nothing about authentication is mocked.
+ */
+
+test('registers an account, then signs in with the same credentials', async ({ page }) => {
+  const email = uniqueEmail('register-login');
+
+  await registerUser(page, email);
+
+  // Registration ends on the sign-in screen: the backend does not sign the user in.
+  await expect(page).toHaveURL(/\/login\?registered=/);
+  await expect(page.getByText(`Account created for ${email}`)).toBeVisible();
+
+  await loginUser(page, email);
+
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  await expect(page.getByText(email)).toBeVisible();
+  const userId = await page.locator('dd').first().innerText();
+  expect(userId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+});
+
+test('answers a wrong password and an unknown email with the same message', async ({ page }) => {
+  const email = uniqueEmail('invalid-credentials');
+  await registerUser(page, email);
+
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('a-wrong-password-entirely');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  await expect(page.getByRole('alert')).toHaveText('Incorrect email or password.');
+  await expect(page).toHaveURL(/\/login/);
+
+  const unknownEmail = uniqueEmail('unknown-email');
+  await page.getByLabel('Email address').fill(unknownEmail);
+  await page.getByLabel('Password', { exact: true }).fill('a-wrong-password-entirely');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  // No enumeration difference: identical wording for both failures.
+  await expect(page.getByRole('alert')).toHaveText('Incorrect email or password.');
+  await expect(page).toHaveURL(/\/login/);
+});
+
+test('refuses a duplicate registration case-insensitively', async ({ page }) => {
+  const email = uniqueEmail('duplicate');
+  await registerUser(page, email);
+
+  // Registration ends on the sign-in screen, so the second attempt starts from the form again.
+  await page.goto('/register');
+  // The users table enforces uniqueness on LOWER(email), so a case variant is the same account.
+  await page.getByLabel('Email address').fill(email.toUpperCase());
+  await page.getByLabel('Password', { exact: true }).fill('e2e-correct-horse-battery');
+  await page.getByRole('button', { name: 'Create account' }).click();
+
+  await expect(page.getByRole('alert')).toHaveText('email already exists');
+  await expect(page).toHaveURL(/\/register/);
+});
+
+test('sends an unauthenticated visitor to sign-in and honours the return URL', async ({ page }) => {
+  const email = uniqueEmail('protected-route');
+  await registerUser(page, email);
+
+  await page.goto('/dashboard');
+  await page.waitForURL(/\/login\?returnUrl=%2Fdashboard/);
+
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('e2e-correct-horse-battery');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+});
+
+test('stays signed in across a reload', async ({ page }) => {
+  const email = uniqueEmail('reload');
+  await registerUser(page, email);
+  await loginUser(page, email);
+
+  await page.reload();
+
+  // The server-managed session cookie is what survives; nothing is stored in the browser.
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  await expect(page.getByText(email)).toBeVisible();
+  await expect(page).toHaveURL(/\/dashboard/);
+});
+
+test('signs out and stops the cookie from authenticating', async ({ page }) => {
+  const email = uniqueEmail('logout');
+  await registerUser(page, email);
+  await loginUser(page, email);
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.waitForURL(/\/login/);
+
+  await page.goto('/dashboard');
+  // The revoked session no longer authenticates, so the guard sends the visitor back to sign-in.
+  await page.waitForURL(/\/login\?returnUrl=%2Fdashboard/);
+});
+
+test('mirrors sign-in and sign-out across tabs of the same browser', async ({ page, context }) => {
+  const tabA = page;
+  const tabB = await context.newPage();
+  const email = uniqueEmail('cross-tab');
+  await registerUser(tabA, email);
+  await loginUser(tabA, email);
+
+  // Tab B opens the protected page and finds the session the server already knows about.
+  await tabB.goto('/dashboard');
+  await expect(tabB.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  await expect(tabB.getByText(email)).toBeVisible();
+
+  // Signing out in tab A reaches the open tab B through the cross-tab announcement alone: the
+  // dashboard had a session, so the server's 401 surfaces as the session-expired notice.
+  await tabA.getByRole('button', { name: 'Sign out' }).click();
+  await tabA.waitForURL(/\/login/);
+  await expect(tabB.getByText('Your session has ended.')).toBeVisible();
+  await expect(tabB.getByText(email)).toBeHidden();
+
+  // Signing in again is mirrored the same way, without tab B reloading.
+  await tabA.goto('/login');
+  await tabA.getByLabel('Email address').fill(email);
+  await tabA.getByLabel('Password', { exact: true }).fill('e2e-correct-horse-battery');
+  await tabA.getByRole('button', { name: 'Sign in' }).click();
+  await tabA.waitForURL(/\/dashboard/);
+  await expect(tabB.getByText(email)).toBeVisible();
+});
+
+test('treats a session the server expired as unauthenticated', async ({ page }) => {
+  const email = uniqueEmail('expiry');
+  await registerUser(page, email);
+  await loginUser(page, email);
+
+  // Genuine backend expiry: the row's expires_at moves into the past in the test database.
+  expireUserSessions(email);
+
+  await page.goto('/dashboard');
+  await page.waitForURL(/\/login\?returnUrl=%2Fdashboard/);
+});
+
+test('reports an unreachable server without dropping the known identity', async ({ page }) => {
+  const email = uniqueEmail('unreachable');
+  await registerUser(page, email);
+  await loginUser(page, email);
+
+  // Transport-level fault injection: the session endpoint is cut at the network layer.
+  await page.route('**/auth/users/me', (route) => route.abort());
+  await page.evaluate(() => {
+    // Simulates the tab regaining focus, the application's own revalidation trigger.
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+  await expect(page.getByRole('alert')).toHaveText(
+    'Cannot reach the server. Check your connection and try again.',
+  );
+  // The server never said the session was gone, so the last reported identity stays on screen.
+  await expect(page.getByText(email)).toBeVisible();
+});

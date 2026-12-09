@@ -8,16 +8,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// liveHandler reports that the API process is running. It never touches the
-// database so that a database outage does not mark the process as dead.
 func liveHandler() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "alive"})
 	}
 }
 
-// readyHandler reports whether the API process can serve traffic by checking
-// database connectivity. Failures are logged but never returned to the client.
 func readyHandler(logger *slog.Logger, check ReadinessCheck) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if check == nil {
