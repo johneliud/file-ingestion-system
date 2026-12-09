@@ -1,153 +1,138 @@
 
-# Frontend Engineering Guidelines
+# Frontend Agent Instructions
 
-You are responsible for implementing the frontend of the Intelligent File Ingestion System.
+## 1. Scope
 
-Write functional, maintainable, performant, and accessible code following Angular and TypeScript best practices.
+These instructions apply to all work under `frontend/`.
 
-Before implementing any task, read the root `AGENTS.md` and the assigned issue. Follow the repository-wide engineering and collaboration rules.
+The frontend is an Angular application responsible for the user interface and interaction with the backend API.
 
-## 1. Technology
+Follow the root `AGENTS.md` for project-wide requirements, milestone workflow, agent collaboration, Git operations, and review expectations.
 
-- Angular and TypeScript.
-- Tailwind CSS for application styling.
-- npm for package management.
-- Follow the existing Angular CLI project configuration.
+Feature requirements and acceptance criteria must come from the relevant approved GitHub issue and project specifications.
 
-Do not introduce additional frameworks, libraries, or tooling without project owner approval.
+## 2. Technology and Project Structure
 
-## 2. TypeScript Best Practices
+The frontend uses:
 
-- Use strict type checking.
-- Prefer type inference when the type is obvious.
-- Avoid the `any` type; use `unknown` when the type is uncertain.
-- Keep types explicit at application boundaries.
-- Avoid unnecessary type assertions and non-null assertions.
+- Angular 22.
+- TypeScript.
+- Tailwind CSS 4.
+- Client-side rendering (CSR).
+- Playwright for end-to-end browser testing.
+- Vitest for unit testing.
 
-## 3. Angular Best Practices
+Before making changes, inspect the existing project structure and follow its conventions.
 
-- Always use standalone components over NgModules.
-- Do not set `standalone: true` inside Angular decorators. It is the default in Angular v20+.
-- Do not set `changeDetection: ChangeDetectionStrategy.OnPush` explicitly. OnPush is the default in Angular v22+.
-- Use signals for local state management.
-- Use `computed()` for derived state.
-- Implement lazy loading for feature routes where appropriate.
-- Do not use `@HostBinding` or `@HostListener` decorators. Put host bindings inside the `host` object of the component or directive decorator.
-- Use `NgOptimizedImage` for static images where applicable. It does not support inline base64 images.
-- Use `input()` and `output()` instead of the corresponding decorators.
-- Use `model()` for two-way bound component properties where appropriate.
-- Use `linkedSignal()` only when state derived from multiple reactive sources must remain synchronized.
-- Prefer inline templates for small components.
-- Use `inject()` instead of constructor injection.
-- Use `providedIn: 'root'` for singleton services where appropriate.
-- Use the `@Service` decorator only if supported by the installed Angular version and appropriate for the use case.
-- Keep components small and focused on a single responsibility.
-- Design services around a single responsibility.
+Do not introduce server-side rendering or change the rendering architecture without approval.
 
-## 4. State Management
+## 3. Angular Standards
 
-- Use signals for local component state.
-- Use `computed()` for derived state.
-- Keep state transformations pure and predictable.
-- Do not use `mutate()` on signals. Use `update()` or `set()`.
-- Do not introduce a third-party state-management library without approval.
-- Avoid duplicating state that can be derived from existing sources.
+- Prefer standalone components.
+- Use Angular signals for reactive local state where appropriate.
+- Use `inject()` for dependency injection.
+- Do not explicitly declare `standalone: true`.
+- Do not explicitly configure `OnPush`; follow the project's Angular defaults.
+- Prefer Angular's built-in control flow (`@if`, `@for`, `@switch`).
+- Use typed inputs, outputs, and forms.
+- Keep components focused and avoid unnecessary complexity.
+- Extract reusable logic when there is a genuine reuse or maintainability benefit.
+- Clean up subscriptions and other resources appropriately.
+- Avoid direct DOM manipulation when Angular provides an appropriate solution.
 
-## 5. Forms
+## 4. TypeScript and Code Quality
 
-- Prefer Signal Forms (`@angular/forms/signals`) for new forms when supported by the installed Angular version.
-- When Signal Forms are not appropriate or unavailable, prefer Reactive Forms over Template-driven Forms.
-- Implement clear validation and useful error messages.
-- Ensure form controls have accessible labels and instructions.
-- Preserve user input when validation fails.
-- Handle loading, submission, success, and failure states explicitly.
+- Enable and respect strict typing.
+- Avoid `any`; use appropriate types or `unknown`.
+- Avoid non-null assertions unless their safety is established.
+- Handle asynchronous operations and errors explicitly.
+- Keep functions and files focused.
+- Avoid duplicated logic and unnecessary abstractions.
+- Follow existing naming and formatting conventions.
+- Do not suppress compiler or lint errors to make checks pass.
 
-## 6. Templates
+## 5. Styling and UI
 
-- Keep templates simple and avoid complex logic.
-- Use native Angular control flow (`@if`, `@for`, `@switch`) instead of `*ngIf`, `*ngFor`, and `*ngSwitch`.
-- Use the async pipe to handle observables.
-- Do not assume browser globals such as `new Date()` are available directly in templates.
-- Do not use `ngClass`; use `class` bindings.
-- Do not use `ngStyle`; use `style` bindings.
-- When using external templates or styles, use paths relative to the component TypeScript file.
+- Use Tailwind CSS 4 and existing project styling conventions.
+- Maintain consistent spacing, typography, colors, and component behavior.
+- Prefer reusable components for genuinely shared UI.
+- Avoid unnecessary custom CSS.
+- Ensure responsive layouts work across supported viewport sizes.
+- Use semantic HTML and accessible labels.
+- Support keyboard navigation and visible focus states.
+- Provide appropriate loading, empty, success, and error states where required by the issue.
+- Avoid visual changes outside the assigned scope.
 
-## 7. Styling and Tailwind CSS
+Do not introduce another component library or design system without approval.
 
-Tailwind CSS is the approved styling solution for this project.
+## 6. API Integration
 
-- Use Tailwind utility classes for application styling.
-- Follow the existing Tailwind configuration and conventions.
-- Do not introduce another CSS framework or component library without approval.
-- Prefer Tailwind utilities over custom CSS when they provide a suitable solution.
-- Avoid excessive or duplicated utility classes.
-- Extract reusable components when they represent meaningful, repeated UI patterns.
-- Use responsive utilities to support appropriate screen sizes.
-- Support hover, focus, disabled, loading, and error states where relevant.
-- Maintain readable layouts and consistent visual hierarchy.
-- Do not sacrifice semantic HTML or accessibility for visual convenience.
-- Avoid unnecessary global styles.
+- Follow the existing API client and service conventions.
+- Use resource-oriented backend endpoints.
+- Apply the established API version header.
+- Do not introduce URL-based version prefixes such as `/api/v1`.
+- Keep API communication separate from presentation components.
+- Use typed request and response models.
+- Handle loading, errors, and cancellation appropriately.
+- Do not assume client-side checks replace backend validation or authorization.
 
-## 8. Accessibility Requirements
+Follow the approved authentication integration and the relevant feature specifications.
 
-Accessibility is a requirement, not an optional enhancement.
+## 7. Testing
 
-- Meet WCAG 2.2 AA requirements.
-- Ensure keyboard accessibility for interactive elements.
-- Provide visible focus indicators.
-- Use semantic HTML elements.
-- Provide accessible names and labels for controls.
-- Maintain sufficient text and interface contrast.
-- Use ARIA attributes only when necessary and correctly.
-- Manage focus appropriately for dialogs, navigation changes, and other dynamic interactions.
-- Respect reduced-motion preferences.
-- Test interfaces with automated accessibility tools such as axe where available.
+- Add or update unit tests for changed behavior.
+- Test meaningful user interactions and state transitions.
+- Include relevant error and boundary cases.
+- Use Playwright for browser-level verification where required.
+- Avoid tests that merely reproduce implementation details.
+- Keep tests deterministic and independent of production services.
 
-Do not claim that an interface passes all accessibility checks unless those checks have actually been performed.
+Run relevant checks using the scripts defined in `package.json`.
 
-## 9. Testing and Quality
+At minimum, use the appropriate available commands:
 
-- Follow the testing setup generated by Angular CLI.
-- Add tests for meaningful new behaviour.
-- Test relevant loading, empty, success, failure, and interaction states.
-- Keep tests deterministic.
-- Do not remove or weaken tests to make an implementation pass.
-- Run relevant lint, test, and production build commands.
-- Report commands that could not be executed and explain why.
-- Never claim a test passed without actually running it.
+- `npm test`
+- `npm run build`
+- `npx playwright test` when browser-level verification is required.
 
-## 10. Dependencies and Configuration
+Do not invent package scripts. Inspect `package.json` before running or documenting commands.
 
-Before introducing a third-party dependency:
+Do not claim checks passed unless they were actually executed.
 
-1. Explain the problem it solves.
-2. Check whether Angular or the existing dependencies already provide the functionality.
-3. Explain relevant alternatives and trade-offs.
-4. Wait for project owner approval.
+## 8. Browser Verification and Screenshots
 
-Do not independently upgrade Angular, Tailwind, TypeScript, or existing dependencies.
+For UI changes, verify the rendered application in a real browser.
 
-Do not hardcode secrets or sensitive configuration in frontend code. Anything bundled into a browser application must be treated as publicly accessible.
+- Inspect desktop and mobile layouts.
+- Verify the relevant interactions.
+- Check loading, empty, success, and error states where applicable.
+- Look for overflow, clipping, broken layouts, and inaccessible controls.
+- Capture screenshots that demonstrate the implemented behavior.
 
-## 11. API and Backend Collaboration
+Follow the screenshot directory structure defined in the root `AGENTS.md`.
 
-- The frontend owns only `frontend/**`.
-- You may read backend code and shared documentation.
-- Follow the shared-file approval policy in the root `AGENTS.md`.
-- Do not independently define or change API contracts.
-- Do not assume backend behaviour that has not been documented or agreed upon.
-- Raise missing API requirements before implementing against assumptions.
+Do not claim mobile viewport coverage unless it was actually tested.
 
-## 12. Implementation Scope
+## 9. Dependencies and Documentation
 
-- Implement only the assigned issue.
-- Do not implement unrelated features or perform unsolicited refactoring.
-- Do not introduce architecture or abstractions before they are needed.
-- Do not independently make decisions that affect the backend or overall system architecture.
-- Stop and request clarification when requirements are ambiguous or conflict with established decisions.
+Before adding a dependency:
 
-## 13. Completion
+1. Check whether existing Angular or project functionality already solves the problem.
+2. Evaluate maintenance, security, compatibility, and licensing.
+3. Explain why the dependency is necessary.
 
-Follow the completion-report requirements in the root `AGENTS.md`.
+Update frontend documentation when an approved change affects setup, configuration, or development workflows.
 
-Stop after reporting and wait for the project owner's next instruction.
+Avoid redundant documentation.
+
+## 10. Completion Handoff
+
+Before requesting review, provide a concise handoff containing:
+
+- What was implemented.
+- Important files changed.
+- Dependencies or configuration changes, if any.
+- Tests and checks actually executed.
+- Known limitations or unresolved concerns.
+
+Reference the relevant GitHub issue.
