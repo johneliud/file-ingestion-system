@@ -11,11 +11,12 @@ npm install
 npm start        # ng serve, http://localhost:4200/
 ```
 
-`npm start` first runs `npm run generate:env`, which reads `.env` and writes
-`src/environments/generated-environment.ts`. With no `.env` the documented defaults apply. That
-generated module is gitignored, so a first checkout does not have it yet: run `npm run
-generate:env` once — or go through the npm scripts, which run it before build, serve and test —
-before invoking raw `ng` commands.
+`npm start` first runs `npm run generate:env`, which reads `.env` and rewrites both
+`src/environments/environment.ts` (production) and
+`src/environments/environment.development.ts`. With no `.env` the documented defaults apply
+(`apiBaseUrl: ''`, same-origin). Those generated modules are gitignored, so a first checkout does
+not have them yet: run `npm run generate:env` once — or go through the npm scripts, which run it
+before build, serve and test — before invoking raw `ng` commands.
 
 The dev server proxies `/auth` and `/health` to the backend (`proxy.conf.js` →
 `API_PROXY_TARGET`, default `http://localhost:8080`), so the browser only ever talks to
@@ -26,9 +27,8 @@ it if the API is ever served from another origin.
 ## Environment configuration
 
 `.env` is the single source of the public build-time configuration.
-`scripts/generate-env.mjs` parses it and emits `src/environments/generated-environment.ts`. Both
-environment files derive from that generated module, which is why tests and builds see the same
-values.
+`scripts/generate-env.mjs` parses it and writes both `src/environments/environment.ts` and
+`src/environments/environment.development.ts`, which is why tests and builds see the same values.
 
 The parser accepts bare `KEY=VALUE` values only. Full-line `#` comments and blank lines are fine;
 an inline `#` after a value and surrounding quotes are kept literally — quoting
@@ -88,7 +88,9 @@ not enforce a token on the state-changing routes, so the token flow is deferred 
 follow-up issue (the `IssueCSRFToken` / `ValidateCSRFToken` storage from issue #16 is not
 exposed over HTTP). Until that issue lands, the interim CSRF defence is the approved cookie
 configuration: `__Host-` prefix, `Secure`, `HttpOnly`, and `SameSite` behaviour. No token is
-read from, or written to, the browser by this application.
+read from, or written to, the browser by this application. The end-to-end suite asserts exactly
+this: the approved cookie attributes, and that no token material exists in any cookie, storage or
+URL (`e2e/security.spec.ts`).
 
 ### Error handling
 
@@ -126,22 +128,26 @@ Angular signals. The SDK dependency is not part of `package.json`.
 
 ## Backend integration runbook
 
-CI has neither the backend nor PostgreSQL, and no browser automation exists, so the flows below
-are documented and pending manual execution. They are deterministic and repeatable; run them
-once per change to the authentication surface.
+CI has neither the backend nor PostgreSQL, and the run below is the local equivalent. The flows
+are deterministic and repeatable; the automated end-to-end suite (see the next section) executes
+the browser parts against a real backend, and the steps below remain the manual reference.
 
 What has actually been executed against this code:
 
 - `npm run generate:env`, with and without `.env` present.
+- `npx playwright test --reporter=line` against PostgreSQL (`files_ingestion_test`) and a
+  Chromium installed with `npx playwright install chromium`: all eight authentication flows, the
+  security checks, and the accessibility checks.
 - `npm test -- --watch=false` — unit tests (service, guards, state sync, components).
-- `npm run build` — production build.
+- `npm run build` — production build; the bundle contains no absolute API origin.
 - `npx tsc -p tsconfig.app.json --noEmit` and `npx tsc -p tsconfig.spec.json --noEmit` — type
   checks.
 - `npx prettier --check` on the changed files.
 - HTTP curl probes through the dev-server proxy against a local stub backend (not the real
   backend): `/health/live`, `/health/ready`, and an unauthenticated `/auth/users/me`.
 
-The browser steps in this section have not been executed by anything; they are a manual runbook.
+The browser steps in this section are also covered by the automated suite; they stay here as the
+manual reference.
 
 ### 1. Start the backend
 
@@ -213,15 +219,61 @@ These npm scripts run `npm run generate:env` first (`pretest`, `prebuild`), so t
 fresh checkout; a raw `npx ng test` / `npx ng build` fails with `TS2307` until the environment
 module has been generated once.
 
+## End-to-end tests (Playwright)
+
+`playwright.config.ts` runs the real stack: it starts the backend (`go run ./cmd/api` from
+`../backend`, pointed at the test database) and the dev server (`npm start -- --port 4300`), so
+the browser talks to the same proxy configuration a developer uses. No authentication behaviour
+is mocked in any spec; the only network interference is the deliberate abort of
+`/auth/users/me` in the unreachable-server case.
+
+One-time setup:
+
+```bash
+npx playwright install chromium
+cd ../backend && go tool goose -dir migrations postgres "$TEST_DATABASE_URL" up
+```
+
+Run it from `frontend/`:
+
+```bash
+TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/files_ingestion_test?sslmode=disable \
+  npx playwright test --reporter=line
+```
+
+Credentials and addresses come from the environment only; nothing is committed.
+
+| Variable            | Default                                    | Meaning                                                   |
+| ------------------- | ------------------------------------------ | --------------------------------------------------------- |
+| `TEST_DATABASE_URL` | — (required; falls back to `DATABASE_URL`) | Test database the backend runs against and the specs seed |
+| `AUTH_SECRET`       | `e2e-playwright-auth-secret-00001`         | 32-byte test fixture, not a real secret                   |
+| `E2E_API_PORT`      | `8080`                                     | Port the spawned backend listens on                       |
+| `E2E_WEB_PORT`      | `4300`                                     | Port the spawned dev server listens on                    |
+
+Test data: every spec registers a fresh account whose address carries a `crypto.randomUUID()`
+suffix, so the suite is re-runnable against the same database; the rows accumulate and need no
+cleanup. The expiry spec moves that account's `sessions.expires_at` into the past with `psql` to
+exercise the backend's own enforcement.
+
+The specs are grouped as `e2e/auth.spec.ts` (registration and sign-in, invalid credentials,
+duplicate registration, protected routes and the return URL, reload persistence, logout
+invalidation, cross-tab synchronisation, server-side session expiry, unreachable server),
+`e2e/security.spec.ts` (session cookie attributes, absence of client-side token storage, the
+`API-Version: 1` header and the absence of health calls, revalidation after reload and after
+cross-tab events) and `e2e/a11y.spec.ts` (WCAG 2.2 AA on the three screens: keyboard operation,
+focus indicators and focus management, error association, contrast in both color schemes,
+responsive viewports, and aria snapshots).
+
 ## Commands
 
-| Command                    | Purpose                                                               |
-| -------------------------- | --------------------------------------------------------------------- |
-| `npm start`                | development server on `http://localhost:4200/` with the `/auth` proxy |
-| `npm run build`            | production build into `dist/frontend`                                 |
-| `npm test`                 | unit tests through the Angular CLI (Vitest)                           |
-| `npx prettier --check src` | formatting check                                                      |
-| `npm run generate:env`     | regenerate `src/environments/generated-environment.ts` from `.env`    |
+| Command                               | Purpose                                                               |
+| ------------------------------------- | --------------------------------------------------------------------- |
+| `npm start`                           | development server on `http://localhost:4200/` with the `/auth` proxy |
+| `npm run build`                       | production build into `dist/frontend`                                 |
+| `npm test`                            | unit tests through the Angular CLI (Vitest)                           |
+| `npx prettier --check src`            | formatting check                                                      |
+| `npm run generate:env`                | regenerate the two environment modules from `.env`                    |
+| `npx playwright test --reporter=line` | end-to-end suite (starts the backend and the dev server)              |
 
 `npm start`, `npm run build`, and `npm test` regenerate the environment module first
 (`prestart`, `prebuild`, `pretest`), so `.env` is always the source the build resolves.

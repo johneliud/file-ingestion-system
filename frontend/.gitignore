@@ -34,10 +34,13 @@ yarn-error.log
 .sass-cache/
 /connect.lock
 /coverage
+/test-results
 /libpeerconnection.log
 testem.log
 /typings
 __screenshots__/
+playwright.config.ts
+/e2e
 
 # System files
 .DS_Store
