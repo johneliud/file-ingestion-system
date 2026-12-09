@@ -12,8 +12,8 @@
   --color-fg-muted: #525252;
   --color-line: #e5e5e5;
 
-  --color-primary: #ea580c;
-  --color-primary-hover: #f97316;
+  --color-primary: #c2410c;
+  --color-primary-hover: #9a3412;
   --color-primary-fg: #ffffff;
   --color-primary-soft: #fff7ed;
 
@@ -29,7 +29,9 @@
   --color-danger-bg: #fef2f2;
   --color-danger-fg: #7f1d1d;
 
-  --color-ring: #f97316;
+  /* Form field boundary and focus indicator need 3:1 against the field background (WCAG 1.4.11); the decorative card border stays --color-line. */
+  --color-field-border: #8f8f8f;
+  --color-ring: #c2410c;
 
   --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 4px 16px -4px rgb(15 23 42 / 0.08);
 }
@@ -60,6 +62,7 @@
     --color-danger-bg: #2c0d0d;
     --color-danger-fg: #fecaca;
 
+    --color-field-border: #a3a3a3;
     --color-ring: #fb923c;
 
     --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.4), 0 4px 16px -4px rgb(0 0 0 / 0.5);
@@ -75,6 +78,7 @@
   --color-foreground: var(--color-fg);
   --color-muted: var(--color-fg-muted);
   --color-line: var(--color-line);
+  --color-field-border: var(--color-field-border);
 
   --color-primary: var(--color-primary);
   --color-primary-hover: var(--color-primary-hover);
