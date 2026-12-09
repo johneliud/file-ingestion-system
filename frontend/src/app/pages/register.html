@@ -13,7 +13,9 @@
     <form [formRoot]="registrationForm" class="space-y-5" novalidate>
       @if (failure(); as failureMessage) {
         <p
+          #failureAlert
           role="alert"
+          tabindex="-1"
           class="flex items-start gap-2.5 rounded-xl border border-danger/40 bg-danger-bg px-3.5 py-2.5 text-sm text-danger-fg"
         >
           <!-- lucide-static: alert-circle -->

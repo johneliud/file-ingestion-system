@@ -120,6 +120,21 @@ describe('Register', () => {
     );
   });
 
+  it('moves focus to the failure message the server answers with', async () => {
+    fixture.detectChanges();
+    page.setField('email', IDENTITY.email);
+    page.setField('password', LONG_PASSWORD);
+
+    await page.submit();
+    httpMock
+      .expectOne('/auth/users')
+      .flush({ error: 'email already exists' }, { status: 409, statusText: '' });
+    await settle(fixture);
+
+    expect(page.alert()).toBe('email already exists');
+    expect(document.activeElement?.getAttribute('role')).toBe('alert');
+  });
+
   it('sends the visitor to sign-in after the account is created', async () => {
     const navigate = vi.spyOn(router, 'navigate');
     fixture.detectChanges();

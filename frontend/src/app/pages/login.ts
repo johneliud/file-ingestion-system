@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import {
   FormField,
   FormRoot,
@@ -82,6 +82,17 @@ export class Login {
     () => this.passwordField().errors()[0]?.message ?? null,
   );
   protected readonly passwordClasses = computed(() => passwordFieldClasses(this.passwordInvalid()));
+
+  private readonly failureAlert = viewChild<ElementRef<HTMLElement>>('failureAlert');
+
+  /** A rejected submission must land the visitor's focus on the message, not on nothing. */
+  constructor() {
+    effect(() => {
+      if (this.failure() !== null) {
+        this.failureAlert()?.nativeElement.focus();
+      }
+    });
+  }
 
   /** View state for the password visibility toggle; not part of the form model. */
   protected readonly passwordVisible = signal(false);

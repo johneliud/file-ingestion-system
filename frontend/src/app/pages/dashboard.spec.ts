@@ -47,6 +47,12 @@ describe('Dashboard', () => {
     expect(fixture.nativeElement.querySelector('dd')?.textContent).toContain(IDENTITY.id);
   });
 
+  it('moves focus to the heading so the route change is announced', async () => {
+    await renderWithSession(IDENTITY);
+
+    expect(document.activeElement?.id).toBe('dashboard-heading');
+  });
+
   it('shows nothing but a message while the session is being checked', async () => {
     // The guard owns the check that lets this page be entered, so the loading state is the
     // one the page shows while a later revalidation (another tab, or the tab regaining focus) runs.

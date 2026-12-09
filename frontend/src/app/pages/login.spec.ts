@@ -92,6 +92,21 @@ describe('Login', () => {
     httpMock.expectNone('/auth/users/me');
   });
 
+  it('moves focus to the failure message when the server rejects the credentials', async () => {
+    fixture.detectChanges();
+    page.setField('login-email', IDENTITY.email);
+    page.setField('login-password', 'correct horse battery');
+
+    await page.submit();
+    httpMock
+      .expectOne('/auth/sessions')
+      .flush({ error: 'invalid credentials' }, { status: 401, statusText: '' });
+    await settle(fixture);
+
+    expect(page.alert()).toBe('Incorrect email or password.');
+    expect(document.activeElement?.getAttribute('role')).toBe('alert');
+  });
+
   it('takes the visitor to the dashboard once the server confirms the session', async () => {
     const navigateByUrl = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
     fixture.detectChanges();
