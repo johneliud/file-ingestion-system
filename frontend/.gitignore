@@ -39,8 +39,6 @@ yarn-error.log
 testem.log
 /typings
 __screenshots__/
-playwright.config.ts
-/e2e
 
 # System files
 .DS_Store
