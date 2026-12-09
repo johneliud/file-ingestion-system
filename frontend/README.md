@@ -29,9 +29,9 @@ cp .env.example .env
 ```
 
 `npm run generate:env` (`scripts/generate-env.mjs`) parses `.env` and rewrites both
-`src/environments/environment.ts` (used by the production build and the unit tests) and
-`src/environments/environment.development.ts` (used by the development build), which is why builds
-and tests see the same values.
+`src/environments/environment.ts` (used by the production build) and
+`src/environments/environment.development.ts` (used by the development build and the unit tests),
+which is why builds and tests see the same values.
 
 | Key                | Default                 | Meaning                                             |
 | ------------------ | ----------------------- | --------------------------------------------------- |
@@ -40,9 +40,8 @@ and tests see the same values.
 
 Parser notes:
 
-- Bare `KEY=VALUE` values only. Full-line `#` comments and blank lines are fine; an inline `#`
-  after a value and surrounding quotes are kept literally, so write
-  `API_PROXY_TARGET=http://localhost:8080` unquoted.
+- Values may be quoted and an inline `#` starts a comment — the parser strips both — so plain
+  `KEY=VALUE` lines are safest.
 - With no `.env` the documented defaults apply (`apiBaseUrl: ''`, same-origin).
 - These values are bundled into the browser or read by build tooling, so they are public: never put
   secrets in `.env`.
