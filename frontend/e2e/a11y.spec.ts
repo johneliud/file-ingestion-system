@@ -1,0 +1,400 @@
+import { expect, test, type Page } from 'playwright/test';
+
+import { TEST_PASSWORD, contrastRatio, loginUser, registerUser, uniqueEmail } from './helpers';
+
+/**
+ * WCAG 2.2 AA verification of the register, login and dashboard screens. Every check runs in a
+ * real browser and reports its own result; confirmed defects were fixed in the application.
+ */
+
+/** Descriptions of the elements keyboard focus visits, in order. */
+async function focusTrail(page: Page, steps: number): Promise<string[]> {
+  const trail: string[] = [];
+  for (let step = 0; step < steps; step += 1) {
+    await page.keyboard.press('Tab');
+    trail.push(
+      await page.evaluate(() => {
+        const element = document.activeElement as HTMLElement | null;
+        if (element === null || element === document.body) {
+          return 'body';
+        }
+        return (
+          element.id ||
+          element.getAttribute('aria-label') ||
+          element.textContent?.trim() ||
+          element.tagName
+        );
+      }),
+    );
+  }
+  return trail;
+}
+
+/** Tabs forward until the wanted control has focus. */
+async function tabTo(page: Page, id: string): Promise<void> {
+  for (let step = 0; step < 10; step += 1) {
+    const focused = await page.evaluate(() => document.activeElement?.id);
+    if (focused === id) {
+      return;
+    }
+    await page.keyboard.press('Tab');
+  }
+  throw new Error(`tabbing never reached #${id}`);
+}
+
+test.describe('keyboard operation', () => {
+  test('registers, signs in and signs out with the keyboard only', async ({ page }) => {
+    const email = uniqueEmail('keyboard');
+
+    await page.goto('/register');
+    await expect(page.getByLabel('Email address')).toBeVisible();
+
+    expect(await focusTrail(page, 7)).toEqual([
+      'File Ingestion System home',
+      'Create account',
+      'email',
+      'password',
+      'Show password',
+      'Create account',
+      'Sign in',
+    ]);
+
+    await page.getByLabel('Email address').focus();
+    await page.keyboard.type(email);
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('password');
+    await page.keyboard.type(TEST_PASSWORD);
+    await page.keyboard.press('Enter');
+    await page.waitForURL(/\/login\?registered=/);
+
+    await page.getByLabel('Email address').focus();
+    await page.keyboard.type(email);
+    await page.keyboard.press('Tab');
+    await page.keyboard.type(TEST_PASSWORD);
+    await page.keyboard.press('Enter');
+    await page.waitForURL(/\/dashboard/);
+
+    await page.getByRole('button', { name: 'Sign out' }).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForURL(/\/login/);
+  });
+
+  test('submits the sign-in form from a text field with Enter', async ({ page }) => {
+    const email = uniqueEmail('keyboard-enter');
+    await registerUser(page, email);
+
+    await page.goto('/login');
+    await page.getByLabel('Email address').focus();
+    await page.keyboard.type(email);
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('login-password');
+    await page.keyboard.type(TEST_PASSWORD);
+    await page.keyboard.press('Enter');
+    await page.waitForURL(/\/dashboard/);
+  });
+});
+
+test('shows a visible, sufficiently contrasting focus indicator', async ({ page }) => {
+  await page.goto('/login');
+  await tabTo(page, 'login-email');
+
+  // The field transitions its colors, so poll until the computed style settles.
+  await expect
+    .poll(async () => {
+      const indicator = await page.evaluate(() => {
+        const element = document.activeElement as HTMLElement;
+        const style = getComputedStyle(element);
+        return {
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineColor: style.outlineColor,
+        };
+      });
+      if (indicator.outlineStyle !== 'solid') {
+        return 0;
+      }
+      const background = await page.evaluate(() => {
+        let node: Element | null = document.querySelector('main');
+        while (node !== null) {
+          const value = getComputedStyle(node).backgroundColor;
+          if (value !== 'rgba(0, 0, 0, 0)' && value !== 'transparent') {
+            return value;
+          }
+          node = node.parentElement;
+        }
+        return 'rgb(255, 255, 255)';
+      });
+      return contrastRatio(indicator.outlineColor, background);
+    })
+    .toBeGreaterThanOrEqual(3);
+
+  // The indicator is a real outline, not a color-only change.
+  const width = await page.evaluate(() =>
+    Number.parseFloat(getComputedStyle(document.activeElement as HTMLElement).outlineWidth),
+  );
+  expect(width).toBeGreaterThanOrEqual(2);
+});
+
+test('associates validation errors with their controls', async ({ page }) => {
+  await page.goto('/register');
+  await page.getByLabel('Email address').fill('not-an-email');
+  await page.getByLabel('Password', { exact: true }).fill('short');
+  await page.getByRole('button', { name: 'Create account' }).click();
+
+  await expect(page.locator('#email-error')).toHaveText(
+    'Enter a valid email address, such as name@example.com.',
+  );
+  await expect(page.locator('#email')).toHaveAttribute('aria-describedby', /email-error/);
+  await expect(page.locator('#email')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('#password-error')).toHaveText('Use at least 15 characters.');
+  await expect(page.locator('#password')).toHaveAttribute('aria-describedby', /password-error/);
+
+  // Every control keeps an accessible name throughout.
+  await expect(page.getByLabel('Email address')).toBeVisible();
+  await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create account' })).toBeVisible();
+});
+
+test('moves focus to the dashboard heading after navigation', async ({ page }) => {
+  const email = uniqueEmail('focus-dashboard');
+  await registerUser(page, email);
+  await loginUser(page, email);
+
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('dashboard-heading');
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('dashboard-heading');
+});
+
+test('moves focus to the alert after a rejected submission', async ({ page }) => {
+  const email = uniqueEmail('focus-alert');
+  await registerUser(page, email);
+
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('a-wrong-password-entirely');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  const alert = page.getByRole('alert');
+  await expect(alert).toHaveText('Incorrect email or password.');
+  await expect(alert).toBeFocused();
+});
+
+/** Computed colors of the pairs the current screen must keep accessible. */
+async function contrastPairs(
+  page: Page,
+  selectors: Record<string, string>,
+): Promise<Record<string, { foreground: string; background: string }>> {
+  return page.evaluate((entries) => {
+    /** Walks up until a painted background is found, because most elements are transparent. */
+    const paintedBackground = (element: Element): string => {
+      let node: Element | null = element;
+      while (node !== null) {
+        const background = getComputedStyle(node).backgroundColor;
+        if (background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent') {
+          return background;
+        }
+        node = node.parentElement;
+      }
+      return 'rgb(255, 255, 255)';
+    };
+    const read = (selector: string) => {
+      const element = document.querySelector(selector);
+      if (element === null) {
+        throw new Error(`missing element: ${selector}`);
+      }
+      return {
+        foreground: getComputedStyle(element).color,
+        background: paintedBackground(element),
+      };
+    };
+    return Object.fromEntries(
+      Object.entries(entries).map(([label, selector]) => [label, read(selector)]),
+    );
+  }, selectors);
+}
+
+function defineContrastSuite(scheme: 'light' | 'dark'): void {
+  test.describe(`${scheme} color scheme contrast`, () => {
+    test.use({ colorScheme: scheme });
+
+    test('register screen meets AA contrast', async ({ page }) => {
+      await page.goto('/register');
+      await expect(page.getByLabel('Email address')).toBeVisible();
+
+      const pairs = await contrastPairs(page, {
+        heading: 'main h1',
+        muted: 'main .text-muted',
+        hint: 'main #email-hint',
+        input: 'main input[type="email"]',
+        submit: 'main button[type="submit"]',
+        link: 'main a[href="/login"]',
+      });
+      for (const [label, pair] of Object.entries(pairs)) {
+        expect(
+          contrastRatio(pair.foreground, pair.background),
+          `${scheme}: ${label}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // 3:1 for the field boundary, a non-text graphic that identifies the control.
+      const border = await page.evaluate(() => {
+        const input = document.querySelector('main input[type="email"]');
+        const style = getComputedStyle(input as Element);
+        return { border: style.borderTopColor, background: style.backgroundColor };
+      });
+      expect(
+        contrastRatio(border.border, border.background),
+        `${scheme}: field border`,
+      ).toBeGreaterThanOrEqual(3);
+    });
+
+    test('login screen meets AA contrast, including the failure alert', async ({ page }) => {
+      const email = uniqueEmail(`contrast-${scheme}`);
+      await registerUser(page, email);
+      await page.goto('/login');
+      await page.getByLabel('Email address').fill(email);
+      await page.getByLabel('Password', { exact: true }).fill('a-wrong-password-entirely');
+      await page.getByRole('button', { name: 'Sign in' }).click();
+      await expect(page.getByRole('alert')).toBeVisible();
+
+      const pairs = await contrastPairs(page, {
+        heading: 'main h1',
+        muted: 'main .text-muted',
+        input: 'main input[type="email"]',
+        submit: 'main button[type="submit"]',
+        link: 'main a[href="/register"]',
+        alert: 'main [role="alert"]',
+      });
+
+      for (const [label, pair] of Object.entries(pairs)) {
+        expect(
+          contrastRatio(pair.foreground, pair.background),
+          `${scheme}: ${label}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    test('dashboard screen meets AA contrast', async ({ page }) => {
+      const email = uniqueEmail(`dashboard-contrast-${scheme}`);
+      await registerUser(page, email);
+      await loginUser(page, email);
+
+      const pairs = await contrastPairs(page, {
+        heading: 'main #dashboard-heading',
+        muted: 'main .text-muted',
+        identity: 'main dd',
+        signOut: 'main button[type="button"]',
+      });
+
+      for (const [label, pair] of Object.entries(pairs)) {
+        expect(
+          contrastRatio(pair.foreground, pair.background),
+          `${scheme}: ${label}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  });
+}
+
+defineContrastSuite('light');
+defineContrastSuite('dark');
+
+test.describe('responsive layout', () => {
+  for (const viewport of [
+    { name: 'mobile', width: 375, height: 667 },
+    { name: 'desktop', width: 1440, height: 900 },
+  ]) {
+    test(`${viewport.name} viewport keeps the screens usable without horizontal overflow`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      const email = uniqueEmail(`responsive-${viewport.name}`);
+      await registerUser(page, email);
+
+      await page.goto('/register');
+      await expect(page.getByLabel('Email address')).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+
+      await page.goto('/login');
+      await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+
+      await loginUser(page, email);
+      await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+      await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+    });
+  }
+});
+
+test.describe('assistive-technology structure', () => {
+  test('register screen exposes its form structure', async ({ page }) => {
+    await page.goto('/register');
+    await expect(page.locator('main')).toMatchAriaSnapshot(`
+      - main:
+        - region "Create your account":
+          - heading "Create your account" [level=1]
+          - paragraph: Register once, then sign in with the same email address.
+          - text: Email address
+          - textbox "Email address"
+          - paragraph: The address you sign in with.
+          - text: Password
+          - textbox "Password"
+          - button "Show password"
+          - paragraph: Use at least 15 and at most 128 characters.
+          - button "Create account"
+          - paragraph:
+            - text: Already have an account?
+            - link "Sign in":
+              - /url: /login
+    `);
+  });
+
+  test('login screen exposes its form structure', async ({ page }) => {
+    await page.goto('/login');
+    await expect(page.locator('main')).toMatchAriaSnapshot(`
+      - main:
+        - region "Sign in":
+          - heading "Sign in" [level=1]
+          - paragraph: Use the email address and password you registered.
+          - text: Email address
+          - textbox "Email address"
+          - paragraph: The address you registered with.
+          - text: Password
+          - textbox "Password"
+          - button "Show password"
+          - paragraph: At least 15 characters; the maximum is 128.
+          - button "Sign in"
+          - paragraph:
+            - text: Need an account?
+            - link "Create one":
+              - /url: /register
+    `);
+  });
+
+  test('dashboard exposes the identity the server reported', async ({ page }) => {
+    const email = uniqueEmail('aria-dashboard');
+    await registerUser(page, email);
+    await loginUser(page, email);
+
+    await expect(page.locator('main')).toMatchAriaSnapshot(`
+      - main:
+        - region "Dashboard":
+          - heading "Dashboard" [level=1]
+          - paragraph: This is the protected application area. The server decided that you may see it.
+          - term: User ID
+          - definition: /[0-9a-f-]{36}/
+          - term: Email address
+          - definition: ${email}
+          - button "Sign out"
+    `);
+  });
+});
