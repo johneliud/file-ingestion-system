@@ -1,23 +1,57 @@
-import { TestBed } from '@angular/core/testing';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
+
 import { App } from './app';
+import { installFakeBroadcastChannel } from './auth/broadcast-channel.fake';
+import { AuthService } from './auth/auth.service';
+
+const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
 
 describe('App', () => {
   beforeEach(async () => {
+    installFakeBroadcastChannel();
     await TestBed.configureTestingModule({
       imports: [App],
+      providers: [provideRouter([]), provideHttpClientTesting()],
     }).compileComponents();
   });
 
-  it('should create the app', () => {
-    const fixture = TestBed.createComponent(App);
-    const app = fixture.componentInstance;
-    expect(app).toBeTruthy();
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it('should render title', async () => {
+  function renderApp(): { fixture: ComponentFixture<App>; shell: HTMLElement } {
     const fixture = TestBed.createComponent(App);
-    await fixture.whenStable();
-    const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('h1')?.textContent).toContain('Hello, frontend');
+    fixture.detectChanges();
+    return { fixture, shell: fixture.nativeElement as HTMLElement };
+  }
+
+  it('renders the application shell', () => {
+    const { shell } = renderApp();
+
+    expect(shell.querySelector('header nav')?.getAttribute('aria-label')).toBe('Main');
+    expect(shell.querySelector('main')?.getAttribute('id')).toBe('main');
+  });
+
+  it('offers sign-in and registration to a signed-out visitor', () => {
+    const navigation = renderApp().shell.querySelector('header nav');
+
+    expect(navigation?.textContent).toContain('Create account');
+    expect(navigation?.textContent).not.toContain('Dashboard');
+  });
+
+  it('offers the dashboard once the server reports a session', async () => {
+    const { fixture, shell } = renderApp();
+
+    const revalidation = firstValueFrom(TestBed.inject(AuthService).revalidate());
+    TestBed.inject(HttpTestingController).expectOne('/auth/users/me').flush(IDENTITY);
+    await revalidation;
+    fixture.detectChanges();
+
+    const navigation = shell.querySelector('header nav');
+    expect(navigation?.textContent).toContain('Dashboard');
+    expect(navigation?.textContent).not.toContain('Create account');
   });
 });
