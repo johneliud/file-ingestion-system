@@ -42,3 +42,8 @@ __screenshots__/
 # System files
 .DS_Store
 Thumbs.db
+
+# Environment configuration
+.env
+/src/environments/*
+!src/environments/app-environment.ts
