@@ -268,13 +268,13 @@ Stores uploaded document metadata and upload, processing and deletion lifecycle 
 | `uploaded` | Upload validated and stored in object storage |
 | `failed` | Upload rejected or aborted; no usable object exists |
 
-A processing job exists only for a document whose `upload_status` is `uploaded`.
+A processing job may only be created or claimed for a document whose `upload_status` is `uploaded`. While `upload_status` is `uploading` or `failed`, the document is not eligible for processing and must not have a processing job. `processing_status = 'pending'` is only the initial placeholder for a document that is not yet eligible for processing; it never grants eligibility.
 
 **Allowed processing states**
 
 | State | Meaning |
 |---|---|
-| `pending` | Uploaded and awaiting processing |
+| `pending` | Initial placeholder set when the document row is created; the document becomes eligible for processing only once `upload_status` is `uploaded` |
 | `extracting` | Text extraction in progress |
 | `summarizing` | Summarisation in progress |
 | `completed` | Extraction and summarisation succeeded |
@@ -292,12 +292,12 @@ Deletion is an independent lifecycle concern. It is never a value in `upload_sta
 **State transitions**
 
 - `upload_status`: `uploading` -> `uploaded`, or `uploading` -> `failed`. `uploaded` and `failed` are terminal; an existing document never returns to `uploading`.
-- `processing_status`: `pending` -> `extracting` -> `summarizing` -> `completed`, with `extracting` -> `failed` and `summarizing` -> `failed`. `completed` and `failed` are terminal; a document never returns to `pending`.
+- `processing_status`: `pending` -> `extracting` -> `summarizing` -> `completed`, with `extracting` -> `failed` and `summarizing` -> `failed`. `completed` and `failed` are terminal; a document never returns to `pending`. A document whose `upload_status` is `uploading` or `failed` stays on the `pending` placeholder and never enters a transition.
 - `deletion_status`: `active` -> `deleting`. `deleting` ends when the document row is deleted.
 
 **Lifecycle invariants**
 
-- `processing_status` is meaningful only while `upload_status` is `uploaded`. A document in `uploading` or `failed` must not have a processing job.
+- `processing_status = 'pending'` is the initial placeholder for every new document row, including a document that is not yet eligible for processing. It is not, by itself, evidence of eligibility.
 - `completed_at` is set only when `processing_status` becomes `completed`.
 - `deletion_status` is orthogonal to both status columns: a document may be `uploaded` or `completed` and `deleting` at the same time, and the deletion workflow does not modify `upload_status` or `processing_status`.
 - Workers must verify `deletion_status` is `active` and that they hold the current lease token before committing processing results.
@@ -439,7 +439,7 @@ All timings and concurrency settings are configurable.
 **Job claiming**
 
 1. Start a short database transaction.
-2. Select an eligible queued job - one whose document is `uploaded` and `active` - using `FOR UPDATE SKIP LOCKED`.
+2. Select an eligible queued job - one whose document's `upload_status` is `uploaded` and whose `deletion_status` is `active` - using `FOR UPDATE SKIP LOCKED`.
 3. Change its status to `running`.
 4. Increment its attempt count.
 5. Assign a fresh lease token and expiration.
@@ -596,7 +596,7 @@ All protected document operations must verify ownership.
 
 Every user sees only their own documents.
 
-User deletion is not part of the initial release.
+User-initiated document deletion is part of the Phase 1 release. User account deletion is not part of the initial release and remains deferred.
 
 Active processing workers must not recreate deleted content. Workers must verify `deletion_status` and lease ownership before committing results.
 
@@ -644,13 +644,20 @@ The migration must:
 
 Backfill mapping for existing rows:
 
-| Existing `status` | `upload_status` | `processing_status` | `deletion_status` |
-|---|---|---|---|
-| `pending` | `uploaded` | `pending` | `active` |
-| `processing` | `uploaded` | `extracting` | `active` |
-| `completed` | `uploaded` | `completed` | `active` |
-| `failed` | `uploaded` | `failed` | `active` |
-| `deleting` | `uploaded` | the value it held before deletion began | `deleting` |
+| Existing `status` | `upload_status` | `processing_status` | `deletion_status` | Basis |
+|---|---|---|---|---|
+| `pending` | `uploaded` | `pending` | `active` | Legacy meaning: uploaded and awaiting processing |
+| `processing` | `uploaded` | `extracting` | `active` | Deterministic earliest-stage placeholder; the stage in progress was never recorded |
+| `completed` | `uploaded` | `completed` | `active` | Legacy meaning: extraction and summarisation succeeded |
+| `failed` | `uploaded` | `failed` | `active` | Legacy meaning: processing permanently failed |
+| `deleting` | `uploaded` | `pending` | `deleting` | Placeholder; the pre-deletion processing state was overwritten and is unrecoverable |
+
+What the backfill can recover, and what it cannot:
+
+- `upload_status = 'uploaded'` is recoverable for every legacy row. The legacy schema had no `uploading` state, so a `documents` row existed only after an upload had completed, and a document under deletion had a stored object and a cleanup job holding its `storage_key`.
+- A legacy `deleting` row recorded only the fact of deletion. The single `status` column was overwritten when deletion began and the prior processing state was retained nowhere, so the backfill writes the `pending` placeholder. The value carries no historical meaning: the cleanup lifecycle deletes the row after removing the object, and no processing job may be created or claimed while `deletion_status` is `deleting`.
+- A legacy `processing` row recorded that processing was in progress, but not the stage. `extracting` is written as the deterministic earliest-stage placeholder. The document's `processing_jobs` row carries the authoritative job state (`status`, `attempts` and lease), which the worker's recovery logic uses; the placeholder does not drive behaviour.
+- No application code currently creates or reads these tables, so no legacy `deleting` rows exist in any environment. The mapping is defined so the migration is correct, not in anticipation of live data.
 
 The `Down` migration must reconstruct `status` from the three columns before dropping them. The mapping is lossy where the original state cannot be derived:
 
@@ -663,6 +670,8 @@ The `Down` migration must reconstruct `status` from the three columns before dro
 | `uploaded` | `completed` | `active` | `completed` |
 | `uploaded` | `failed` | `active` | `failed` |
 | any | any | `deleting` | `deleting` |
+
+A backfilled `deleting` row reconstructs to `deleting` regardless of its placeholder `processing_status`, so the round trip implies no historical processing state.
 
 Application code, queries and tests that reference `documents.status` must be updated as part of the same change. Migrations are run explicitly with `go tool goose` and never at application startup.
 
