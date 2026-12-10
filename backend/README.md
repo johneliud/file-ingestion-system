@@ -166,6 +166,12 @@ TEST_DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=disable" 
 `-count=1` disables the test cache. These tests are skipped when
 `TEST_DATABASE_URL` is not set.
 
+`internal/platform/database` contains a migration integration test that
+applies and rolls back a migration. It creates its own database on the same
+server and drops it afterwards, so the role in `TEST_DATABASE_URL` needs
+`CREATE DATABASE` rights; the test database named in `TEST_DATABASE_URL` must
+still exist because it is the maintenance database used to create it.
+
 ### Storage-backed tests
 
 Any test that reaches the object store expects the same storage configuration
