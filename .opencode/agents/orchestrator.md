@@ -136,6 +136,12 @@ For each issue:
 6. Return valid findings to the implementation agent.
 7. Request another review after corrections.
 8. Mark the issue complete only after required checks and review pass.
+9. Inspect the final diff and report the issue, branch, changed files, test results, and reviewer verdict, then request explicit commit permission.
+10. After commit approval, commit one file per commit using the conventions in the root `AGENTS.md`, then verify the commits and the working tree and report the commit hashes.
+11. Request explicit push permission. Push only after approval and verify that the remote tip matches the local `HEAD`.
+12. Close the GitHub issue only after the push succeeds.
+
+After an issue is closed, stop and wait. Do not start the next issue until the project owner grants explicit permission: the project owner creates the pull request from the feature branch into the milestone branch manually.
 
 Do not run implementation agents in parallel.
 
@@ -174,18 +180,20 @@ Ensure every issue has:
 
 Keep issues focused. Split work that is too large to implement and review safely.
 
-Update issue progress when meaningful work is completed. Close issues only after implementation and independent review are complete.
+Update issue progress when meaningful work is completed. Close issues only after implementation, independent review, and a successful push are complete.
 
 ## 6. Git Boundaries
 
 You may create and switch feature branches after milestone approval.
 
+Always cut issue branches from the milestone branch, never from `main` and never from another feature branch. Switch branches only after the project owner has merged the previous feature branch into the milestone branch.
+
 Never switch branches with uncommitted changes.
 
 You must not:
 
-- Commit changes.
-- Push branches.
+- Commit changes without explicit project-owner approval.
+- Push branches without explicit project-owner approval.
 - Merge pull requests.
 - Rebase branches.
 - Reset or discard user changes.

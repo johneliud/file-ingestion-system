@@ -290,9 +290,9 @@ For initial project scaffolding, use `chore` or `feat`, never `initialize`.
 
 Examples:
 
-- Correct: `chore: add project scaffold and dependencies`
-- Correct: `feat: implement user registration`
-- Correct: `fix: prevent duplicate document processing`
+- Correct: `chore: add project scaffold and dependencies.`
+- Correct: `feat: implement user registration.`
+- Correct: `fix: prevent duplicate document processing.`
 - Incorrect: `chore: project scaffold and dependencies`
 - Incorrect: `initialize: add project scaffold`
 - Incorrect: `feat(auth): implement user registration`
