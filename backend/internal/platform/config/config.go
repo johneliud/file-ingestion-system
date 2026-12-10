@@ -29,17 +29,27 @@ const (
 
 	workerConcurrencyVariable = "WORKER_CONCURRENCY"
 
-	defaultAPIHost              = "0.0.0.0"
-	defaultAPIPort              = 8080
-	defaultAPIReadHeaderTimeout = 5 * time.Second
-	defaultAPIIdleTimeout       = 2 * time.Minute
-	defaultAPIShutdownTimeout   = 30 * time.Second
-	defaultAuthBaseURL          = "http://localhost:8080"
-	authSecretLength            = 32
-	defaultWorkerConcurrency    = 1
-	defaultLogLevel             = "INFO"
-	defaultLogFormatText        = "text"
-	defaultLogFormatJSON        = "json"
+	storageEndpointVariable         = "STORAGE_ENDPOINT"
+	storageAccessKeyVariable        = "STORAGE_ACCESS_KEY"
+	storageSecretKeyVariable        = "STORAGE_SECRET_KEY"
+	storageBucketVariable           = "STORAGE_BUCKET"
+	storageUseSSLVariable           = "STORAGE_USE_SSL"
+	storageMaxUploadBytesVariable   = "STORAGE_MAX_UPLOAD_BYTES"
+	storageUploadStaleAfterVariable = "STORAGE_UPLOAD_STALE_AFTER"
+
+	defaultAPIHost                 = "0.0.0.0"
+	defaultAPIPort                 = 8080
+	defaultAPIReadHeaderTimeout    = 5 * time.Second
+	defaultAPIIdleTimeout          = 2 * time.Minute
+	defaultAPIShutdownTimeout      = 30 * time.Second
+	defaultAuthBaseURL             = "http://localhost:8080"
+	authSecretLength               = 32
+	defaultWorkerConcurrency       = 1
+	defaultLogLevel                = "INFO"
+	defaultLogFormatText           = "text"
+	defaultLogFormatJSON           = "json"
+	defaultStorageMaxUploadBytes   = int64(25 * 1024 * 1024)
+	defaultStorageUploadStaleAfter = 10 * time.Minute
 )
 
 type DatabaseConfig struct {
@@ -56,6 +66,17 @@ type AuthConfig struct {
 	BaseURL string
 }
 
+// StorageConfig holds the S3-compatible object storage settings used to store uploaded documents.
+type StorageConfig struct {
+	Endpoint         string
+	AccessKey        string
+	SecretKey        string
+	Bucket           string
+	UseSSL           bool
+	MaxUploadBytes   int64
+	UploadStaleAfter time.Duration
+}
+
 type SharedConfig struct {
 	Environment string
 	Database    DatabaseConfig
@@ -65,6 +86,7 @@ type SharedConfig struct {
 type APIConfig struct {
 	Shared            SharedConfig
 	Auth              AuthConfig
+	Storage           StorageConfig
 	Host              string
 	Port              int
 	ReadHeaderTimeout time.Duration
@@ -78,6 +100,7 @@ func (c APIConfig) Address() string {
 
 type WorkerConfig struct {
 	Shared      SharedConfig
+	Storage     StorageConfig
 	Concurrency int
 }
 
@@ -146,9 +169,15 @@ func loadAPI(envFile string) (APIConfig, error) {
 		return APIConfig{}, err
 	}
 
+	storageConfig, err := loadStorageConfig(true)
+	if err != nil {
+		return APIConfig{}, err
+	}
+
 	return APIConfig{
 		Shared:            shared,
 		Auth:              authConfig,
+		Storage:           storageConfig,
 		Host:              host,
 		Port:              port,
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -184,6 +213,171 @@ func loadAuthConfig() (AuthConfig, error) {
 	return AuthConfig{Secret: secret, BaseURL: baseURL}, nil
 }
 
+// loadStorageConfig loads the object storage configuration. When required is false
+// the configuration is optional: it is only loaded when at least one storage
+// variable is present, and an entirely absent configuration is reported as an
+// empty StorageConfig instead of an error.
+func loadStorageConfig(required bool) (StorageConfig, error) {
+	if !required && !anyStorageVariableSet() {
+		return StorageConfig{}, nil
+	}
+
+	endpoint, err := loadStorageEndpoint()
+	if err != nil {
+		return StorageConfig{}, err
+	}
+
+	accessKey, err := loadStorageCredential(storageAccessKeyVariable)
+	if err != nil {
+		return StorageConfig{}, err
+	}
+
+	secretKey, err := loadStorageCredential(storageSecretKeyVariable)
+	if err != nil {
+		return StorageConfig{}, err
+	}
+
+	bucket, err := loadStorageName(storageBucketVariable)
+	if err != nil {
+		return StorageConfig{}, err
+	}
+
+	useSSL, err := loadStorageUseSSL()
+	if err != nil {
+		return StorageConfig{}, err
+	}
+
+	maxUploadBytes, err := loadStorageMaxUploadBytes()
+	if err != nil {
+		return StorageConfig{}, err
+	}
+
+	uploadStaleAfter, err := loadStorageUploadStaleAfter()
+	if err != nil {
+		return StorageConfig{}, err
+	}
+
+	return StorageConfig{
+		Endpoint:         endpoint,
+		AccessKey:        accessKey,
+		SecretKey:        secretKey,
+		Bucket:           bucket,
+		UseSSL:           useSSL,
+		MaxUploadBytes:   maxUploadBytes,
+		UploadStaleAfter: uploadStaleAfter,
+	}, nil
+}
+
+func anyStorageVariableSet() bool {
+	for _, variable := range []string{
+		storageEndpointVariable,
+		storageAccessKeyVariable,
+		storageSecretKeyVariable,
+		storageBucketVariable,
+		storageUseSSLVariable,
+		storageMaxUploadBytesVariable,
+		storageUploadStaleAfterVariable,
+	} {
+		if _, ok := os.LookupEnv(variable); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func loadStorageEndpoint() (string, error) {
+	value, ok := os.LookupEnv(storageEndpointVariable)
+	if !ok {
+		return "", fmt.Errorf("%s is required", storageEndpointVariable)
+	}
+
+	endpoint := strings.TrimSpace(value)
+	if endpoint == "" {
+		return "", fmt.Errorf("%s must not be empty", storageEndpointVariable)
+	}
+	if strings.Contains(endpoint, "://") {
+		return "", fmt.Errorf("%s must be a host and port without a scheme, for example 127.0.0.1:9000", storageEndpointVariable)
+	}
+
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil || host == "" {
+		return "", fmt.Errorf("%s must be a host and port, for example 127.0.0.1:9000", storageEndpointVariable)
+	}
+
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return "", fmt.Errorf("%s port must be between 1 and 65535", storageEndpointVariable)
+	}
+
+	return endpoint, nil
+}
+
+// loadStorageCredential reads a storage credential.
+func loadStorageCredential(variable string) (string, error) {
+	value, ok := os.LookupEnv(variable)
+	if !ok {
+		return "", fmt.Errorf("%s is required", variable)
+	}
+	if strings.TrimSpace(value) == "" {
+		return "", fmt.Errorf("%s must not be empty", variable)
+	}
+
+	return value, nil
+}
+
+func loadStorageName(variable string) (string, error) {
+	value, ok := os.LookupEnv(variable)
+	if !ok {
+		return "", fmt.Errorf("%s is required", variable)
+	}
+
+	name := strings.TrimSpace(value)
+	if name == "" {
+		return "", fmt.Errorf("%s must not be empty", variable)
+	}
+
+	return name, nil
+}
+
+func loadStorageUseSSL() (bool, error) {
+	useSSL := false
+	if value, ok := os.LookupEnv(storageUseSSLVariable); ok {
+		parsed, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return false, fmt.Errorf("%s must be true or false", storageUseSSLVariable)
+		}
+		useSSL = parsed
+	}
+
+	return useSSL, nil
+}
+
+func loadStorageMaxUploadBytes() (int64, error) {
+	maxUploadBytes := defaultStorageMaxUploadBytes
+	if value, ok := os.LookupEnv(storageMaxUploadBytesVariable); ok {
+		parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil || parsed <= 0 {
+			return 0, fmt.Errorf("%s must be a positive number of bytes", storageMaxUploadBytesVariable)
+		}
+		maxUploadBytes = parsed
+	}
+
+	return maxUploadBytes, nil
+}
+
+func loadStorageUploadStaleAfter() (time.Duration, error) {
+	uploadStaleAfter := defaultStorageUploadStaleAfter
+	if value, ok := os.LookupEnv(storageUploadStaleAfterVariable); ok {
+		parsed, err := time.ParseDuration(strings.TrimSpace(value))
+		if err != nil || parsed <= 0 {
+			return 0, fmt.Errorf("%s must be a positive duration", storageUploadStaleAfterVariable)
+		}
+		uploadStaleAfter = parsed
+	}
+
+	return uploadStaleAfter, nil
+}
+
 func loadWorker(envFile string) (WorkerConfig, error) {
 	if err := loadEnvFile(envFile); err != nil {
 		return WorkerConfig{}, err
@@ -202,8 +396,14 @@ func loadWorker(envFile string) (WorkerConfig, error) {
 		}
 	}
 
+	storageConfig, err := loadStorageConfig(false)
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+
 	return WorkerConfig{
 		Shared:      shared,
+		Storage:     storageConfig,
 		Concurrency: concurrency,
 	}, nil
 }
