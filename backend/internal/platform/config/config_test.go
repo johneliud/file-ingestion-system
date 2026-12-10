@@ -12,6 +12,11 @@ import (
 const (
 	testDatabaseURL = "postgres://localhost/file_ingestion?sslmode=disable"
 	testAuthSecret  = "0123456789abcdef0123456789abcdef"
+
+	testStorageEndpoint  = "127.0.0.1:9000"
+	testStorageAccessKey = "minioadmin"
+	testStorageSecretKey = "minioadmin"
+	testStorageBucket    = "documents"
 )
 
 func TestLoadAPI(t *testing.T) {
@@ -38,6 +43,145 @@ func TestLoadAPI(t *testing.T) {
 
 		_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
 		assertErrorContains(t, err, "AUTH_SECRET is required")
+	})
+
+	t.Run("requires storage configuration", func(t *testing.T) {
+		tests := []struct {
+			name string
+			key  string
+		}{
+			{name: "endpoint", key: storageEndpointVariable},
+			{name: "access key", key: storageAccessKeyVariable},
+			{name: "secret key", key: storageSecretKeyVariable},
+			{name: "bucket", key: storageBucketVariable},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				clearConfigEnvironment(t)
+				setRequiredEnvironment(t, "test")
+				if err := os.Unsetenv(tt.key); err != nil {
+					t.Fatalf("os.Unsetenv(%q) error = %v", tt.key, err)
+				}
+
+				_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.key+" is required")
+			})
+		}
+	})
+
+	t.Run("uses storage defaults", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+
+		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		if got.Storage.MaxUploadBytes != defaultStorageMaxUploadBytes {
+			t.Errorf("Storage.MaxUploadBytes = %d, want %d", got.Storage.MaxUploadBytes, defaultStorageMaxUploadBytes)
+		}
+		if got.Storage.MaxUploadBytes != 26214400 {
+			t.Errorf("Storage.MaxUploadBytes = %d, want 26214400 (25 MiB)", got.Storage.MaxUploadBytes)
+		}
+		if got.Storage.UploadStaleAfter != defaultStorageUploadStaleAfter {
+			t.Errorf("Storage.UploadStaleAfter = %s, want %s", got.Storage.UploadStaleAfter, defaultStorageUploadStaleAfter)
+		}
+		if got.Storage.UseSSL {
+			t.Errorf("Storage.UseSSL = true, want false")
+		}
+	})
+
+	t.Run("loads supplied storage values", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+		t.Setenv(storageEndpointVariable, "storage.example.com:9000")
+		t.Setenv(storageUseSSLVariable, "true")
+		t.Setenv(storageMaxUploadBytesVariable, "1048576")
+		t.Setenv(storageUploadStaleAfterVariable, "30m")
+
+		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		if got.Storage.Endpoint != "storage.example.com:9000" {
+			t.Errorf("Storage.Endpoint = %q, want %q", got.Storage.Endpoint, "storage.example.com:9000")
+		}
+		if got.Storage.AccessKey != testStorageAccessKey {
+			t.Errorf("Storage.AccessKey = %q, want %q", got.Storage.AccessKey, testStorageAccessKey)
+		}
+		if got.Storage.SecretKey != testStorageSecretKey {
+			t.Errorf("Storage.SecretKey = %q, want %q", got.Storage.SecretKey, testStorageSecretKey)
+		}
+		if got.Storage.Bucket != testStorageBucket {
+			t.Errorf("Storage.Bucket = %q, want %q", got.Storage.Bucket, testStorageBucket)
+		}
+		if !got.Storage.UseSSL {
+			t.Errorf("Storage.UseSSL = false, want true")
+		}
+		if got.Storage.MaxUploadBytes != 1048576 {
+			t.Errorf("Storage.MaxUploadBytes = %d, want %d", got.Storage.MaxUploadBytes, 1048576)
+		}
+		if got.Storage.UploadStaleAfter != 30*time.Minute {
+			t.Errorf("Storage.UploadStaleAfter = %s, want %s", got.Storage.UploadStaleAfter, 30*time.Minute)
+		}
+	})
+
+	t.Run("keeps storage credentials untrimmed", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+		t.Setenv(storageAccessKeyVariable, " access-key ")
+		t.Setenv(storageSecretKeyVariable, "\tsecret\t")
+
+		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		if got.Storage.AccessKey != " access-key " {
+			t.Errorf("Storage.AccessKey = %q, want %q", got.Storage.AccessKey, " access-key ")
+		}
+		if got.Storage.SecretKey != "\tsecret\t" {
+			t.Errorf("Storage.SecretKey = %q, want %q", got.Storage.SecretKey, "\tsecret\t")
+		}
+	})
+
+	t.Run("rejects invalid storage values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "schemed endpoint", key: storageEndpointVariable, value: "http://127.0.0.1:9000", want: "STORAGE_ENDPOINT must be a host and port without a scheme, for example 127.0.0.1:9000"},
+			{name: "endpoint without port", key: storageEndpointVariable, value: "127.0.0.1", want: "STORAGE_ENDPOINT must be a host and port, for example 127.0.0.1:9000"},
+			{name: "endpoint without host", key: storageEndpointVariable, value: ":9000", want: "STORAGE_ENDPOINT must be a host and port, for example 127.0.0.1:9000"},
+			{name: "non-numeric endpoint port", key: storageEndpointVariable, value: "127.0.0.1:http", want: "STORAGE_ENDPOINT port must be between 1 and 65535"},
+			{name: "zero endpoint port", key: storageEndpointVariable, value: "127.0.0.1:0", want: "STORAGE_ENDPOINT port must be between 1 and 65535"},
+			{name: "endpoint port above range", key: storageEndpointVariable, value: "127.0.0.1:65536", want: "STORAGE_ENDPOINT port must be between 1 and 65535"},
+			{name: "empty endpoint", key: storageEndpointVariable, value: "", want: "STORAGE_ENDPOINT must not be empty"},
+			{name: "blank endpoint", key: storageEndpointVariable, value: "   ", want: "STORAGE_ENDPOINT must not be empty"},
+			{name: "empty access key", key: storageAccessKeyVariable, value: "", want: "STORAGE_ACCESS_KEY must not be empty"},
+			{name: "blank access key", key: storageAccessKeyVariable, value: "   ", want: "STORAGE_ACCESS_KEY must not be empty"},
+			{name: "empty secret key", key: storageSecretKeyVariable, value: "", want: "STORAGE_SECRET_KEY must not be empty"},
+			{name: "blank secret key", key: storageSecretKeyVariable, value: "\t", want: "STORAGE_SECRET_KEY must not be empty"},
+			{name: "empty bucket", key: storageBucketVariable, value: "", want: "STORAGE_BUCKET must not be empty"},
+			{name: "blank bucket", key: storageBucketVariable, value: "  ", want: "STORAGE_BUCKET must not be empty"},
+			{name: "non-boolean SSL flag", key: storageUseSSLVariable, value: "yes", want: "STORAGE_USE_SSL must be true or false"},
+			{name: "empty SSL flag", key: storageUseSSLVariable, value: "", want: "STORAGE_USE_SSL must be true or false"},
+			{name: "non-numeric upload size", key: storageMaxUploadBytesVariable, value: "25MiB", want: "STORAGE_MAX_UPLOAD_BYTES must be a positive number of bytes"},
+			{name: "zero upload size", key: storageMaxUploadBytesVariable, value: "0", want: "STORAGE_MAX_UPLOAD_BYTES must be a positive number of bytes"},
+			{name: "negative upload size", key: storageMaxUploadBytesVariable, value: "-1", want: "STORAGE_MAX_UPLOAD_BYTES must be a positive number of bytes"},
+			{name: "invalid stale after", key: storageUploadStaleAfterVariable, value: "soon", want: "STORAGE_UPLOAD_STALE_AFTER must be a positive duration"},
+			{name: "zero stale after", key: storageUploadStaleAfterVariable, value: "0s", want: "STORAGE_UPLOAD_STALE_AFTER must be a positive duration"},
+			{name: "negative stale after", key: storageUploadStaleAfterVariable, value: "-5m", want: "STORAGE_UPLOAD_STALE_AFTER must be a positive duration"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				setRequiredEnvironment(t, "test")
+				t.Setenv(tt.key, tt.value)
+
+				_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.want)
+			})
+		}
 	})
 
 	t.Run("uses defaults", func(t *testing.T) {
@@ -203,6 +347,97 @@ func TestLoadWorker(t *testing.T) {
 		}
 	})
 
+	t.Run("does not require storage configuration", func(t *testing.T) {
+		clearConfigEnvironment(t)
+		t.Setenv(environmentVariable, "test")
+		t.Setenv(databaseURLVariable, testDatabaseURL)
+		clearStorageEnvironment(t)
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Storage != (StorageConfig{}) {
+			t.Errorf("Storage = %+v, want zero value", got.Storage)
+		}
+	})
+
+	t.Run("loads storage configuration when supplied", func(t *testing.T) {
+		clearConfigEnvironment(t)
+		t.Setenv(environmentVariable, "test")
+		t.Setenv(databaseURLVariable, testDatabaseURL)
+		setRequiredStorage(t)
+		t.Setenv(storageUseSSLVariable, "true")
+		t.Setenv(storageMaxUploadBytesVariable, "1048576")
+		t.Setenv(storageUploadStaleAfterVariable, "30m")
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Storage.Endpoint != testStorageEndpoint {
+			t.Errorf("Storage.Endpoint = %q, want %q", got.Storage.Endpoint, testStorageEndpoint)
+		}
+		if got.Storage.AccessKey != testStorageAccessKey {
+			t.Errorf("Storage.AccessKey = %q, want %q", got.Storage.AccessKey, testStorageAccessKey)
+		}
+		if got.Storage.SecretKey != testStorageSecretKey {
+			t.Errorf("Storage.SecretKey = %q, want %q", got.Storage.SecretKey, testStorageSecretKey)
+		}
+		if got.Storage.Bucket != testStorageBucket {
+			t.Errorf("Storage.Bucket = %q, want %q", got.Storage.Bucket, testStorageBucket)
+		}
+		if !got.Storage.UseSSL {
+			t.Errorf("Storage.UseSSL = false, want true")
+		}
+		if got.Storage.MaxUploadBytes != 1048576 {
+			t.Errorf("Storage.MaxUploadBytes = %d, want %d", got.Storage.MaxUploadBytes, 1048576)
+		}
+		if got.Storage.UploadStaleAfter != 30*time.Minute {
+			t.Errorf("Storage.UploadStaleAfter = %s, want %s", got.Storage.UploadStaleAfter, 30*time.Minute)
+		}
+	})
+
+	t.Run("rejects partially supplied storage configuration", func(t *testing.T) {
+		clearConfigEnvironment(t)
+		t.Setenv(environmentVariable, "test")
+		t.Setenv(databaseURLVariable, testDatabaseURL)
+		clearStorageEnvironment(t)
+		t.Setenv(storageBucketVariable, testStorageBucket)
+
+		_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		assertErrorContains(t, err, "STORAGE_ENDPOINT is required")
+	})
+
+	t.Run("rejects invalid storage values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "schemed endpoint", key: storageEndpointVariable, value: "https://minio:9000", want: "STORAGE_ENDPOINT must be a host and port without a scheme, for example 127.0.0.1:9000"},
+			{name: "empty bucket", key: storageBucketVariable, value: "", want: "STORAGE_BUCKET must not be empty"},
+			{name: "blank access key", key: storageAccessKeyVariable, value: " ", want: "STORAGE_ACCESS_KEY must not be empty"},
+			{name: "non-boolean SSL flag", key: storageUseSSLVariable, value: "on", want: "STORAGE_USE_SSL must be true or false"},
+			{name: "zero upload size", key: storageMaxUploadBytesVariable, value: "0", want: "STORAGE_MAX_UPLOAD_BYTES must be a positive number of bytes"},
+			{name: "zero stale after", key: storageUploadStaleAfterVariable, value: "0s", want: "STORAGE_UPLOAD_STALE_AFTER must be a positive duration"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				clearConfigEnvironment(t)
+				t.Setenv(environmentVariable, "test")
+				t.Setenv(databaseURLVariable, testDatabaseURL)
+				setRequiredStorage(t)
+				t.Setenv(tt.key, tt.value)
+
+				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.want)
+			})
+		}
+	})
+
 	t.Run("uses default concurrency", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
 
@@ -311,7 +546,7 @@ func TestLoadEnvFile(t *testing.T) {
 	clearConfigEnvironment(t)
 
 	t.Run("loads values when environment variables are not set", func(t *testing.T) {
-		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nAUTH_SECRET="+testAuthSecret+"\nLOG_LEVEL=WARN\nLOG_FORMAT=json\n")
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nAUTH_SECRET="+testAuthSecret+"\nLOG_LEVEL=WARN\nLOG_FORMAT=json\nSTORAGE_ENDPOINT=storage.example.com:9000\nSTORAGE_ACCESS_KEY="+testStorageAccessKey+"\nSTORAGE_SECRET_KEY="+testStorageSecretKey+"\nSTORAGE_BUCKET="+testStorageBucket+"\nSTORAGE_MAX_UPLOAD_BYTES=1048576\nSTORAGE_UPLOAD_STALE_AFTER=30m\n")
 
 		got, err := loadAPI(envFile)
 		if err != nil {
@@ -335,16 +570,34 @@ func TestLoadEnvFile(t *testing.T) {
 		if got.Port != 9090 {
 			t.Errorf("Port = %d, want %d", got.Port, 9090)
 		}
+		if got.Storage.Endpoint != "storage.example.com:9000" {
+			t.Errorf("Storage.Endpoint = %q, want value from env file", got.Storage.Endpoint)
+		}
+		if got.Storage.AccessKey != testStorageAccessKey {
+			t.Errorf("Storage.AccessKey = %q, want value from env file", got.Storage.AccessKey)
+		}
+		if got.Storage.Bucket != testStorageBucket {
+			t.Errorf("Storage.Bucket = %q, want value from env file", got.Storage.Bucket)
+		}
+		if got.Storage.MaxUploadBytes != 1048576 {
+			t.Errorf("Storage.MaxUploadBytes = %d, want value from env file", got.Storage.MaxUploadBytes)
+		}
+		if got.Storage.UploadStaleAfter != 30*time.Minute {
+			t.Errorf("Storage.UploadStaleAfter = %s, want value from env file", got.Storage.UploadStaleAfter)
+		}
 	})
 
 	t.Run("process environment takes precedence", func(t *testing.T) {
-		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nAUTH_SECRET="+testAuthSecret+"\nLOG_LEVEL=WARN\nLOG_FORMAT=json\n")
+		envFile := writeEnvFile(t, "APP_ENV=from-file\nAPI_PORT=9090\nDATABASE_URL=postgres://from-file/file_ingestion\nAUTH_SECRET="+testAuthSecret+"\nLOG_LEVEL=WARN\nLOG_FORMAT=json\nSTORAGE_ENDPOINT=storage.example.com:9000\nSTORAGE_ACCESS_KEY="+testStorageAccessKey+"\nSTORAGE_SECRET_KEY="+testStorageSecretKey+"\nSTORAGE_BUCKET="+testStorageBucket+"\n")
 		t.Setenv(environmentVariable, "from-process")
 		t.Setenv(apiPortVariable, "8081")
 		t.Setenv(databaseURLVariable, "postgres://from-process/file_ingestion")
 		t.Setenv(authSecretVariable, "abcdef0123456789abcdef0123456789")
 		t.Setenv(logLevelVariable, "ERROR")
 		t.Setenv(logFormatVariable, "text")
+		t.Setenv(storageEndpointVariable, "127.0.0.1:9000")
+		t.Setenv(storageBucketVariable, "from-process")
+		t.Setenv(storageMaxUploadBytesVariable, "2048")
 
 		got, err := loadAPI(envFile)
 		if err != nil {
@@ -367,6 +620,15 @@ func TestLoadEnvFile(t *testing.T) {
 		}
 		if got.Port != 8081 {
 			t.Errorf("Port = %d, want %d", got.Port, 8081)
+		}
+		if got.Storage.Endpoint != "127.0.0.1:9000" {
+			t.Errorf("Storage.Endpoint = %q, want value from process environment", got.Storage.Endpoint)
+		}
+		if got.Storage.Bucket != "from-process" {
+			t.Errorf("Storage.Bucket = %q, want value from process environment", got.Storage.Bucket)
+		}
+		if got.Storage.MaxUploadBytes != 2048 {
+			t.Errorf("Storage.MaxUploadBytes = %d, want value from process environment", got.Storage.MaxUploadBytes)
 		}
 	})
 
@@ -398,6 +660,13 @@ func clearConfigEnvironment(t *testing.T) {
 		apiShutdownTimeoutVariable,
 		authSecretVariable,
 		authBaseURLVariable,
+		storageEndpointVariable,
+		storageAccessKeyVariable,
+		storageSecretKeyVariable,
+		storageBucketVariable,
+		storageUseSSLVariable,
+		storageMaxUploadBytesVariable,
+		storageUploadStaleAfterVariable,
 		databaseURLVariable,
 		logLevelVariable,
 		logFormatVariable,
@@ -423,6 +692,32 @@ func setRequiredEnvironment(t *testing.T, environment string) {
 	t.Setenv(environmentVariable, environment)
 	t.Setenv(databaseURLVariable, testDatabaseURL)
 	t.Setenv(authSecretVariable, testAuthSecret)
+	setRequiredStorage(t)
+}
+
+func setRequiredStorage(t *testing.T) {
+	t.Helper()
+	t.Setenv(storageEndpointVariable, testStorageEndpoint)
+	t.Setenv(storageAccessKeyVariable, testStorageAccessKey)
+	t.Setenv(storageSecretKeyVariable, testStorageSecretKey)
+	t.Setenv(storageBucketVariable, testStorageBucket)
+}
+
+func clearStorageEnvironment(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		storageEndpointVariable,
+		storageAccessKeyVariable,
+		storageSecretKeyVariable,
+		storageBucketVariable,
+		storageUseSSLVariable,
+		storageMaxUploadBytesVariable,
+		storageUploadStaleAfterVariable,
+	} {
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("os.Unsetenv(%q) error = %v", key, err)
+		}
+	}
 }
 
 func writeEnvFile(t *testing.T, content string) string {
