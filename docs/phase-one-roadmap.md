@@ -2,7 +2,7 @@
 
 **Version:** 1.0
 **Project:** File Ingestion System  
-**PRD Reference:** [File Ingestion System PRD](PRD.md)  
+**PRD Reference:** [File Ingestion System PRD](PRD.md) (v1.0)  
 **Status:** M0–M2 completed; M3–M8 upcoming  
 **Last Updated:** 2026-12-10
 
@@ -16,7 +16,7 @@ Users should be able to register, authenticate, upload supported documents, trac
 
 Phase 1 establishes the foundation for future support of larger files, resumable uploads, and rich media processing.
 
-Refer to the authoritative PRD v0.2 for detailed product requirements and approved architectural decisions.
+Refer to the authoritative PRD v1.0 (`PRD.md`) for detailed product requirements and approved architectural decisions.
 
 ## 2. Milestone Overview
 
@@ -90,6 +90,8 @@ Expected scope:
 - Upload failure handling and cleanup.
 
 **Expected outcome:** Validated documents can be uploaded and stored privately, independently of subsequent processing.
+
+Document lifecycle state follows the approved `upload_status`, `processing_status` and `deletion_status` separation in `docs/database-design-specification.md`.
 
 ### M4 — Document Text Extraction
 
@@ -183,7 +185,7 @@ Expected scope:
 
 ## 5. Cross-Milestone Architectural Principles
 
-All milestones must preserve these principles from PRD v0.2:
+All milestones must preserve these principles from PRD v1.0:
 
 1. **Proportional complexity:** Introduce infrastructure only when the workload justifies it.
 2. **PostgreSQL as application truth:** PostgreSQL owns metadata, upload state, and processing state.
@@ -229,7 +231,8 @@ Phase 1 is complete when:
 
 ## 8. Milestone Execution Guidance
 
-- Treat PRD v0.2 as the authoritative product baseline.
+- Treat PRD v1.0 (`PRD.md`) as the authoritative product baseline.
+- Follow `docs/database-design-specification.md` (v1.0) for schema, migrations and document lifecycle rules.
 - Before implementing a milestone, inspect the existing repository and identify what is already implemented.
 - Plan the milestone as appropriately scoped GitHub issues using the repository's issue template.
 - Identify dependencies and unresolved decisions before implementation.

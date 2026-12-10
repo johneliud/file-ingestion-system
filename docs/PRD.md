@@ -3,7 +3,8 @@
 
 **Version:** 1.0
 **Product:** File Ingestion System  
-**Date:** 2026-12-10
+**Date:** 2026-12-10  
+**Companion documents:** `docs/phase-one-roadmap.md` (v1.0), `docs/database-design-specification.md` (v1.0)
 
 ---
 

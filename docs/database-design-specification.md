@@ -5,7 +5,8 @@
 **Status:** Approved design baseline  
 **Database:** PostgreSQL  
 **Migration tool:** Goose  
-**Last updated:** December 2026
+**Last updated:** 2026-12-10  
+**Companion documents:** `PRD.md` (product requirements, v1.0), `phase-one-roadmap.md` (Phase 1 milestone plan, v1.0)
 
 ---
 
@@ -14,6 +15,8 @@
 This document defines the database structure and the associated data-management rules for the File Ingestion System.
 
 It is the shared reference for backend implementation, frontend integration and independent code review.
+
+Product requirements are defined in `docs/PRD.md` and the Phase 1 milestone sequence in `docs/phase-one-roadmap.md`; both are version 1.0.
 
 All agents must follow this specification when working with database-related functionality.
 
@@ -36,6 +39,7 @@ If an implementation requirement conflicts with this document, the agent must re
 | Created timestamps | Database default `now()` |
 | Updated timestamps | Database default `now()`, subsequently updated by application code |
 | Database triggers | None |
+| Lifecycle status columns | One dedicated column per lifecycle, each constrained by its own `CHECK` constraint |
 | Migration execution | Explicit, never automatic at application startup |
 
 PostgreSQL is the only database used by the application.
@@ -54,6 +58,8 @@ The initial database consists of six tables.
 | `document_contents` | Extracted document text, generated summaries and source references |
 | `processing_jobs` | Durable asynchronous document-processing jobs |
 | `document_cleanup_jobs` | Durable document-storage cleanup jobs |
+
+The `documents` table carries three independent lifecycle columns: `upload_status`, `processing_status` and `deletion_status`. Each lifecycle is tracked separately, and deletion is never represented as a value in an upload or processing status column.
 
 ### 3.1 Entity relationships
 
@@ -222,7 +228,7 @@ The raw session token is never stored in PostgreSQL.
 
 ## 4.3 documents
 
-Stores uploaded document metadata and processing state.
+Stores uploaded document metadata and upload, processing and deletion lifecycle state.
 
 | Column | PostgreSQL type | Nullable | Default | Constraints / notes |
 |---|---|---|---|---|
@@ -234,7 +240,9 @@ Stores uploaded document metadata and processing state.
 | `file_extension` | VARCHAR(10) | No | None | Validated extension |
 | `file_size_bytes` | BIGINT | No | None | Must be greater than zero |
 | `sha256` | TEXT | No | None | File SHA-256 checksum |
-| `status` | VARCHAR(20) | No | `pending` | Document lifecycle state |
+| `upload_status` | VARCHAR(20) | No | `uploading` | Upload lifecycle state; see allowed upload states |
+| `processing_status` | VARCHAR(20) | No | `pending` | Processing lifecycle state; see allowed processing states |
+| `deletion_status` | VARCHAR(20) | No | `active` | Deletion lifecycle state; independent of upload and processing |
 | `completed_at` | TIMESTAMPTZ | Yes | NULL | Successful completion time |
 | `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
 | `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
@@ -247,17 +255,59 @@ Stores uploaded document metadata and processing state.
 | User relationship | FK `user_id` references `users(id)` |
 | Storage uniqueness | Unique constraint on `storage_key` |
 | File size | CHECK `file_size_bytes > 0` |
-| History lookup | Composite index on `(user_id, status, completed_at DESC)` |
+| Upload status | CHECK `upload_status IN ('uploading', 'uploaded', 'failed')` |
+| Processing status | CHECK `processing_status IN ('pending', 'extracting', 'summarizing', 'completed', 'failed')` |
+| Deletion status | CHECK `deletion_status IN ('active', 'deleting')` |
+| History lookup | Composite index on `(user_id, processing_status, completed_at DESC)` |
 
-**Allowed document statuses**
+**Allowed upload states**
 
-| Status | Meaning |
+| State | Meaning |
+|---|---|
+| `uploading` | Upload received and not yet validated or stored |
+| `uploaded` | Upload validated and stored in object storage |
+| `failed` | Upload rejected or aborted; no usable object exists |
+
+A processing job exists only for a document whose `upload_status` is `uploaded`.
+
+**Allowed processing states**
+
+| State | Meaning |
 |---|---|
 | `pending` | Uploaded and awaiting processing |
-| `processing` | Currently being processed |
+| `extracting` | Text extraction in progress |
+| `summarizing` | Summarisation in progress |
 | `completed` | Extraction and summarisation succeeded |
-| `failed` | Processing permanently failed |
+| `failed` | Processing permanently failed after all attempts |
+
+**Allowed deletion states**
+
+| State | Meaning |
+|---|---|
+| `active` | No deletion requested |
 | `deleting` | Deletion requested and cleanup pending |
+
+Deletion is an independent lifecycle concern. It is never a value in `upload_status` or `processing_status`, and neither status column changes because a document is being deleted.
+
+**State transitions**
+
+- `upload_status`: `uploading` -> `uploaded`, or `uploading` -> `failed`. `uploaded` and `failed` are terminal; an existing document never returns to `uploading`.
+- `processing_status`: `pending` -> `extracting` -> `summarizing` -> `completed`, with `extracting` -> `failed` and `summarizing` -> `failed`. `completed` and `failed` are terminal; a document never returns to `pending`.
+- `deletion_status`: `active` -> `deleting`. `deleting` ends when the document row is deleted.
+
+**Lifecycle invariants**
+
+- `processing_status` is meaningful only while `upload_status` is `uploaded`. A document in `uploading` or `failed` must not have a processing job.
+- `completed_at` is set only when `processing_status` becomes `completed`.
+- `deletion_status` is orthogonal to both status columns: a document may be `uploaded` or `completed` and `deleting` at the same time, and the deletion workflow does not modify `upload_status` or `processing_status`.
+- Workers must verify `deletion_status` is `active` and that they hold the current lease token before committing processing results.
+
+**Deletion interactions**
+
+- User deletion and retention overflow set `deletion_status` to `deleting` and create a durable cleanup job in the same transaction.
+- A document in `deleting` is excluded from library, processing and retention flows, while its stored status values remain readable for diagnostics.
+- If object deletion fails, the document remains in `deleting` and cleanup is retried; the status columns are not modified.
+- After the ordered deletion transaction commits, the document row is removed, so no terminal deletion state is stored.
 
 **Upload rules**
 
@@ -389,7 +439,7 @@ All timings and concurrency settings are configurable.
 **Job claiming**
 
 1. Start a short database transaction.
-2. Select an eligible queued job using `FOR UPDATE SKIP LOCKED`.
+2. Select an eligible queued job - one whose document is `uploaded` and `active` - using `FOR UPDATE SKIP LOCKED`.
 3. Change its status to `running`.
 4. Increment its attempt count.
 5. Assign a fresh lease token and expiration.
@@ -401,10 +451,10 @@ All timings and concurrency settings are configurable.
 The success transaction must:
 
 1. Lock the document.
-2. Verify that it is not deleting.
+2. Verify that `deletion_status` is `active`.
 3. Verify the worker's lease token.
 4. Save extracted content and summary.
-5. Mark the document completed.
+5. Set `processing_status` to `completed`.
 6. Set `completed_at`.
 7. Mark the job completed.
 8. Enforce five-document retention.
@@ -416,7 +466,7 @@ The success transaction must:
 - Verify the current lease token.
 - Record the error.
 - Retry when attempts remain.
-- Mark the job and document failed when attempts are exhausted.
+- Mark the job `failed` and the document's `processing_status` `failed` when attempts are exhausted.
 - Clear the lease.
 - Prevent stale workers from updating the record.
 
@@ -477,7 +527,7 @@ Cleanup jobs have no maximum attempt count.
 
 **Cleanup lifecycle**
 
-1. Mark the document `deleting`.
+1. Set the document's `deletion_status` to `deleting`.
 2. Create a cleanup job in the same database transaction.
 3. Delete the original object from MinIO or S3 outside the database transaction.
 4. Start a new database transaction.
@@ -488,7 +538,7 @@ Cleanup jobs have no maximum attempt count.
 9. Delete `documents`.
 10. Commit.
 
-If object deletion fails, the document remains in the `deleting` state and cleanup is retried.
+If object deletion fails, the document remains in `deletion_status = 'deleting'` and cleanup is retried. Its `upload_status` and `processing_status` are not modified.
 
 If the database transaction fails after object deletion, the cleanup job remains available for recovery. An already-absent object is treated as successfully deleted.
 
@@ -505,8 +555,8 @@ The system retains a maximum of five completed documents per user account.
 | Ordering | `completed_at DESC`, then `id DESC` |
 | Source of completion time | `completed_at` |
 | Oldest document after sixth completion | Permanently deleted |
-| Failed documents | Do not count |
-| Incomplete documents | Do not count |
+| `processing_status = 'failed'` documents | Do not count |
+| Documents not yet `completed` | Do not count |
 | Cleanup mechanism | Durable cleanup jobs |
 
 **Transactional enforcement**
@@ -515,13 +565,13 @@ When a document completes:
 
 1. Begin a transaction.
 2. Lock the owning user row using `SELECT ... FOR UPDATE`.
-3. Verify that the document is not deleting.
+3. Verify that `deletion_status` is `active`.
 4. Verify that the worker holds the valid lease token.
 5. Save the extracted text and summary.
-6. Mark the document and job completed.
+6. Set the document's `processing_status` and the job status to `completed`.
 7. Set `completed_at`.
 8. Identify completed documents exceeding the retention limit.
-9. Mark excess documents as `deleting`.
+9. Set excess documents' `deletion_status` to `deleting`.
 10. Create cleanup jobs in the same transaction.
 11. Commit.
 
@@ -548,7 +598,7 @@ Every user sees only their own documents.
 
 User deletion is not part of the initial release.
 
-Active processing workers must not recreate deleted content. Workers must verify document state and lease ownership before committing results.
+Active processing workers must not recreate deleted content. Workers must verify `deletion_status` and lease ownership before committing results.
 
 ---
 
@@ -579,6 +629,42 @@ Before production migrations that could affect data:
 - Prefer corrective forward migrations in production.
 
 No ORM or automatic schema synchronisation is permitted.
+
+## 7.1 Upload, processing and deletion state separation
+
+`00001_initial_schema.sql` was applied with a single `documents.status` column. That column is replaced by `upload_status`, `processing_status` and `deletion_status` through a new forward migration. Applied migrations are never edited.
+
+The migration must:
+
+1. Add the three columns as `NOT NULL` with their defaults (`uploading`, `pending`, `active`).
+2. Backfill them from the existing `status` value using the mapping below.
+3. Add the three `CHECK` constraints defined in section 4.3.
+4. Replace `documents_user_id_status_completed_at_idx` with `(user_id, processing_status, completed_at DESC)`.
+5. Drop the `status` column and its former `CHECK` constraint.
+
+Backfill mapping for existing rows:
+
+| Existing `status` | `upload_status` | `processing_status` | `deletion_status` |
+|---|---|---|---|
+| `pending` | `uploaded` | `pending` | `active` |
+| `processing` | `uploaded` | `extracting` | `active` |
+| `completed` | `uploaded` | `completed` | `active` |
+| `failed` | `uploaded` | `failed` | `active` |
+| `deleting` | `uploaded` | the value it held before deletion began | `deleting` |
+
+The `Down` migration must reconstruct `status` from the three columns before dropping them. The mapping is lossy where the original state cannot be derived:
+
+| `upload_status` | `processing_status` | `deletion_status` | Reconstructed `status` |
+|---|---|---|---|
+| `uploading` | any | `active` | `pending` |
+| `failed` | any | `active` | `failed` |
+| `uploaded` | `pending` | `active` | `pending` |
+| `uploaded` | `extracting` or `summarizing` | `active` | `processing` |
+| `uploaded` | `completed` | `active` | `completed` |
+| `uploaded` | `failed` | `active` | `failed` |
+| any | any | `deleting` | `deleting` |
+
+Application code, queries and tests that reference `documents.status` must be updated as part of the same change. Migrations are run explicitly with `go tool goose` and never at application startup.
 
 ---
 
@@ -673,5 +759,12 @@ When an approved design changes:
 6. Ensure affected agents use the updated version.
 
 No agent may silently treat an implementation preference as an approved database design change.
+
+**Revision history**
+
+| Version | Date | Change |
+|---|---|---|
+| 1.0 | December 2026 | Initial approved baseline |
+| 1.0 | 2026-12-10 | Replaced `documents.status` with `upload_status`, `processing_status` and `deletion_status`, keeping deletion independent of both status columns (project-owner approved; aligns the schema with the PRD Phase 1 state separation) |
 
 **End of specification.**
