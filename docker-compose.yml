@@ -1,0 +1,53 @@
+# Local object storage for the file ingestion system (PRD section 4: MinIO via Docker Compose).
+#
+#   docker compose up -d      # start MinIO and create the private bucket
+#   docker compose down       # stop, keep data
+#   docker compose down -v    # stop and remove data
+#
+# Credentials and the bucket name default to local development values. Override
+# them in a root .env file (STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY, STORAGE_BUCKET)
+# and mirror them in backend/.env so the API process can reach this instance.
+# The bucket is created with no anonymous access; only the backend uses it.
+# Images are elestio builds of MinIO OSS: MinIO no longer publishes container images for
+# the community edition. The mc client used by the bucket bootstrap is bundled in the image.
+# Track the upstream MinIO release the build is based on and review it before upgrading.
+
+services:
+  minio:
+    image: elestio/minio:latest
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # web console, http://localhost:9001
+    environment:
+      MINIO_ROOT_USER: ${STORAGE_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${STORAGE_SECRET_KEY:-minioadmin}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    image: elestio/minio:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-minioadmin}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-minioadmin}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-documents}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mc alias set local http://minio:9000 "$$STORAGE_ACCESS_KEY" "$$STORAGE_SECRET_KEY" &&
+        mc mb --ignore-existing "local/$$STORAGE_BUCKET" &&
+        mc anonymous set none "local/$$STORAGE_BUCKET"
+
+volumes:
+  minio-data:
