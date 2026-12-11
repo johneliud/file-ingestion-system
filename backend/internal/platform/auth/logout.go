@@ -10,8 +10,7 @@ import (
 // ErrLogout wraps revocation failures whose details must not leave the process.
 var ErrLogout = errors.New("logout failed")
 
-// Logout revokes exactly the session carried by r; a session that cannot be validated (absent, expired, revoked) answers (false, nil), so logout stays idempotent and never reveals why validation failed.
-// No token or cookie value is ever logged or placed in the returned error.
+// Logout revokes exactly the session carried by r: a session that cannot be validated (absent, expired, revoked) answers (false, nil), so logout stays idempotent, hides why validation failed, and never logs a token or cookie value.
 func (a *Authenticator) Logout(ctx context.Context, r *http.Request) (bool, error) {
 	validated, err := a.GetSession(r)
 	if err != nil {
