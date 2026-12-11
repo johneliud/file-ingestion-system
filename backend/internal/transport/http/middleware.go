@@ -17,31 +17,55 @@ type identity struct {
 	Email string `json:"email"`
 }
 
-// identityKey is an unexported type so no other package can read or overwrite the stored identity.
-type identityKey struct{}
+// requestSession is the session validated for one request, shared so a state-changing request is validated only once.
+type requestSession struct {
+	ID   string
+	User identity
+}
+
+// sessionKey is an unexported type so no other package can read or overwrite the stored session.
+type sessionKey struct{}
 
 // requireAuth validates the session cookie against the persisted sessions; it neither sets nor clears a cookie.
 func requireAuth(authenticator *auth.Authenticator) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		validated, err := authenticator.GetSession(c.Request)
-		// A validated session without a user is an unforeseen failure, not a session state to distinguish.
-		if err != nil || validated == nil || validated.User == nil {
+		if _, ok := validateSession(c, authenticator); !ok {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": unauthenticatedMessage})
-			return
 		}
-
-		c.Set(identityKey{}, identity{ID: validated.User.ID, Email: validated.User.Email})
 	}
+}
+
+// validateSession returns the request's session, validating the session cookie at most once per request.
+func validateSession(c *gin.Context, authenticator *auth.Authenticator) (requestSession, bool) {
+	if value, exists := c.Get(sessionKey{}); exists {
+		if stored, ok := value.(requestSession); ok {
+			return stored, true
+		}
+	}
+
+	validated, err := authenticator.GetSession(c.Request)
+	// A validated session without a user or an id is an unforeseen failure, not a session state to distinguish.
+	if err != nil || validated == nil || validated.User == nil || validated.Session == nil {
+		return requestSession{}, false
+	}
+	id, ok := validated.Session.ID.(string)
+	if !ok || id == "" {
+		return requestSession{}, false
+	}
+
+	stored := requestSession{ID: id, User: identity{ID: validated.User.ID, Email: validated.User.Email}}
+	c.Set(sessionKey{}, stored)
+	return stored, true
 }
 
 // CurrentUser returns the identity stored by requireAuth for the current request.
 func CurrentUser(c *gin.Context) (identity, bool) {
-	value, exists := c.Get(identityKey{})
+	value, exists := c.Get(sessionKey{})
 	if !exists {
 		return identity{}, false
 	}
-	user, ok := value.(identity)
-	return user, ok
+	session, ok := value.(requestSession)
+	return session.User, ok
 }
 
 // currentUserHandler answers the authenticated user's own resource, the only resource a session can protect today.
