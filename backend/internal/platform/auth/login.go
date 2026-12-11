@@ -12,15 +12,14 @@ import (
 	credentialpassword "github.com/thecodearcher/limen/plugins/credential-password"
 )
 
-// ErrInvalidCredentials is the only credential-failure answer: unknown email and wrong password map to it alike, so responses cannot reveal whether an account exists.
+// ErrInvalidCredentials masks unknown email and wrong password alike, so responses never reveal whether an account exists.
 // ErrLogin wraps unexpected failures whose details must not leave the process.
 var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrLogin              = errors.New("login failed")
 )
 
-// Login authenticates an email and password, then creates a persistent session through LimenCore.CreateSession.
-// No password or credential is ever logged or placed in an error.
+// Login authenticates an email and password, then creates a persistent session through LimenCore.CreateSession; no password or credential is ever logged or placed in an error.
 func (a *Authenticator) Login(ctx context.Context, r *http.Request, w http.ResponseWriter, email, password string) (*limen.SessionResult, *limen.User, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
