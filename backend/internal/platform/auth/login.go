@@ -12,7 +12,7 @@ import (
 	credentialpassword "github.com/thecodearcher/limen/plugins/credential-password"
 )
 
-// ErrInvalidCredentials masks unknown email and wrong password alike, so responses never reveal whether an account exists.
+// ErrInvalidCredentials masks unknown email and wrong password alike so responses never reveal whether an account exists.
 // ErrLogin wraps unexpected failures whose details must not leave the process.
 var (
 	ErrInvalidCredentials = errors.New("invalid credentials")

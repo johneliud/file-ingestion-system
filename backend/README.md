@@ -6,10 +6,10 @@ processes: the **API** (`cmd/api`) and the **worker** (`cmd/worker`).
 ## Prerequisites
 
 - Go (see the `go` directive in `go.mod`)
-- `goose` — already pinned as a tool dependency in `go.mod`, so `go tool goose`
+- `goose`, already pinned as a tool dependency in `go.mod`, so `go tool goose`
   works without a separate install
 - A reachable PostgreSQL server
-- Docker with the Compose plugin — for local MinIO (see
+- Docker with the Compose plugin, for local MinIO (see
   [Object storage](#object-storage))
 
 ## Configuration
@@ -27,14 +27,14 @@ cp .env.example .env
 
 | Variable                    | Used by        | Default                 | Notes                                                                   |
 | --------------------------- | -------------- | ----------------------- | ----------------------------------------------------------------------- |
-| `APP_ENV`                   | API and worker | —                       | Required. Free-form (`local`, `test`, `production`); `production` makes the log format default to JSON. |
-| `DATABASE_URL`              | API and worker | —                       | Required. PostgreSQL URL: `postgres://USER:PASSWORD@HOST:5432/DATABASE`. |
-| `AUTH_SECRET`               | API            | —                       | Required. Exactly 32 bytes; generate with `openssl rand -hex 16`.       |
+| `APP_ENV`                   | API and worker | -                        | Required. Free-form (`local`, `test`, `production`); `production` makes the log format default to JSON. |
+| `DATABASE_URL`              | API and worker | -                        | Required. PostgreSQL URL: `postgres://USER:PASSWORD@HOST:5432/DATABASE`. |
+| `AUTH_SECRET`               | API            | -                        | Required. Exactly 32 bytes; generate with `openssl rand -hex 16`.       |
 | `AUTH_BASE_URL`             | API            | `http://localhost:8080` | Absolute `http`/`https` URL with a host.                                |
-| `STORAGE_ENDPOINT`          | API, worker    | —                       | Required for the API process. Host and port without a scheme, for example `127.0.0.1:9000`. The worker requires it only when at least one `STORAGE_*` variable is set. |
-| `STORAGE_ACCESS_KEY`        | API, worker    | —                       | Required for the API process. Access key id; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
-| `STORAGE_SECRET_KEY`        | API, worker    | —                       | Required for the API process. Secret access key; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
-| `STORAGE_BUCKET`            | API, worker    | —                       | Required for the API process. Private bucket for uploads. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_ENDPOINT`          | API, worker    | -                        | Required for the API process. Host and port without a scheme, for example `127.0.0.1:9000`. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_ACCESS_KEY`        | API, worker    | -                        | Required for the API process. Access key id; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_SECRET_KEY`        | API, worker    | -                        | Required for the API process. Secret access key; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_BUCKET`            | API, worker    | -                        | Required for the API process. Private bucket for uploads. The worker requires it only when at least one `STORAGE_*` variable is set. |
 | `STORAGE_USE_SSL`           | API, worker    | `false`                 | `true` or `false`; use `true` for HTTPS endpoints.                      |
 | `STORAGE_MAX_UPLOAD_BYTES`  | API, worker    | `26214400`              | Positive number of bytes (25 MiB); larger uploads are rejected.         |
 | `STORAGE_UPLOAD_STALE_AFTER`| API, worker    | `10m`                   | Positive Go duration after which an unfinished upload is recovered.     |
@@ -47,7 +47,7 @@ cp .env.example .env
 | `LOG_LEVEL`                 | API and worker | `INFO`                  | One of `DEBUG`, `INFO`, `WARN`, `ERROR`.                                |
 | `LOG_FORMAT`                | API and worker | `text`                  | One of `text` or `json`.                                                |
 
-Never commit real values — `.env` is git-ignored; use placeholders such as
+Never commit real values: `.env` is git-ignored; use placeholders such as
 `postgres://USER:PASSWORD@HOST:5432/DATABASE` in any command you share.
 
 ## Object storage
@@ -107,9 +107,52 @@ object that is already absent succeeds.
 
 The adapter never logs credentials, object content, or object keys.
 
+## Upload validation
+
+Upload content is validated against its bytes, never the filename or the
+`Content-Type` the client sends. The `internal/validation` package owns that:
+
+- The extension allowlist is `.pdf`, `.docx`, `.xlsx`, `.pptx` and `.txt`;
+  every other extension is rejected before the upload reaches the store.
+- `Check` peeks a bounded number of leading bytes (64 KiB) and runs the checks
+  a bounded peek can settle: the extension allowlist, the content-derived
+  media type, and the format signature. The media type is an exact match per
+  extension, with two exceptions the detection library cannot avoid. A `.txt`
+  upload must sit in the library's text family (`text/plain`, `text/csv`,
+  `text/html`, `text/xml`, `application/json` and the rest), because plain text
+  carries no magic bytes and any text export grades into a sub-type, while a
+  PDF, an archive or content with a NUL byte in it falls outside that family. A
+  `.docx`, `.xlsx` or `.pptx` must be detected as its own OOXML type or as the
+  generic `application/zip` the library falls back to when its 3072-byte
+  detection window cannot reach the part that names the type, so a package whose
+  first entry is large or incompressible is not refused before it is stored. A
+  ZIP-based package the library cannot name is accepted on its signature, and
+  the stored check still decides whether the archive is a well-formed OOXML
+  package. The reader `Check` returns continues the stream after the peek, so
+  the upload can be stored without re-reading anything.
+- `VerifyStored` reads the stored object back through the `ObjectStorage`
+  interface in bounded chunks and re-validates the structure the extension
+  promises: the PDF header, `startxref` trailer and trailing `%%EOF`; an OOXML
+  package as a well-formed ZIP whose central directory lists
+  `[Content_Types].xml`; or UTF-8 text without NUL bytes. Every OOXML entry is
+  inflated into a bounded discard counter, so an archive that inflates past
+  256 MiB or past a 1000:1 ratio is aborted mid-decompression instead of
+  running the process out of memory. No pass buffers a whole object: the
+  largest single read is 32 KiB.
+- The SHA-256 of an upload is computed while it streams, with `NewHashReader`,
+  and compared against the digest of the stored object, so the object that was
+  accepted is proven to be the one that was stored.
+- `SanitizeFilename` reduces a client-supplied filename to display metadata
+  only: it strips path components, rejects control characters and invalid
+  UTF-8, and enforces the 255 character limit of `documents.original_filename`
+  on rune boundaries.
+
+Rejecting an upload that fails either check, and enforcing the upload size
+limit in the HTTP handler, belong to the upload endpoint issue.
+
 ## Database
 
-Create the database named in `DATABASE_URL` before starting either process —
+Create the database named in `DATABASE_URL` before starting either process;
 both fail to start when the database is missing or unreachable:
 
 ```bash
@@ -162,8 +205,8 @@ curl http://localhost:8080/health/ready
 ## Tests
 
 ```bash
-go test ./...
-go test -race ./...
+go test -p 1 ./...
+go test -p 1 ./... -race
 go vet ./...
 gofmt -l .   # prints nothing when every file is formatted
 ```
@@ -212,13 +255,15 @@ STORAGE_BUCKET=documents \
   unknown-size streaming over several parts, the aborted oversized upload,
   idempotent deletes, and context cancellation and deadlines.
 
-The CI backend job also runs a
-MinIO service container on `127.0.0.1:9000` with `STORAGE_USE_SSL=false`, but the
-workflow file stores no credentials: the MinIO credentials come from the
+The CI backend job also runs a MinIO service container on `127.0.0.1:9000` with
+`STORAGE_USE_SSL=false` and a PostgreSQL service container, but the workflow file
+stores no credentials or identifiers: the MinIO credentials come from the
 `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` repository secrets, the bucket name
-from the `STORAGE_BUCKET` repository variable, and the test database password
-from the `TEST_DATABASE_PASSWORD` secret. CI does not create the bucket — the
-storage-backed tests create it themselves when it is absent.
+from the `STORAGE_BUCKET` repository variable, the test database user and password
+from the `TEST_DATABASE_USER` and `TEST_DATABASE_PASSWORD` secrets, and the
+database name from the `TEST_DATABASE_NAME` repository variable. CI does not
+create the bucket; the storage-backed tests create it themselves when it is
+absent.
 
 The integration tests use a unique key prefix per run and delete every object
 they create, including the objects of an aborted upload. The CI test step runs
@@ -231,4 +276,5 @@ exported; the multi-part streaming test skips itself when
 ## Related documentation
 
 - Routes, API versioning and cookie behaviour: `internal/transport/http/`.
+- Upload content validation and integrity checks: `internal/validation/`.
 - Schema: `migrations/` and `docs/database-design-specification.md`.

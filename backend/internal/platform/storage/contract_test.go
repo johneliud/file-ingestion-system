@@ -101,8 +101,7 @@ func objectStorageContract(t *testing.T, store ObjectStorage) {
 	})
 
 	t.Run("deletes an absent object", func(t *testing.T) {
-		// Idempotency: the object was deleted by the previous subtest, and a key
-		// that was never stored must behave the same way.
+		// Idempotency: the object deleted by the previous subtest and a never-stored key must behave the same way.
 		for _, absent := range []string{key, "contract/never-stored.txt"} {
 			if err := store.Delete(ctx, absent); err != nil {
 				t.Errorf("Delete(%q) error = %v, want idempotent success", absent, err)

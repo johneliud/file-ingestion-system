@@ -2,8 +2,7 @@
 
 @import 'tailwindcss';
 
-/* Design tokens. Semantic variables flip automatically with the OS light/dark
-   preference, so utilities like bg-surface or text-muted need no dark: variant. */
+/* Design tokens: semantic variables flip with the OS light/dark preference, so utilities like bg-surface or text-muted need no dark: variant. */
 :root {
   --color-bg: #ffffff;
   --color-surface: #ffffff;
@@ -69,8 +68,7 @@
   }
 }
 
-/* Expose tokens as Tailwind theme colors so bg-surface, text-muted, border-line
-   etc. resolve through the variables (inline keeps the var() reference). */
+/* Expose tokens as Tailwind theme colors so bg-surface, text-muted, border-line etc. resolve through the variables (inline keeps the var() reference). */
 @theme inline {
   --color-background: var(--color-bg);
   --color-surface: var(--color-surface);
@@ -116,8 +114,7 @@ summary {
   cursor: pointer;
 }
 
-/* Routed auth hosts must be full-size flex children of the shell main so the
-   inner card's m-auto can center it in both axes. */
+/* Routed auth hosts must be full-size flex children of the shell main so the inner card's m-auto can center it in both axes. */
 main > app-login,
 main > app-register {
   display: flex;

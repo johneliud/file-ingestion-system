@@ -19,8 +19,7 @@ import (
 // migrationTestMigrationsDir is the repository migrations directory, relative to this package.
 const migrationTestMigrationsDir = "../../../migrations"
 
-// Migration versions around the documents.status split: preStatusSplitVersion is the pre-split schema from
-// migrations 00001 and 00002, statusSplitVersion is the version applied by the migration under test.
+// Migration versions around the documents.status split: preStatusSplitVersion is the pre-split schema from migrations 00001 and 00002, statusSplitVersion is the version applied by the migration under test.
 const (
 	preStatusSplitVersion int64 = 2
 	statusSplitVersion    int64 = 3
@@ -35,8 +34,7 @@ type documentColumn struct {
 	def      string
 }
 
-// splitStatusColumns is the documents column set defined by database design
-// specification 4.3, with status replaced by the three lifecycle columns.
+// splitStatusColumns is the documents column set defined by database design specification 4.3, with status replaced by the three lifecycle columns.
 var splitStatusColumns = []documentColumn{
 	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
 	{name: "user_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
@@ -113,8 +111,7 @@ type migrationTestHarness struct {
 	provider *goose.Provider
 }
 
-// newMigrationTestHarness creates a dedicated database on the test server so the migration
-// state under test cannot collide with the other integration tests, and drops it afterwards.
+// newMigrationTestHarness creates a dedicated database on the test server so the migration state under test cannot collide with the other integration tests, and drops it afterwards.
 func newMigrationTestHarness(t *testing.T, baseURL string) *migrationTestHarness {
 	t.Helper()
 
@@ -156,8 +153,7 @@ func newMigrationTestHarness(t *testing.T, baseURL string) *migrationTestHarness
 		provider.Close()
 		pool.Close()
 
-		// The pool is closed, but terminate any connection still attached to the
-		// isolated database so the drop below cannot fail on an open session.
+		// The pool is closed, but terminate any connection still attached to the isolated database so the drop below cannot fail on an open session.
 		cleanupPool, err := pgxpool.New(ctx, baseURL)
 		if err != nil {
 			t.Errorf("reconnect to drop migration test database %s error = %v", name, err)
@@ -247,8 +243,7 @@ func assertLegacyDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertDocumentColumns compares columns by name: the ALTER TABLE split appends the lifecycle columns,
-// so their ordinal position differs from the column order used in the specification tables.
+// assertDocumentColumns compares columns by name because the ALTER TABLE split appends the lifecycle columns, so their ordinal position differs from the column order used in the specification tables.
 func assertDocumentColumns(t *testing.T, pool *pgxpool.Pool, want []documentColumn) {
 	t.Helper()
 
@@ -417,8 +412,7 @@ func seedLegacyDocuments(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// seedDefaultLifecycleDocument inserts a document row without lifecycle values so the
-// column defaults of the applied migration are exercised.
+// seedDefaultLifecycleDocument inserts a document row without lifecycle values so the column defaults of the applied migration are exercised.
 func seedDefaultLifecycleDocument(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 

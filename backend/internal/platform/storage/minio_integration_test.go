@@ -232,8 +232,7 @@ func TestMinioStoreStreamsAnUnknownSizeObjectInParts(t *testing.T) {
 func TestMinioStoreAbortsAnOversizedUnknownSizeUpload(t *testing.T) {
 	base := newIntegrationStore(t)
 
-	// A small limit keeps the test fast while still exercising the streaming
-	// abort, because the limit is enforced while the parts are read.
+	// A small limit keeps the test fast while still exercising the streaming abort, because the limit is enforced as the parts are read.
 	cfg := storageTestConfig(t)
 	cfg.MaxUploadBytes = 64 * 1024
 

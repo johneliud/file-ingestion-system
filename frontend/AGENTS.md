@@ -1,6 +1,6 @@
 # Frontend Agent Instructions
 
-Applies to all work under `frontend/` (Angular 22, TypeScript, Tailwind CSS 4, CSR, Vitest, Playwright). Follows the root `AGENTS.md`—do not restate project-wide workflow, Git, security, or review rules here.
+Applies to all work under `frontend/` (Angular 22, TypeScript, Tailwind CSS 4, CSR, Vitest, Playwright). Follows the root `AGENTS.md`-do not restate project-wide workflow, Git, security, or review rules here.
 
 ## Angular & TypeScript
 - Use standalone components, signals, `inject()`, and built-in control flow (`@if`, `@for`, `@switch`).

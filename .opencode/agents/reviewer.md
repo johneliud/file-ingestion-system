@@ -52,7 +52,7 @@ Independently evaluate completed implementation against the GitHub issue, specs,
 
 ## 1. Verification Process
 - Read root/directory `AGENTS.md`, the issue, specs, and full diff, and trace behavior across handlers, services, persistence, middleware, components, state, and tests.
-- Evaluate correctness against acceptance criteria, architecture fit, error handling, edge cases, security/authorization, data integrity, maintainability, test coverage, and regressions—not personal style preferences or speculative issues.
+- Evaluate correctness against acceptance criteria, architecture fit, error handling, edge cases, security/authorization, data integrity, maintainability, test coverage, and regressions-not personal style preferences or speculative issues.
 - Run relevant checks (`go test ./...`, `go vet ./...`, `npm test`, `npm run build`, `npx playwright test`) rather than trusting handoff claims.
 - For frontend changes, inspect rendered desktop and mobile behavior in a real browser via Playwright, verify interactions/loading/error states, and save independent review screenshots under `artifacts/screenshots/issue-ISSUE_NUMBER/review/{desktop,mobile}/` (never commit them).
 - Use `.agents/skills/code-review` for structured diff/code evaluation and `.agents/skills/ui-taste` when inspecting rendered UI and screenshots.
