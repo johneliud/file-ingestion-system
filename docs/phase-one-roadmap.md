@@ -1,4 +1,4 @@
-# Phase 1 Roadmap — Document Ingestion & AI Summarization
+# Phase 1 Roadmap - Document Ingestion & AI Summarization
 
 **Version:** 1.0
 **Project:** File Ingestion System  
@@ -36,7 +36,7 @@ Milestone completion must be based on verified acceptance criteria, not merely i
 
 ## 3. Completed Milestones
 
-### M0 — Repository Foundation
+### M0 - Repository Foundation
 
 **Objective:** Establish a clean, maintainable project foundation.
 
@@ -46,7 +46,7 @@ Completed work:
 - Scaffolded the Go backend and Angular frontend.
 - Established initial documentation and development tooling.
 
-### M1 — Backend Foundation
+### M1 - Backend Foundation
 
 **Objective:** Establish the backend infrastructure required for subsequent product development.
 
@@ -58,7 +58,7 @@ Completed work:
 - HTTP server foundation.
 - Health endpoints.
 
-### M2 — Authentication & Account Management
+### M2 - Authentication & Account Management
 
 **Objective:** Establish secure user registration and authenticated access to private workspaces.
 
@@ -74,7 +74,7 @@ Email verification is currently disabled. Do not introduce it without an approve
 
 ## 4. Upcoming Milestones
 
-### M3 — Document Uploads & Storage
+### M3 - Document Uploads & Storage
 
 **Objective:** Allow authenticated users to upload supported documents and store them securely.
 
@@ -93,7 +93,7 @@ Expected scope:
 
 Document lifecycle state follows the approved `upload_status`, `processing_status` and `deletion_status` separation in `docs/database-design-specification.md`.
 
-### M4 — Document Text Extraction
+### M4 - Document Text Extraction
 
 **Objective:** Extract usable text from stored documents.
 
@@ -114,7 +114,7 @@ Expected scope:
 
 **Expected outcome:** Supported documents can be processed asynchronously into usable, traceable text.
 
-### M5 — AI Summarization
+### M5 - AI Summarization
 
 **Objective:** Generate useful summaries from extracted document content.
 
@@ -132,7 +132,7 @@ Expected scope:
 
 **Expected outcome:** Extracted document content can be converted into structured summaries.
 
-### M6 — Frontend Document Experience
+### M6 - Frontend Document Experience
 
 **Objective:** Provide users with a complete interface for document ingestion and summaries.
 
@@ -148,7 +148,7 @@ Expected scope:
 
 **Expected outcome:** Users can interact with the complete ingestion and summarization workflow through the Angular application.
 
-### M7 — Processing Lifecycle & Reliability
+### M7 - Processing Lifecycle & Reliability
 
 **Objective:** Ensure the ingestion pipeline handles failures, retries, and worker restarts safely.
 
@@ -165,7 +165,7 @@ Expected scope:
 
 **Expected outcome:** Processing failures do not corrupt successfully uploaded documents, create duplicate results, or leave the system permanently stuck.
 
-### M8 — Phase 1 Completion & Production Readiness
+### M8 - Phase 1 Completion & Production Readiness
 
 **Objective:** Verify the complete application and prepare it for its first production deployment.
 
