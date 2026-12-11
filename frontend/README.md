@@ -91,7 +91,9 @@ These do not need the backend.
 `playwright.config.ts` runs the real stack: it spawns the backend (`go run ./cmd/api` from
 `../backend`, pointed at the test database) and the dev server (`npm start -- --port E2E_WEB_PORT`),
 so browser requests travel through the same proxy configuration a developer uses. No
-authentication behaviour is mocked in any spec.
+authentication behaviour is mocked in any spec. The spawned backend's `AUTH_BASE_URL` is set to the
+dev-server origin, because registration and sign-in run before a session exists and the backend
+guards them by their `Origin` header.
 
 One-time setup (chromium, plus the migrations on the test database):
 
