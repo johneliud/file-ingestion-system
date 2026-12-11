@@ -16,6 +16,7 @@ import { AuthService } from './auth.service';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
 const UNAUTHENTICATED = { error: 'authentication required' };
+const TOKEN = 'synchronizer-token-of-the-current-session';
 
 /** Guards read only the attempted URL; everything else about a snapshot is irrelevant to them. */
 function state(url: string): RouterStateSnapshot {
@@ -55,10 +56,16 @@ describe('route guards', () => {
     httpMock.expectOne('/auth/users/me').flush(body, { status, statusText: '' });
   }
 
+  /** A confirmed session owns a synchronizer token, so the revalidation issues one for it. */
+  function answerToken(): void {
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
+  }
+
   describe('authGuard', () => {
     it('asks the server and allows the authenticated visitor', async () => {
       const allowed = runGuard(authGuard, '/dashboard');
       answerRevalidation(IDENTITY);
+      answerToken();
 
       await expect(allowed).resolves.toBe(true);
     });
@@ -76,6 +83,7 @@ describe('route guards', () => {
       const auth = TestBed.inject(AuthService);
       const first = firstValueFrom(auth.revalidate());
       answerRevalidation(IDENTITY);
+      answerToken();
       await first;
 
       const allowed = runGuard(authGuard, '/dashboard');
@@ -100,6 +108,7 @@ describe('route guards', () => {
     it('sends an authenticated visitor to the dashboard', async () => {
       const allowed = runGuard(guestGuard, '/login');
       answerRevalidation(IDENTITY);
+      answerToken();
 
       expect(await allowed).toEqual(router.createUrlTree(['/dashboard']));
     });
