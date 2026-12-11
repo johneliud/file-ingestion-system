@@ -1,4 +1,3 @@
-// Package storage defines the object-storage boundary used to persist uploaded documents.
 package storage
 
 import (
@@ -22,7 +21,8 @@ type ObjectStorage interface {
 	// Put stores the stream under key. A stream that exceeds the configured size limit aborts the upload and leaves no object.
 	Put(ctx context.Context, key string, contentType string, size int64, reader io.Reader) error
 
-	// Get returns a reader over the stored object. The caller must close it, and a key with no stored object reports ErrObjectNotFound on the first read.
+	// Get returns a streaming reader whose memory use stays flat regardless of object size; the caller must read it to EOF or Close.
+	// A key with no stored object reports ErrObjectNotFound on the first read.
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 
 	// Delete removes the object stored under key. Deleting an absent object succeeds, so the operation stays idempotent.
