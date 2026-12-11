@@ -11,6 +11,8 @@ import (
 	appapi "github.com/johneliud/file-ingestion-system/backend/internal/app/api"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 	httptransport "github.com/johneliud/file-ingestion-system/backend/internal/transport/http"
 )
 
@@ -47,6 +49,6 @@ func run(ctx context.Context) error {
 	return nil
 }
 
-func newHTTPServer(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator) appapi.Server {
-	return httptransport.New(cfg, logger, check, authenticator)
+func newHTTPServer(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, store storage.ObjectStorage) appapi.Server {
+	return httptransport.New(cfg, logger, check, authenticator, repository, store)
 }

@@ -11,6 +11,8 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/database"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 )
 
 // Server is the HTTP server contract required by the API application; the implementation lives in the transport layer to keep this package HTTP-framework independent.
@@ -19,8 +21,8 @@ type Server interface {
 	Shutdown(ctx context.Context) error
 }
 
-// ServerFactory builds the HTTP server of the API application; the authenticator may be nil, leaving auth routes unmounted.
-type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator) Server
+// ServerFactory builds the HTTP server of the API application; the authenticator may be nil, leaving auth routes unmounted, and the document collaborators may be nil, leaving the document routes unmounted.
+type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, store storage.ObjectStorage) Server
 
 type Application struct {
 	logger          *slog.Logger
@@ -51,9 +53,21 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 		return nil, fmt.Errorf("initialize API application: %w", err)
 	}
 
+	store, err := storage.NewMinioStore(cfg.Storage)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize API application: %w", err),
+			abandonInitialization(authenticator.Close, pool.Close))
+	}
+
+	repository, err := documents.NewRepository(pool)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize API application: %w", err),
+			abandonInitialization(authenticator.Close, pool.Close))
+	}
+
 	server := newServer(cfg, dependencies.Logger, func(ctx context.Context) error {
 		return database.VerifyConnection(ctx, pool)
-	}, authenticator)
+	}, authenticator, repository, store)
 
 	return &Application{
 		logger:          dependencies.Logger,
@@ -63,6 +77,14 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 		closePool:       pool.Close,
 		shutdownTimeout: cfg.ShutdownTimeout,
 	}, nil
+}
+
+// abandonInitialization closes the authenticator and the pool a failed start already built, so a failed start leaves no open handle behind.
+func abandonInitialization(closeAuth func() error, closePool func()) error {
+	authError := closeAuth()
+	closePool()
+
+	return authError
 }
 
 func (a *Application) Logger() *slog.Logger {

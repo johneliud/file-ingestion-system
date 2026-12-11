@@ -1,3 +1,4 @@
 .vercel/
 .cache_ggshield
 docs/db-test-credentials.md
+artifacts/

@@ -148,7 +148,8 @@ Upload content is validated against its bytes, never the filename or the
   on rune boundaries.
 
 Rejecting an upload that fails either check, and enforcing the upload size
-limit in the HTTP handler, belong to the upload endpoint issue.
+limit while the stream is read, belong to the upload endpoint documented in
+[Documents](#documents).
 
 ## Document repository
 
@@ -269,6 +270,66 @@ CSRF protection follows the synchronizer-token design of
 The session, cookie and authentication architecture is unchanged: the cookie is
 still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
 
+## Documents
+
+| Endpoint          | Description                                                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| `POST /documents` | Uploads one supported document, validates it, and stores it privately.                                         |
+| `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata.    |
+
+Both routes carry the `API-Version` header, so they live under the versioned
+group and run its version check first. `POST /documents` changes state, so it
+requires a valid session and the `X-CSRF-Token` header; `GET /documents/{id}`
+requires a valid session and, as a safe method, is unaffected by the CSRF guard.
+A document that belongs to another user is answered the same way as one that
+does not exist, so ownership is not disclosed.
+
+### Upload behaviour
+
+The request is `multipart/form-data` carrying exactly one `file` part. A
+request that is not multipart, that carries no part, that carries a part
+another name, or that carries more than that one part is answered `400`.
+
+The flow never buffers the whole file:
+
+1. The leading bytes of the part are checked against its content, never the
+   filename or the `Content-Type` the client sends.
+2. The document row is reserved in the `uploading` state with a
+   server-generated id and the opaque key
+   `users/{user_id}/{document_id}`, before any byte is written, so an
+   interrupted upload stays discoverable.
+3. The bytes stream straight into the object store while they are hashed, with
+   `storage.UnknownSize` as the size: the limit of `STORAGE_MAX_UPLOAD_BYTES`
+   is enforced while the stream is read, so it holds whether or not the client
+   declared a length.
+4. The stored object is read back through the storage interface in bounded
+   chunks and its structure and digest are verified.
+5. Only then is the row moved to `upload_status = 'uploaded'` with the measured
+   digest, size, media type and extension.
+
+Any failure at those steps deletes the object it may have written and marks the
+row `failed`, so no record implies a stored file that does not exist and no
+object outlives its row. Duplicate uploads are allowed, and each one receives
+its own document id and storage key.
+
+Response status codes:
+
+| Status | Meaning                                                                                |
+| ------ | -------------------------------------------------------------------------------------- |
+| `201`  | The document is stored; the body carries its metadata, including `upload_status`.      |
+| `400`  | The request is not a well-formed single-file upload.                                   |
+| `401`  | The request carries no valid session.                                                  |
+| `403`  | The state-changing request carries no valid synchronizer token or Origin.               |
+| `404`  | No document with that id belongs to the caller.                                        |
+| `413`  | The stream passed `STORAGE_MAX_UPLOAD_BYTES`; the row is failed and no object is stored. |
+| `415`  | The extension is outside the allowlist.                                                |
+| `422`  | The content does not match the extension, or the stored structure is invalid.           |
+| `500`  | The store or the database failed; the object was removed and the row marked failed.     |
+
+Every failure answers one `{"error": ...}` body that carries none of the
+internal detail, and neither the responses nor the log lines carry the
+filename, the storage key, or a credential.
+
 ## Tests
 
 ```bash
@@ -292,6 +353,10 @@ TEST_DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=disable" 
 `-p 1` serializes the packages because they share one test database, and
 `-count=1` disables the test cache. These tests are skipped when
 `TEST_DATABASE_URL` is not set.
+
+The document upload tests in `internal/transport/http` store real objects and
+verify what the store holds, so they also need the storage configuration below
+and skip when it is not exported.
 
 `internal/platform/database` contains a migration integration test that
 applies and rolls back a migration. It creates its own database on the same

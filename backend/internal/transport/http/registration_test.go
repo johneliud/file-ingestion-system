@@ -179,7 +179,7 @@ func newRegistrationTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool) {
 		}
 	})
 
-	return newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error { return nil }, authenticator), pool
+	return newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error { return nil }, authenticator, nil, nil), pool
 }
 
 func applyRegistrationMigrations(t *testing.T, pool *pgxpool.Pool) {

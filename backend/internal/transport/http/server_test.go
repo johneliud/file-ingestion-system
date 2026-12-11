@@ -245,7 +245,7 @@ func newTestServer(t *testing.T, cfg config.APIConfig, check func(ctx context.Co
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return New(cfg, testLogger(t), check, nil)
+	return New(cfg, testLogger(t), check, nil, nil, nil)
 }
 
 func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Engine {
@@ -254,7 +254,7 @@ func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Eng
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return newEngine(testConfig(t), testLogger(t), check, nil)
+	return newEngine(testConfig(t), testLogger(t), check, nil, nil, nil)
 }
 
 func testConfig(t *testing.T) config.APIConfig {
