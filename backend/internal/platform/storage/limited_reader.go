@@ -5,8 +5,7 @@ import (
 	"math"
 )
 
-// limitedReader bounds how many bytes a Put hands to the storage SDK.
-// It lets exactly the limit through and then consumes one more byte, which never reaches the caller: it only proves the stream is longer than allowed.
+// limitedReader bounds how many bytes a Put hands to the storage SDK: a read past the limit must fail with ErrObjectTooLarge, which the SDK cannot swallow as a short but valid upload.
 type limitedReader struct {
 	source io.Reader
 	// remaining counts the bytes still allowed, one more than the limit.
