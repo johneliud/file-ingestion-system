@@ -4,10 +4,7 @@ import { map } from 'rxjs';
 
 import { AuthService } from './auth.service';
 
-/**
- * UX-only guard: the backend's requireAuth middleware is the enforcement point, this only decides
- * which screen the visitor sees.
- */
+/** UX-only guard: backend requireAuth middleware enforces; this picks the screen. */
 export const authGuard: CanActivateFn = (_route, state) => {
   const auth = inject(AuthService);
   const router = inject(Router);
