@@ -30,7 +30,7 @@ cp .env.example .env
 | `APP_ENV`                   | API and worker | -                        | Required. Free-form (`local`, `test`, `production`); `production` makes the log format default to JSON. |
 | `DATABASE_URL`              | API and worker | -                        | Required. PostgreSQL URL: `postgres://USER:PASSWORD@HOST:5432/DATABASE`. |
 | `AUTH_SECRET`               | API            | -                        | Required. Exactly 32 bytes; generate with `openssl rand -hex 16`.       |
-| `AUTH_BASE_URL`             | API            | `http://localhost:8080` | Absolute `http`/`https` URL with a host.                                |
+| `AUTH_BASE_URL`             | API            | `http://localhost:8080` | Absolute `http`/`https` URL with a host. Must be the browser-facing origin of the application, the origin browsers send, which may differ from the API listen address (the Angular dev proxy on port 4200 needs `http://localhost:4200`); it defaults to `http://localhost:8080`, which equals the API listen address only when the API listens on localhost port 8080. |
 | `STORAGE_ENDPOINT`          | API, worker    | -                        | Required for the API process. Host and port without a scheme, for example `127.0.0.1:9000`. The worker requires it only when at least one `STORAGE_*` variable is set. |
 | `STORAGE_ACCESS_KEY`        | API, worker    | -                        | Required for the API process. Access key id; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
 | `STORAGE_SECRET_KEY`        | API, worker    | -                        | Required for the API process. Secret access key; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
@@ -227,6 +227,47 @@ Use them to verify a run:
 curl http://localhost:8080/health/live
 curl http://localhost:8080/health/ready
 ```
+
+## Authentication and CSRF protection
+
+Every application route lives under the versioned group, so it carries the
+`API-Version` header and runs the version check first; the health endpoints stay
+outside the group and are unversioned.
+
+| Endpoint                        | Description                                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `POST /auth/users`              | Registers an account. Pre-session, so it is guarded by its `Origin` header.                                    |
+| `POST /auth/sessions`           | Authenticates and creates a session; the session token travels only in the cookie. Pre-session, so `Origin` guards it. |
+| `DELETE /auth/sessions/current` | Revokes the current session and always clears the session cookie.                                              |
+| `GET /auth/users/me`            | Answers the authenticated user's own resource.                                                                 |
+| `GET /auth/csrf`                | Issues a fresh synchronizer token for the current session and replaces the stored hash. Requires a valid session. |
+
+CSRF protection follows the synchronizer-token design of
+`docs/database-design-specification.md` (section 4.2):
+
+- A cryptographically random token is generated per session and only its
+  SHA-256 hash is stored; the raw token is returned once by `GET /auth/csrf`
+  with `Cache-Control: no-store`.
+- Every state-changing request under the versioned routes (`POST`, `DELETE`,
+  `PUT`, `PATCH` and the rest) that carries a valid session must present that
+  token in the `X-CSRF-Token` header, and it is compared against the stored
+  hash in constant time. The guard deliberately skips the token check when the
+  request carries no valid session, because such a request has nothing to forge
+  with, so a session-less logout still answers `204`. Reissuing a token
+  invalidates the previous one.
+- `GET`, `HEAD` and `OPTIONS` are safe methods and never modify state, so they
+  are unaffected by the guard.
+- A rejected request answers one generic `403` `{"error":"request rejected"}`,
+  so a caller cannot tell a token rejection from an Origin rejection apart.
+  The guard never answers a session failure itself: a request with no valid
+  session falls through to `requireAuth`, which answers its own generic `401`
+  `{"error":"authentication required"}`.
+- Registration and login have no session yet, so their `Origin` header is the
+  pre-session safeguard: a present `Origin` must name the scheme and host of
+  `AUTH_BASE_URL`, while an absent one is accepted because only browsers send it.
+
+The session, cookie and authentication architecture is unchanged: the cookie is
+still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
 
 ## Tests
 

@@ -229,7 +229,7 @@ func unauthenticatedCases() []unauthenticatedCase {
 			serve: func(t *testing.T, engine *gin.Engine) *httptest.ResponseRecorder {
 				_, cookie := registerAndLogin(t, engine, "revoked.user@example.com")
 
-				recorder := serveLogout(engine, cookie)
+				recorder := serveLogoutWithToken(engine, cookie, csrfToken(t, engine, cookie))
 				if recorder.Code != http.StatusNoContent {
 					t.Fatalf("logout status = %d, want %d, body = %s", recorder.Code, http.StatusNoContent, recorder.Body.String())
 				}

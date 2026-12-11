@@ -94,12 +94,15 @@ func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, 
 	engine.GET("/health/ready", readyHandler(logger, check))
 
 	if authenticator != nil {
-		// The version check runs on the group, so it precedes requireAuth on the protected route; health routes stay outside it.
-		api := engine.Group("/auth", apiVersion())
-		api.POST("/users", registerHandler(logger, authenticator))
-		api.POST("/sessions", loginHandler(logger, authenticator))
+		// The version check runs on the versioned group, so it precedes the CSRF guard and requireAuth; health routes stay outside it.
+		versioned := engine.Group("", apiVersion(), requireCSRFToken(logger, authenticator))
+		api := versioned.Group("/auth")
+		// Registration and login have no session yet, so their Origin header is the only pre-session safeguard.
+		api.POST("/users", requireOrigin(cfg.Auth.BaseURL), registerHandler(logger, authenticator))
+		api.POST("/sessions", requireOrigin(cfg.Auth.BaseURL), loginHandler(logger, authenticator))
 		api.DELETE("/sessions/current", logoutHandler(logger, authenticator))
 		api.GET("/users/me", requireAuth(authenticator), currentUserHandler())
+		api.GET("/csrf", requireAuth(authenticator), csrfTokenHandler(logger, authenticator))
 	}
 
 	return engine

@@ -33,7 +33,10 @@ func TestEveryAPIRouteAnswersNormallyWithTheSupportedVersion(t *testing.T) {
 	if recorder := serveCurrentUser(engine, cookies[0]); recorder.Code != http.StatusOK {
 		t.Errorf("current user status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
 	}
-	if recorder := serveLogout(engine, cookies[0]); recorder.Code != http.StatusNoContent {
+	if recorder := serveCSRFToken(engine, cookies[0]); recorder.Code != http.StatusOK {
+		t.Errorf("csrf token status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if recorder := serveLogoutWithToken(engine, cookies[0], csrfToken(t, engine, cookies[0])); recorder.Code != http.StatusNoContent {
 		t.Errorf("logout status = %d, want %d, body = %s", recorder.Code, http.StatusNoContent, recorder.Body.String())
 	}
 }
@@ -119,6 +122,9 @@ func TestHealthEndpointsRemainExemptFromTheVersionHeader(t *testing.T) {
 func TestVersionCheckPrecedesAuthentication(t *testing.T) {
 	engine, _, _ := newLoginTestEngine(t)
 	_, cookie := registerAndLogin(t, engine, "version.before.auth@example.com")
+	// The login cases below must reach the Origin guard, so their account exists and only a missing guard could turn them into a 201.
+	registerLoginUser(t, engine, "version.before.login@example.com")
+	loginBody := `{"email":"version.before.login@example.com","password":"` + registrationPassword + `"}`
 
 	tests := []struct {
 		name  string
@@ -175,6 +181,60 @@ func TestVersionCheckPrecedesAuthentication(t *testing.T) {
 			want: http.StatusNotAcceptable,
 			body: `{"error":"unsupported API version"}`,
 		},
+		{
+			name: "state-changing request, no token, no version header",
+			serve: func() *http.Request {
+				request := apiRouteRequest(http.MethodDelete, "/auth/sessions/current", "")
+				request.AddCookie(cookie)
+				return request
+			},
+			want: http.StatusBadRequest,
+			body: `{"error":"missing API version header"}`,
+		},
+		{
+			name: "state-changing request, wrong token, no version header",
+			serve: func() *http.Request {
+				request := apiRouteRequest(http.MethodDelete, "/auth/sessions/current", "")
+				request.AddCookie(cookie)
+				request.Header.Set(csrfTokenHeader, "not-the-issued-token")
+				return request
+			},
+			want: http.StatusBadRequest,
+			body: `{"error":"missing API version header"}`,
+		},
+		{
+			name: "state-changing request, wrong token, unsupported version",
+			serve: func() *http.Request {
+				request := apiRouteRequest(http.MethodDelete, "/auth/sessions/current", "")
+				request.AddCookie(cookie)
+				request.Header.Set(csrfTokenHeader, "not-the-issued-token")
+				request.Header.Set(apiVersionHeader, "2")
+				return request
+			},
+			want: http.StatusNotAcceptable,
+			body: `{"error":"unsupported API version"}`,
+		},
+		{
+			name: "login, disallowed origin, no version header",
+			serve: func() *http.Request {
+				request := apiRouteRequest(http.MethodPost, "/auth/sessions", loginBody)
+				request.Header.Set("Origin", "http://evil.example")
+				return request
+			},
+			want: http.StatusBadRequest,
+			body: `{"error":"missing API version header"}`,
+		},
+		{
+			name: "login, disallowed origin, supported version",
+			serve: func() *http.Request {
+				request := apiRouteRequest(http.MethodPost, "/auth/sessions", loginBody)
+				request.Header.Set("Origin", "http://evil.example")
+				request.Header.Set(apiVersionHeader, supportedAPIVersion)
+				return request
+			},
+			want: http.StatusForbidden,
+			body: `{"error":"request rejected"}`,
+		},
 	}
 
 	for _, test := range tests {
@@ -192,6 +252,32 @@ func TestVersionCheckPrecedesAuthentication(t *testing.T) {
 				t.Errorf("Set-Cookie = %q, want none on a rejected request", setCookie)
 			}
 		})
+	}
+
+	// The rejections above leave the session intact, so the guards still accept the same request once it presents the supported version and the issued token.
+	logout := httptest.NewRecorder()
+	request := apiRouteRequest(http.MethodDelete, "/auth/sessions/current", "")
+	request.AddCookie(cookie)
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
+	request.Header.Set(csrfTokenHeader, csrfToken(t, engine, cookie))
+	engine.ServeHTTP(logout, request)
+
+	if logout.Code != http.StatusNoContent {
+		t.Fatalf("logout status = %d, want %d, body = %s", logout.Code, http.StatusNoContent, logout.Body.String())
+	}
+	if current := serveCurrentUser(engine, cookie); current.Code != http.StatusUnauthorized {
+		t.Errorf("current user status = %d, want %d after the accepted logout, body = %s",
+			current.Code, http.StatusUnauthorized, current.Body.String())
+	}
+
+	// A pre-session login answers normally under the supported version, so the version check does not disturb it.
+	login := httptest.NewRecorder()
+	loginRequest := apiRouteRequest(http.MethodPost, "/auth/sessions", loginBody)
+	loginRequest.Header.Set(apiVersionHeader, supportedAPIVersion)
+	engine.ServeHTTP(login, loginRequest)
+
+	if login.Code != http.StatusCreated {
+		t.Fatalf("login status = %d, want %d, body = %s", login.Code, http.StatusCreated, login.Body.String())
 	}
 }
 
@@ -315,6 +401,14 @@ func apiRoutes() []apiRoute {
 			request: func(t *testing.T, engine *gin.Engine) *http.Request {
 				request := apiRouteRequest(http.MethodGet, "/auth/users/me", "")
 				request.AddCookie(sessionCookie(t, engine, "api.version.me@example.com"))
+				return request
+			},
+		},
+		{
+			name: "GET /auth/csrf",
+			request: func(t *testing.T, engine *gin.Engine) *http.Request {
+				request := apiRouteRequest(http.MethodGet, "/auth/csrf", "")
+				request.AddCookie(sessionCookie(t, engine, "api.version.csrf@example.com"))
 				return request
 			},
 		},

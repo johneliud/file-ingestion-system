@@ -168,7 +168,7 @@ func newRegistrationTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool) {
 
 	authenticator, err := auth.New(config.AuthConfig{
 		Secret:  registrationTestSecret,
-		BaseURL: "http://localhost:8080",
+		BaseURL: testAuthBaseURL,
 	}, pool)
 	if err != nil {
 		t.Fatalf("auth.New() error = %v", err)
@@ -206,13 +206,9 @@ func applyRegistrationMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
+// serveRegistration serves a registration the way a non-browser client does, without an Origin header.
 func serveRegistration(engine *gin.Engine, body string) *httptest.ResponseRecorder {
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/auth/users", strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(apiVersionHeader, supportedAPIVersion)
-	engine.ServeHTTP(recorder, request)
-	return recorder
+	return serveRegistrationWithOrigin(engine, body, "")
 }
 
 func decodeRegistrationResponse(t *testing.T, body io.Reader, target any) {
