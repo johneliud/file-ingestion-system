@@ -54,8 +54,7 @@ describe('Dashboard', () => {
   });
 
   it('shows nothing but a message while the session is being checked', async () => {
-    // The guard owns the check that lets this page be entered, so the loading state is the
-    // one the page shows while a later revalidation (another tab, or the tab regaining focus) runs.
+    // The guard owns the check that lets this page be entered, so this loading state appears while a later revalidation (another tab, or the tab regaining focus) runs.
     fixture.detectChanges();
     const revalidation = firstValueFrom(TestBed.inject(AuthService).revalidate());
     fixture.detectChanges();
