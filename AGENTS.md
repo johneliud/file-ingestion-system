@@ -85,7 +85,7 @@ The project owner controls commits, pushes, merges, and releases.
 ## 10. Review, Documentation, and Reporting
 
 - Before marking an issue complete, require a concise implementation handoff (what changed, files modified, key decisions, checks run with results, screenshot paths if applicable, and known limitations) and an independent review report with no unresolved blocking findings.
-- Update existing authoritative documentation when approved changes affect setup, configuration, API behavior, architecture, or workflows; avoid redundant docs and never document unimplemented behavior as existing.
+- **Documentation & Formatting:** Update existing authoritative documentation when approved changes affect setup, configuration, API behavior, architecture, or workflows; avoid redundant docs and never document unimplemented behavior as existing. Do not use em dashes (`—`) in documentation, issues, comments, or commit messages; use commas, colons, parentheses, or hyphens (`-`) instead.
 - Keep progress and review reports concise, factual, and grounded in verified evidence—never claim unexecuted tests, unverified browser/mobile coverage, or incomplete work passed.
 
 ## 11. Priority of Instructions
