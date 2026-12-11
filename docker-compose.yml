@@ -1,16 +1,9 @@
-# Local object storage for the file ingestion system (PRD section 4: MinIO via Docker Compose).
-#
-#   docker compose up -d      # start MinIO and create the private bucket
-#   docker compose down       # stop, keep data
-#   docker compose down -v    # stop and remove data
-#
-# Credentials and the bucket name default to local development values. Override
-# them in a root .env file (STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY, STORAGE_BUCKET)
-# and mirror them in backend/.env so the API process can reach this instance.
+# Local MinIO for the file ingestion system; PRD section 4 approves Docker Compose for local storage.
+# Start with docker compose up -d; docker compose down keeps data and down -v removes it.
+# Override STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY and STORAGE_BUCKET in a root .env, mirrored in backend/.env.
 # The bucket is created with no anonymous access; only the backend uses it.
-# Images are elestio builds of MinIO OSS: MinIO no longer publishes container images for
-# the community edition. The mc client used by the bucket bootstrap is bundled in the image.
-# Track the upstream MinIO release the build is based on and review it before upgrading.
+# Images are elestio builds of MinIO OSS because MinIO no longer publishes community container images.
+# The bundled mc client creates the bucket; track the upstream release and review it before upgrading.
 
 services:
   minio:
