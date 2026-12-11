@@ -8,6 +8,9 @@ import { AuthService } from './auth.service';
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
 const CREDENTIALS = { email: 'ada@example.com', password: 'correct horse battery' };
 const UNAUTHENTICATED = { error: 'authentication required' };
+const TOKEN = 'synchronizer-token-of-the-current-session';
+const STALE_TOKEN = 'token-the-server-already-replaced';
+const FRESH_TOKEN = 'token-the-server-just-issued';
 /** The only payload the cross-tab channel may carry; anything else would leak session state. */
 const ANNOUNCEMENT = { type: 'auth-state-changed' };
 const CHANNEL_NAME = 'auth-state';
@@ -23,6 +26,17 @@ function observePeer(): unknown[] {
   const received: unknown[] = [];
   peer.addEventListener('message', (event: MessageEvent) => received.push(event.data));
   return received;
+}
+
+/** Establishes a session and the synchronizer token that belongs to it. */
+async function establishSession(
+  service: AuthService,
+  httpMock: HttpTestingController,
+): Promise<void> {
+  const revalidation = firstValueFrom(service.revalidate());
+  httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+  await revalidation;
+  httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
 }
 
 describe('AuthService', () => {
@@ -53,6 +67,8 @@ describe('AuthService', () => {
       const pending = httpMock.expectOne('/auth/users');
       expect(pending.request.method).toBe('POST');
       expect(pending.request.headers.get('API-Version')).toBe('1');
+      // No session exists yet, so the backend guards this request by Origin and no token is sent.
+      expect(pending.request.headers.get('X-CSRF-Token')).toBeNull();
       expect(pending.request.body).toEqual(CREDENTIALS);
       pending.flush(IDENTITY, { status: 201, statusText: 'Created' });
 
@@ -137,6 +153,8 @@ describe('AuthService', () => {
       const posted = httpMock.expectOne('/auth/sessions');
       expect(posted.request.method).toBe('POST');
       expect(posted.request.headers.get('API-Version')).toBe('1');
+      // No session exists yet, so the backend guards this request by Origin and no token is sent.
+      expect(posted.request.headers.get('X-CSRF-Token')).toBeNull();
       expect(posted.request.body).toEqual(CREDENTIALS);
       posted.flush(IDENTITY, { status: 201, statusText: 'Created' });
 
@@ -144,6 +162,12 @@ describe('AuthService', () => {
       expect(revalidated.request.method).toBe('GET');
       expect(revalidated.request.headers.get('API-Version')).toBe('1');
       revalidated.flush(IDENTITY);
+
+      // The confirmed session owns a synchronizer token, so one is issued immediately.
+      const token = httpMock.expectOne('/auth/csrf');
+      expect(token.request.method).toBe('GET');
+      expect(token.request.headers.get('API-Version')).toBe('1');
+      token.flush({ csrf_token: TOKEN });
 
       await expect(login).resolves.toEqual(IDENTITY);
       expect(service.authStatus()).toBe('authenticated');
@@ -186,15 +210,14 @@ describe('AuthService', () => {
 
   describe('sign out', () => {
     it('deletes the session and clears the identity the server reports', async () => {
-      const first = firstValueFrom(service.revalidate());
-      httpMock.expectOne('/auth/users/me').flush(IDENTITY);
-      await first;
+      await establishSession(service, httpMock);
 
       const logout = firstValueFrom(service.logout());
 
       const revoked = httpMock.expectOne('/auth/sessions/current');
       expect(revoked.request.method).toBe('DELETE');
       expect(revoked.request.headers.get('API-Version')).toBe('1');
+      expect(revoked.request.headers.get('X-CSRF-Token')).toBe(TOKEN);
       revoked.flush(null, { status: 204, statusText: '' });
 
       const revalidated = httpMock.expectOne('/auth/users/me');
@@ -208,9 +231,7 @@ describe('AuthService', () => {
     });
 
     it('reports a logout the server refused', async () => {
-      const first = firstValueFrom(service.revalidate());
-      httpMock.expectOne('/auth/users/me').flush(IDENTITY);
-      await first;
+      await establishSession(service, httpMock);
 
       const logout = firstValueFrom(service.logout());
       httpMock.expectOne('/auth/sessions/current').flush(
@@ -225,6 +246,70 @@ describe('AuthService', () => {
       expect(service.isAuthenticated()).toBe(true);
       httpMock.expectNone('/auth/users/me');
     });
+
+    it('retries once with a freshly issued token when the server rejects the one sent', async () => {
+      const first = firstValueFrom(service.revalidate());
+      httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+      await first;
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: STALE_TOKEN });
+
+      const logout = firstValueFrom(service.logout());
+
+      const rejected = httpMock.expectOne('/auth/sessions/current');
+      expect(rejected.request.headers.get('X-CSRF-Token')).toBe(STALE_TOKEN);
+      rejected.flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+
+      const issued = httpMock.expectOne('/auth/csrf');
+      issued.flush({ csrf_token: FRESH_TOKEN });
+
+      const retried = httpMock.expectOne('/auth/sessions/current');
+      expect(retried.request.headers.get('X-CSRF-Token')).toBe(FRESH_TOKEN);
+      retried.flush(null, { status: 204, statusText: '' });
+
+      httpMock.expectOne('/auth/users/me').flush(UNAUTHENTICATED, { status: 401, statusText: '' });
+
+      await expect(logout).resolves.toBeUndefined();
+      expect(service.error()).toBeNull();
+    });
+
+    it('surfaces a second rejection without trying again', async () => {
+      const first = firstValueFrom(service.revalidate());
+      httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+      await first;
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: STALE_TOKEN });
+
+      const logout = firstValueFrom(service.logout());
+
+      const rejected = httpMock.expectOne('/auth/sessions/current');
+      rejected.flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: FRESH_TOKEN });
+      httpMock
+        .expectOne('/auth/sessions/current')
+        .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+
+      await expect(logout).rejects.toMatchObject({ kind: 'contract' });
+      // Exactly one refetch and one retry: no further request of either kind is made.
+      httpMock.expectNone('/auth/csrf');
+      httpMock.expectNone('/auth/sessions/current');
+      expect(service.isAuthenticated()).toBe(true);
+    });
+
+    it('leaves a rejection that carried no token alone', async () => {
+      const registration = firstValueFrom(
+        service.register(CREDENTIALS.email, CREDENTIALS.password),
+      );
+
+      httpMock
+        .expectOne('/auth/users')
+        .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+
+      await expect(registration).rejects.toMatchObject({ kind: 'contract' });
+      // A pre-session rejection can only be an Origin rejection, so retrying would repeat it identically.
+      httpMock.expectNone('/auth/csrf');
+      httpMock.expectNone('/auth/users');
+      // The wording never distinguishes a token rejection from an Origin one.
+      expect(service.error()?.message).toBe('The server rejected this request (HTTP 403).');
+    });
   });
 
   describe('session revalidation', () => {
@@ -234,9 +319,24 @@ describe('AuthService', () => {
       expect(pending.request.headers.get('API-Version')).toBe('1');
       pending.flush(IDENTITY);
 
+      // The confirmed session owns a token, so the revalidation issues one for it.
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
+
       await expect(revalidation).resolves.toEqual(IDENTITY);
       expect(service.currentUser()).toEqual(IDENTITY);
       expect(service.authStatus()).toBe('authenticated');
+      expect(service.error()).toBeNull();
+    });
+
+    it('keeps the session when a token cannot be issued for it', async () => {
+      const revalidation = firstValueFrom(service.revalidate());
+      httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+      httpMock.expectOne('/auth/csrf').flush(UNAUTHENTICATED, { status: 401, statusText: '' });
+
+      // A failed token issue costs the token only: the identity the server reported stays.
+      await expect(revalidation).resolves.toEqual(IDENTITY);
+      expect(service.authStatus()).toBe('authenticated');
+      expect(service.currentUser()).toEqual(IDENTITY);
       expect(service.error()).toBeNull();
     });
 
@@ -258,6 +358,7 @@ describe('AuthService', () => {
       const first = firstValueFrom(service.revalidate());
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
       await first;
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
 
       const second = firstValueFrom(service.revalidate());
       httpMock.expectOne('/auth/users/me').flush(UNAUTHENTICATED, {
@@ -277,6 +378,7 @@ describe('AuthService', () => {
       const first = firstValueFrom(service.revalidate());
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
       await first;
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
 
       const second = firstValueFrom(service.revalidate());
       httpMock.expectOne('/auth/users/me').error(new ProgressEvent('timeout'));
@@ -318,6 +420,7 @@ describe('AuthService', () => {
       const first = firstValueFrom(service.revalidate());
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
       await first;
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
 
       new FakeBroadcastChannel(CHANNEL_NAME).postMessage(ANNOUNCEMENT);
 
@@ -335,6 +438,7 @@ describe('AuthService', () => {
       const login = firstValueFrom(service.login(CREDENTIALS.email, CREDENTIALS.password));
       httpMock.expectOne('/auth/sessions').flush(IDENTITY, { status: 201, statusText: 'Created' });
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
       await login;
 
       expect(received).toEqual([ANNOUNCEMENT]);
@@ -344,6 +448,7 @@ describe('AuthService', () => {
       const first = firstValueFrom(service.revalidate());
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
       await first;
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
 
       const received = observePeer();
       const logout = firstValueFrom(service.logout());
@@ -358,6 +463,7 @@ describe('AuthService', () => {
       const first = firstValueFrom(service.revalidate());
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
       await first;
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
 
       setVisibility('hidden');
       document.dispatchEvent(new Event('visibilitychange'));
@@ -366,6 +472,8 @@ describe('AuthService', () => {
       setVisibility('visible');
       document.dispatchEvent(new Event('visibilitychange'));
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+      // Every confirmed session gets a token of its own, so the reissued one replaces the stored one.
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: FRESH_TOKEN });
     });
   });
 
