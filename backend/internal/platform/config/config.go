@@ -52,15 +52,18 @@ const (
 	defaultStorageUploadStaleAfter = 10 * time.Minute
 )
 
+// DatabaseConfig holds the database connection settings shared by the API and the worker.
 type DatabaseConfig struct {
 	URL string
 }
 
+// LogConfig holds the logging level and output format shared by the API and the worker.
 type LogConfig struct {
 	Level  string
 	Format string
 }
 
+// AuthConfig holds the API authentication secret and public base URL.
 type AuthConfig struct {
 	Secret  string
 	BaseURL string
@@ -77,12 +80,14 @@ type StorageConfig struct {
 	UploadStaleAfter time.Duration
 }
 
+// SharedConfig holds the configuration both the API and the worker load independently.
 type SharedConfig struct {
 	Environment string
 	Database    DatabaseConfig
 	Log         LogConfig
 }
 
+// APIConfig is the fully validated configuration the API process loads at startup.
 type APIConfig struct {
 	Shared            SharedConfig
 	Auth              AuthConfig
@@ -94,10 +99,12 @@ type APIConfig struct {
 	ShutdownTimeout   time.Duration
 }
 
+// Address joins the configured host and port into a network listen address.
 func (c APIConfig) Address() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 }
 
+// WorkerConfig is the fully validated configuration the worker process loads at startup.
 type WorkerConfig struct {
 	Shared      SharedConfig
 	Storage     StorageConfig
@@ -213,10 +220,8 @@ func loadAuthConfig() (AuthConfig, error) {
 	return AuthConfig{Secret: secret, BaseURL: baseURL}, nil
 }
 
-// loadStorageConfig loads the object storage configuration. When required is false
-// the configuration is optional: it is only loaded when at least one storage
-// variable is present, and an entirely absent configuration is reported as an
-// empty StorageConfig instead of an error.
+// loadStorageConfig loads the object storage configuration, which is optional: when required is false and no
+// storage variable is set at all, an entirely absent configuration is an empty StorageConfig; a partially set one still requires the rest.
 func loadStorageConfig(required bool) (StorageConfig, error) {
 	if !required && !anyStorageVariableSet() {
 		return StorageConfig{}, nil
