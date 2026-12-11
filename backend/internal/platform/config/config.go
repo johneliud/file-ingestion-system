@@ -220,8 +220,7 @@ func loadAuthConfig() (AuthConfig, error) {
 	return AuthConfig{Secret: secret, BaseURL: baseURL}, nil
 }
 
-// loadStorageConfig loads the object storage configuration, which is optional: when required is false and no
-// storage variable is set at all, an entirely absent configuration is an empty StorageConfig; a partially set one still requires the rest.
+// loadStorageConfig loads the object storage configuration, which is optional only when no storage variable is set at all; a partial configuration still requires the rest.
 func loadStorageConfig(required bool) (StorageConfig, error) {
 	if !required && !anyStorageVariableSet() {
 		return StorageConfig{}, nil
