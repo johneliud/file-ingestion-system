@@ -111,8 +111,7 @@ test('mirrors sign-in and sign-out across tabs of the same browser', async ({ pa
   await expect(tabB.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   await expect(tabB.getByText(email)).toBeVisible();
 
-  // Signing out in tab A reaches the open tab B through the cross-tab announcement alone: the
-  // dashboard had a session, so the server's 401 surfaces as the session-expired notice.
+  // Signing out in tab A reaches the open tab B through the cross-tab announcement alone: the server's 401 surfaces as the session-expired notice.
   await tabA.getByRole('button', { name: 'Sign out' }).click();
   await tabA.waitForURL(/\/login/);
   await expect(tabB.getByText('Your session has ended.')).toBeVisible();
