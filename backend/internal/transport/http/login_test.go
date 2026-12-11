@@ -279,7 +279,7 @@ func newLoginTestEngineWithLogger(t *testing.T, logger *slog.Logger) (*gin.Engin
 		}
 	})
 
-	engine := newEngine(testConfig(t), logger, func(ctx context.Context) error { return nil }, authenticator)
+	engine := newEngine(testConfig(t), logger, func(ctx context.Context) error { return nil }, authenticator, nil, nil)
 	return engine, pool, authenticator
 }
 
