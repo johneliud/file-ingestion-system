@@ -150,6 +150,32 @@ Upload content is validated against its bytes, never the filename or the
 Rejecting an upload that fails either check, and enforcing the upload size
 limit in the HTTP handler, belong to the upload endpoint issue.
 
+## Document repository
+
+`internal/platform/documents` owns the `documents` table. It reads and writes
+it with pgx over `pgxpool`, and every statement binds its values as
+parameters, so no query is built from user input:
+
+- `Reserve` inserts a row in the `uploading` state with a server-generated
+  document id and the opaque key `users/{user_id}/{document_id}`, before any
+  bytes are written, so an interrupted upload stays discoverable.
+- `MarkUploaded` and `MarkFailed` are guarded by
+  `WHERE id = $1 AND user_id = $2 AND upload_status = 'uploading'` and report
+  whether the transition applied, so a retry cannot double-apply it. Both
+  states are terminal.
+- `GetByID` reads a single document scoped to its owner and reports
+  `documents.ErrNotFound` for another user's document, so ownership is not
+  disclosed.
+- `RecoverStaleUploads` is the bounded recovery pass for uploads that stayed
+  in `uploading` past `STORAGE_UPLOAD_STALE_AFTER`. It claims a batch of stale
+  rows with `FOR UPDATE SKIP LOCKED`, confirms each one against the
+  `ObjectStorage` interface, deletes any object that is still there, and marks
+  the row `failed` through the same guarded transition. Concurrent passes
+  therefore cannot abandon the same upload twice.
+
+Processing jobs, leases, deletion endpoints and retention enforcement are not
+implemented here; they belong to later milestones.
+
 ## Database
 
 Create the database named in `DATABASE_URL` before starting either process;
@@ -232,6 +258,13 @@ server and drops it afterwards, so the role in `TEST_DATABASE_URL` needs
 `CREATE DATABASE` rights; the test database named in `TEST_DATABASE_URL` must
 still exist because it is the maintenance database used to create it.
 
+`internal/platform/documents` does the same: each of its PostgreSQL integration
+tests creates a dedicated database, applies the repository migrations to it,
+and drops it afterwards, so those tests never touch the tables the
+authentication and HTTP tests truncate. Its upload-recovery tests also need
+the storage configuration below, because they confirm an abandoned upload
+against a real object store.
+
 ### Storage-backed tests
 
 Any test that reaches the object store expects the same storage configuration
@@ -277,4 +310,5 @@ exported; the multi-part streaming test skips itself when
 
 - Routes, API versioning and cookie behaviour: `internal/transport/http/`.
 - Upload content validation and integrity checks: `internal/validation/`.
+- Document metadata, opaque storage keys and upload recovery: `internal/platform/documents/`.
 - Schema: `migrations/` and `docs/database-design-specification.md`.
