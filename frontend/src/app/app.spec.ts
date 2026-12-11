@@ -8,6 +8,7 @@ import { installFakeBroadcastChannel } from './auth/broadcast-channel.fake';
 import { AuthService } from './auth/auth.service';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
+const TOKEN = 'synchronizer-token-of-the-current-session';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -47,6 +48,8 @@ describe('App', () => {
 
     const revalidation = firstValueFrom(TestBed.inject(AuthService).revalidate());
     TestBed.inject(HttpTestingController).expectOne('/auth/users/me').flush(IDENTITY);
+    // The confirmed session owns a synchronizer token, so one is issued for it.
+    TestBed.inject(HttpTestingController).expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
     await revalidation;
     fixture.detectChanges();
 
