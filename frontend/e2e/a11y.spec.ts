@@ -2,10 +2,7 @@ import { expect, test, type Page } from 'playwright/test';
 
 import { TEST_PASSWORD, contrastRatio, loginUser, registerUser, uniqueEmail } from './helpers';
 
-/**
- * WCAG 2.2 AA verification of the register, login and dashboard screens. Every check runs in a
- * real browser and reports its own result; confirmed defects were fixed in the application.
- */
+/** WCAG 2.2 AA checks on the register, login and dashboard screens, all run in a real browser. */
 
 /** Descriptions of the elements keyboard focus visits, in order. */
 async function focusTrail(page: Page, steps: number): Promise<string[]> {

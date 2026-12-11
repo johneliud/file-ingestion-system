@@ -1,10 +1,7 @@
 import { expect, type Page } from 'playwright/test';
 import { execFileSync } from 'node:child_process';
 
-/**
- * Helpers shared by the end-to-end specs. They drive the real UI against the real backend;
- * no authentication behaviour is stubbed anywhere.
- */
+/** Shared end-to-end helpers driving the real UI against the real backend; nothing is stubbed. */
 
 /** Satisfies the backend password policy (at least 15 characters) without being a real secret. */
 export const TEST_PASSWORD = 'e2e-correct-horse-battery';
@@ -37,10 +34,7 @@ export function testDatabaseUrl(): string {
   return process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? '';
 }
 
-/**
- * Seeds genuine server-side session expiry: the sessions table's expires_at moves into the past,
- * so Limen's own session manager rejects the cookie. No app-side fakery is involved.
- */
+/** Expiry is produced server-side by moving expires_at into the past, never faked client-side. */
 export function expireUserSessions(email: string): void {
   execFileSync('psql', [testDatabaseUrl(), '-v', `email=${email}`], {
     // psql interpolates :'email' only from standard input, and it quotes the value properly.

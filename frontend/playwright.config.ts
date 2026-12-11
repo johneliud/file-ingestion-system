@@ -1,10 +1,6 @@
 import { defineConfig, devices } from 'playwright/test';
 
-/**
- * End-to-end stack: a real backend (`go run ./cmd/api`) pointed at the test database plus the
- * Angular dev server, so browser requests travel through the proxy exactly as a developer's do.
- * No authentication behaviour is mocked anywhere in these specs.
- */
+/** End-to-end stack: real backend and dev server behind the proxy, so no auth behaviour is mocked. */
 
 /** Test fixture, not a secret: the backend requires exactly 32 bytes and only local test sessions are signed with it. */
 const fallbackAuthSecret = 'e2e-playwright-auth-secret-00001';

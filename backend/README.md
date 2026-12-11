@@ -90,6 +90,23 @@ require them: with no storage variable set it starts without storage, and with a
 partial configuration it fails with the same "is required" errors so a
 half-configured deployment is never accepted silently.
 
+### Storage adapter
+
+Objects are read and written through the `ObjectStorage` interface in
+`internal/platform/storage`, which carries no vendor types so the production S3
+adapter can replace the local one without touching callers. The MinIO
+implementation is `storage.NewMinioStore(config.StorageConfig)`.
+
+`Put` streams directly to the store and never buffers a whole object: the SDK
+uploads bounded parts, so an upload of any size holds at most one part buffer
+(16 MiB by default, derived from `STORAGE_MAX_UPLOAD_BYTES`) plus its signing
+buffers. A caller that does not know the length of a stream passes
+`storage.UnknownSize`; a stream longer than `STORAGE_MAX_UPLOAD_BYTES` aborts the
+upload and leaves no object behind. `Delete` is idempotent, so removing an
+object that is already absent succeeds.
+
+The adapter never logs credentials, object content, or object keys.
+
 ## Database
 
 Create the database named in `DATABASE_URL` before starting either process —
@@ -176,17 +193,40 @@ still exist because it is the maintenance database used to create it.
 
 Any test that reaches the object store expects the same storage configuration
 the API process uses. Start local MinIO first and export the variables from
-[Object storage](#object-storage) for the run. The CI backend job also runs a
+[Object storage](#object-storage) for the run:
+
+```bash
+STORAGE_ENDPOINT=127.0.0.1:9000 \
+STORAGE_ACCESS_KEY=minioadmin \
+STORAGE_SECRET_KEY=minioadmin \
+STORAGE_BUCKET=documents \
+  go test -p 1 ./internal/platform/storage -count=1 -v
+```
+
+`internal/platform/storage` contains the object-storage tests. They split into:
+
+- Unit tests that run without MinIO and cover the `ObjectStorage` contract
+  against an in-memory fake, the size-limiting reader, and the validation the
+  adapter performs before it contacts the store.
+- Integration tests against a real MinIO that cover put/get/delete/exists,
+  unknown-size streaming over several parts, the aborted oversized upload,
+  idempotent deletes, and context cancellation and deadlines.
+
+The CI backend job also runs a
 MinIO service container on `127.0.0.1:9000` with `STORAGE_USE_SSL=false`, but the
 workflow file stores no credentials: the MinIO credentials come from the
 `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` repository secrets, the bucket name
 from the `STORAGE_BUCKET` repository variable, and the test database password
 from the `TEST_DATABASE_PASSWORD` secret. CI does not create the bucket — the
-storage-backed tests that arrive with the object-storage adapter issue create it
-themselves. The CI test step runs `go test -p 1 ./... -race` because the
+storage-backed tests create it themselves when it is absent.
+
+The integration tests use a unique key prefix per run and delete every object
+they create, including the objects of an aborted upload. The CI test step runs
+`go test -p 1 ./... -race` because the
 integration tests share one test database. `STORAGE_MAX_UPLOAD_BYTES` and
 `STORAGE_UPLOAD_STALE_AFTER` fall back to their defaults and do not need to be
-exported.
+exported; the multi-part streaming test skips itself when
+`STORAGE_MAX_UPLOAD_BYTES` is set below one part.
 
 ## Related documentation
 

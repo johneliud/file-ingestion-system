@@ -2,10 +2,7 @@ import { expect, test } from 'playwright/test';
 
 import { loginUser, recordApiRequests, registerUser, uniqueEmail } from './helpers';
 
-/**
- * Security verification of the shipped authentication surface. Everything here is observed from
- * the browser: cookie attributes, client-side storage, request headers and network traffic.
- */
+/** Shipped authentication surface observed from the browser: cookies, storage, headers, traffic. */
 
 test('issues a host-only, HttpOnly, Secure, SameSite=Lax session cookie', async ({
   page,
