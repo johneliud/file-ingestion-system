@@ -1,14 +1,14 @@
 # Frontend
 
 Angular application of the Intelligent File Ingestion System. This document covers setup and
-configuration only — getting a new developer from a fresh clone to a running system. For anything
+configuration only, getting a new developer from a fresh clone to a running system. For anything
 backend-side (database, migrations, API/worker processes), see [`../backend/README.md`](../backend/README.md).
 
 ## Prerequisites
 
 - **Node.js 24+** (see the root `README.md`) and **npm** (`package.json` pins
   `packageManager: npm@11.13.0`).
-- Go and PostgreSQL are only needed for the end-to-end suite — setup for those lives in
+- Go and PostgreSQL are only needed for the end-to-end suite: setup for those lives in
   `../backend/README.md`.
 
 ## Install
@@ -40,7 +40,7 @@ which is why builds and tests see the same values.
 
 Parser notes:
 
-- Values may be quoted and an inline `#` starts a comment — the parser strips both — so plain
+- Values may be quoted and an inline `#` starts a comment, the parser strips both, so plain
   `KEY=VALUE` lines are safest.
 - With no `.env` the documented defaults apply (`apiBaseUrl: ''`, same-origin).
 - These values are bundled into the browser or read by build tooling, so they are public: never put
@@ -50,7 +50,7 @@ Parser notes:
 
 Both generated modules are gitignored, so a fresh checkout does not have them: run
 `npm run generate:env` once before invoking raw `ng` commands, or always go through the npm
-scripts — `prebuild`, `pretest` and `prestart` run `generate:env` before `build`, `test` and
+scripts: `prebuild`, `pretest` and `prestart` run `generate:env` before `build`, `test` and
 `start`.
 
 ### Dev proxy
@@ -100,7 +100,7 @@ npx playwright install chromium
 cd ../backend && go tool goose -dir migrations postgres "$TEST_DATABASE_URL" up
 ```
 
-Create the test database first if it does not exist — see `../backend/README.md`.
+Create the test database first if it does not exist, see `../backend/README.md`.
 
 Run from `frontend/`:
 
@@ -113,13 +113,13 @@ Credentials and addresses come from the environment only; nothing is committed.
 
 | Variable            | Default                                    | Meaning                                                      |
 | ------------------- | ------------------------------------------ | ------------------------------------------------------------ |
-| `TEST_DATABASE_URL` | — (required; falls back to `DATABASE_URL`) | Test database the spawned backend runs against               |
+| `TEST_DATABASE_URL` | - (required; falls back to `DATABASE_URL`) | Test database the spawned backend runs against               |
 | `AUTH_SECRET`       | `e2e-playwright-auth-secret-00001`         | 32-byte test fixture in `playwright.config.ts`, not a secret |
 | `E2E_API_PORT`      | `8080`                                     | Port the spawned backend listens on                          |
 | `E2E_WEB_PORT`      | `4300`                                     | Port the spawned dev server listens on                       |
 
 The config fails fast when no test database URL is set. The specs (`e2e/auth.spec.ts`,
-`e2e/security.spec.ts`, `e2e/a11y.spec.ts`, plus `e2e/helpers.ts` — all tracked in git) each register
+`e2e/security.spec.ts`, `e2e/a11y.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each register
 a fresh account whose address carries a `crypto.randomUUID()` suffix, so the suite is re-runnable
 against the same database.
 
@@ -138,8 +138,8 @@ against the same database.
 
 ## What lives where
 
-The application behaviour itself — the authentication flows, route guards, error mapping,
-cross-tab session sync and the cookie posture the e2e suite asserts — is implemented in `src/app`
+The application behaviour itself, the authentication flows, route guards, error mapping,
+cross-tab session sync and the cookie posture the e2e suite asserts, is implemented in `src/app`
 and exercised by the specs in `e2e/`; read those for details. The API contract, database and
 migrations belong to the backend: `../backend/README.md`.
 
