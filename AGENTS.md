@@ -53,7 +53,7 @@ All changes must be production-ready.
 
 - Handle errors explicitly, validate untrusted input, keep functions and components focused, remove dead code introduced by the change, and never weaken security controls to pass tests.
 - Validate required configuration at startup and never hardcode secrets or environment-specific values.
-- **Comments:** Keep comments brief (1–2 lines max); avoid multi-sentence paragraph comments and commented-out code blocks. Explain **why** a non-obvious constraint, invariant, edge case, or workaround exists rather than restating obvious code, and follow language doc-comment conventions where applicable.
+- **Comments:** Keep comments brief (1 line max); avoid multi-sentence paragraph comments, package doc comments, and commented-out code blocks. Explain **why** a non-obvious constraint, invariant, edge case, or workaround exists rather than restating obvious code, and follow language doc-comment conventions where applicable.
 - **Testing:** Add or update tests for changed behavior covering success, failure, and boundary cases with meaningful assertions. Run tests against isolated test resources with cleanup—never against production or shared non-test environments. Run relevant checks before requesting review and report any checks that could not run.
 
 ## 7. Frontend Browser Verification
