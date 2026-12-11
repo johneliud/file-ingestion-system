@@ -6,10 +6,10 @@
 
 Repository layout:
 
-- `backend/` — Go API and background worker (`backend/AGENTS.md`)
-- `frontend/` — Angular application (`frontend/AGENTS.md`)
-- `.opencode/` — OpenCode agent definitions and project configuration
-- `.github/` — GitHub workflows and repository configuration (including `.github/issue.md`)
+- `backend/` - Go API and background worker (`backend/AGENTS.md`)
+- `frontend/` - Angular application (`frontend/AGENTS.md`)
+- `.opencode/` - OpenCode agent definitions and project configuration
+- `.github/` - GitHub workflows and repository configuration (including `.github/issue.md`)
 
 Read the relevant directory-level `AGENTS.md` before working in `backend/` or `frontend/`.
 
@@ -54,7 +54,7 @@ All changes must be production-ready.
 - Handle errors explicitly, validate untrusted input, keep functions and components focused, remove dead code introduced by the change, and never weaken security controls to pass tests.
 - Validate required configuration at startup and never hardcode secrets or environment-specific values.
 - **Comments:** Keep comments brief (1 line max); avoid multi-sentence paragraph comments, package doc comments, and commented-out code blocks. Explain **why** a non-obvious constraint, invariant, edge case, or workaround exists rather than restating obvious code, and follow language doc-comment conventions where applicable.
-- **Testing:** Add or update tests for changed behavior covering success, failure, and boundary cases with meaningful assertions. Run tests against isolated test resources with cleanup—never against production or shared non-test environments. Run relevant checks before requesting review and report any checks that could not run.
+- **Testing:** Add or update tests for changed behavior covering success, failure, and boundary cases with meaningful assertions. Run tests against isolated test resources with cleanup-never against production or shared non-test environments. Run relevant checks before requesting review and report any checks that could not run.
 
 ## 7. Frontend Browser Verification
 
@@ -86,7 +86,7 @@ The project owner controls commits, pushes, merges, and releases.
 
 - Before marking an issue complete, require a concise implementation handoff (what changed, files modified, key decisions, checks run with results, screenshot paths if applicable, and known limitations) and an independent review report with no unresolved blocking findings.
 - **Documentation & Formatting:** Update existing authoritative documentation when approved changes affect setup, configuration, API behavior, architecture, or workflows; avoid redundant docs and never document unimplemented behavior as existing. Do not use em dashes (`—`) in documentation, issues, comments, or commit messages; use commas, colons, parentheses, or hyphens (`-`) instead.
-- Keep progress and review reports concise, factual, and grounded in verified evidence—never claim unexecuted tests, unverified browser/mobile coverage, or incomplete work passed.
+- Keep progress and review reports concise, factual, and grounded in verified evidence-never claim unexecuted tests, unverified browser/mobile coverage, or incomplete work passed.
 
 ## 11. Priority of Instructions
 
