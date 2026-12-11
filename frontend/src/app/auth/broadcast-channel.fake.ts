@@ -1,7 +1,4 @@
-/**
- * Test double for the BroadcastChannel the cross-tab service opens: jsdom has none, and the
- * service now requires the API, so every spec that builds it installs this fake.
- */
+/** BroadcastChannel stand-in: jsdom lacks the API and the cross-tab service requires it. */
 
 /** BroadcastChannel semantics the tests rely on: every peer of the same name but the sender. */
 const peers = new Map<string, Set<FakeBroadcastChannel>>();
