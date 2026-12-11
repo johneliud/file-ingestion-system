@@ -42,6 +42,8 @@ export default defineConfig({
         APP_ENV: 'test',
         DATABASE_URL: testDatabaseUrl,
         AUTH_SECRET: authSecret,
+        // The browser posts from the dev-server origin, which the pre-session Origin guard must name.
+        AUTH_BASE_URL: `http://127.0.0.1:${webPort}`,
         API_HOST: '127.0.0.1',
         API_PORT: apiPort,
         LOG_FORMAT: 'text',
