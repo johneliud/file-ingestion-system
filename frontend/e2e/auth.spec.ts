@@ -1,6 +1,12 @@
 import { expect, test } from 'playwright/test';
 
-import { expireUserSessions, loginUser, registerUser, uniqueEmail } from './helpers';
+import {
+  expireUserSessions,
+  loginUser,
+  recordApiRequests,
+  registerUser,
+  uniqueEmail,
+} from './helpers';
 
 /** Browser-level authentication flows against the real backend; nothing is mocked. */
 
@@ -96,6 +102,38 @@ test('signs out and stops the cookie from authenticating', async ({ page }) => {
 
   await page.goto('/dashboard');
   // The revoked session no longer authenticates, so the guard sends the visitor back to sign-in.
+  await page.waitForURL(/\/login\?returnUrl=%2Fdashboard/);
+});
+
+test('signs out with the synchronizer token the server issued for the session', async ({
+  page,
+}) => {
+  const requests = recordApiRequests(page);
+  const email = uniqueEmail('logout-token');
+  await registerUser(page, email);
+  await loginUser(page, email);
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.waitForURL(/\/login/);
+
+  const signedOut = requests.filter((request) => request.url.endsWith('/auth/sessions/current'));
+  expect(signedOut).not.toHaveLength(0);
+  for (const request of signedOut) {
+    expect(request.method).toBe('DELETE');
+    // The token rides in a header only: it is never written to browser storage.
+    expect(request.csrfHeader).not.toBeNull();
+    expect((request.csrfHeader ?? '').length).toBeGreaterThan(0);
+  }
+
+  // Registration and sign-in run before a session exists, so the backend guards them by Origin instead.
+  for (const request of requests.filter(
+    (request) => request.url.endsWith('/auth/users') || request.url.endsWith('/auth/sessions'),
+  )) {
+    expect(request.csrfHeader).toBeNull();
+  }
+
+  // The session is genuinely gone: the cookie the token protected no longer authenticates.
+  await page.goto('/dashboard');
   await page.waitForURL(/\/login\?returnUrl=%2Fdashboard/);
 });
 

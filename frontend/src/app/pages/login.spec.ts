@@ -7,6 +7,7 @@ import { AuthService } from '../auth/auth.service';
 import { Login } from './login';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
+const TOKEN = 'synchronizer-token-of-the-current-session';
 
 describe('Login', () => {
   let fixture: ComponentFixture<Login>;
@@ -45,6 +46,7 @@ describe('Login', () => {
     await page.submit();
     httpMock.expectOne('/auth/sessions').flush(IDENTITY, { status: 201, statusText: 'Created' });
     httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
     await settle(fixture);
   }
 
@@ -157,6 +159,7 @@ describe('Login', () => {
     expect(page.submitButton().textContent).toContain('Signing in');
 
     httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
     await settle(fixture);
 
     expect(page.submitButton().disabled).toBe(false);

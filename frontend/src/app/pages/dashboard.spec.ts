@@ -8,6 +8,7 @@ import { AuthService } from '../auth/auth.service';
 import { Dashboard } from './dashboard';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
+const TOKEN = 'synchronizer-token-of-the-current-session';
 
 describe('Dashboard', () => {
   let fixture: ComponentFixture<Dashboard>;
@@ -35,6 +36,10 @@ describe('Dashboard', () => {
   async function renderWithSession(body: object | null, status = 200): Promise<void> {
     const revalidation = firstValueFrom(TestBed.inject(AuthService).revalidate());
     httpMock.expectOne('/auth/users/me').flush(body, { status, statusText: '' });
+    // A confirmed session owns a synchronizer token, so the revalidation issues one for it.
+    if (body !== null) {
+      httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
+    }
     await revalidation;
     fixture.detectChanges();
   }
@@ -63,6 +68,7 @@ describe('Dashboard', () => {
     expect(fixture.nativeElement.querySelector('dd')).toBeNull();
 
     httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
     await revalidation;
     fixture.detectChanges();
   });
@@ -75,6 +81,7 @@ describe('Dashboard', () => {
     const revoked = httpMock.expectOne('/auth/sessions/current');
     expect(revoked.request.method).toBe('DELETE');
     expect(revoked.request.headers.get('API-Version')).toBe('1');
+    expect(revoked.request.headers.get('X-CSRF-Token')).toBe(TOKEN);
     revoked.flush(null, { status: 204, statusText: '' });
 
     const revalidated = httpMock.expectOne('/auth/users/me');

@@ -1,6 +1,13 @@
 import { expect, test, type Page } from 'playwright/test';
 
-import { TEST_PASSWORD, contrastRatio, loginUser, registerUser, uniqueEmail } from './helpers';
+import {
+  TEST_PASSWORD,
+  contrastRatio,
+  loginUser,
+  recordApiRequests,
+  registerUser,
+  uniqueEmail,
+} from './helpers';
 
 /** WCAG 2.2 AA checks on the register, login and dashboard screens, all run in a real browser. */
 
@@ -71,9 +78,19 @@ test.describe('keyboard operation', () => {
     await page.keyboard.press('Enter');
     await page.waitForURL(/\/dashboard/);
 
+    // Signing out is the state-changing request the backend now guards, and it is reached by keyboard here.
+    const signOutRequests = recordApiRequests(page);
     await page.getByRole('button', { name: 'Sign out' }).focus();
     await page.keyboard.press('Enter');
     await page.waitForURL(/\/login/);
+
+    const revoked = signOutRequests.filter((request) =>
+      request.url.endsWith('/auth/sessions/current'),
+    );
+    expect(revoked).not.toHaveLength(0);
+    for (const request of revoked) {
+      expect(request.csrfHeader).not.toBeNull();
+    }
   });
 
   test('submits the sign-in form from a text field with Enter', async ({ page }) => {

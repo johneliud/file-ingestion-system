@@ -49,6 +49,7 @@ export interface RecordedRequest {
   readonly url: string;
   readonly method: string;
   readonly versionHeader: string | null;
+  readonly csrfHeader: string | null;
 }
 
 /** Records every application API request (and any health request) the page makes. */
@@ -63,9 +64,23 @@ export function recordApiRequests(page: Page): RecordedRequest[] {
       url,
       method: request.method(),
       versionHeader: request.headers()['api-version'] ?? null,
+      csrfHeader: request.headers()['x-csrf-token'] ?? null,
     });
   });
   return requests;
+}
+
+/** Fetches the synchronizer token the way the application does: through the same proxy, versioned. */
+export async function readCsrfToken(page: Page): Promise<string> {
+  const issued = await page.request.get('/auth/csrf', { headers: { 'API-Version': '1' } });
+  expect(issued.ok()).toBe(true);
+
+  const body = (await issued.json()) as { csrf_token?: unknown };
+  const token = body.csrf_token;
+  if (typeof token !== 'string' || token.length === 0) {
+    throw new Error('the server did not issue a synchronizer token');
+  }
+  return token;
 }
 
 function channelValues(color: string): [number, number, number] {
