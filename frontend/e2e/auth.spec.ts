@@ -2,10 +2,7 @@ import { expect, test } from 'playwright/test';
 
 import { expireUserSessions, loginUser, registerUser, uniqueEmail } from './helpers';
 
-/**
- * Browser-level authentication flows against the real backend contract. Every step drives the
- * real UI over the real HTTP surface; nothing about authentication is mocked.
- */
+/** Browser-level authentication flows against the real backend; nothing is mocked. */
 
 test('registers an account, then signs in with the same credentials', async ({ page }) => {
   const email = uniqueEmail('register-login');
