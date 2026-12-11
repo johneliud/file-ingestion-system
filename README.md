@@ -63,12 +63,6 @@ npm test
 npm run build
 ```
 
-## Engineering Guidelines
-
-Read the root `AGENTS.md` and the relevant application-specific `AGENTS.md` before making changes.
-
-All implementation work should follow an approved issue, remain within its scope, and undergo independent review.
-
 ## License
 
 [MIT](LICENSE).
