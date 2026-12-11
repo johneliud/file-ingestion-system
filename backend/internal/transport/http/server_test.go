@@ -266,6 +266,11 @@ func testConfig(t *testing.T) config.APIConfig {
 			Environment: "production",
 			Log:         config.LogConfig{Level: "INFO", Format: "text"},
 		},
+		// The base URL is the allowed Origin of a pre-session request, so it matches the authenticator built in the test engines.
+		Auth: config.AuthConfig{
+			Secret:  registrationTestSecret,
+			BaseURL: testAuthBaseURL,
+		},
 		Host:              "127.0.0.1",
 		Port:              8080,
 		ReadHeaderTimeout: 5 * time.Second,
