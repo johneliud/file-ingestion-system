@@ -19,10 +19,8 @@ import (
 // migrationTestMigrationsDir is the repository migrations directory, relative to this package.
 const migrationTestMigrationsDir = "../../../migrations"
 
-// Migration versions surrounding the documents.status split:
-//   - preStatusSplitVersion is the schema produced by 00001 and 00002, where documents
-//     still carries the single legacy status column.
-//   - statusSplitVersion is the version applied by the migration under test.
+// Migration versions around the documents.status split: preStatusSplitVersion is the pre-split schema from
+// migrations 00001 and 00002, statusSplitVersion is the version applied by the migration under test.
 const (
 	preStatusSplitVersion int64 = 2
 	statusSplitVersion    int64 = 3
@@ -72,9 +70,7 @@ var legacyStatusColumns = []documentColumn{
 	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 }
 
-// TestDocumentsStatusLifecycleMigration applies and rolls back migration 00003 against an
-// isolated PostgreSQL database and verifies the schema, the backfill, and the reconstruction
-// defined in database design specification sections 4.3 and 7.1.
+// TestDocumentsStatusLifecycleMigration applies and rolls back migration 00003 on an isolated PostgreSQL database, covering database design specification sections 4.3 and 7.1.
 func TestDocumentsStatusLifecycleMigration(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {
@@ -251,9 +247,8 @@ func assertLegacyDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertDocumentColumns verifies the documents column set by name. The migration adds the
-// lifecycle columns with ALTER TABLE, so PostgreSQL appends them after the original columns
-// and the ordinal position differs from the column order used in the specification tables.
+// assertDocumentColumns compares columns by name: the ALTER TABLE split appends the lifecycle columns,
+// so their ordinal position differs from the column order used in the specification tables.
 func assertDocumentColumns(t *testing.T, pool *pgxpool.Pool, want []documentColumn) {
 	t.Helper()
 
