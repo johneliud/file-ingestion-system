@@ -85,6 +85,7 @@ type SharedConfig struct {
 	Environment string
 	Database    DatabaseConfig
 	Log         LogConfig
+	Jobs        JobsConfig
 }
 
 // APIConfig is the fully validated configuration the API process loads at startup.
@@ -108,6 +109,7 @@ func (c APIConfig) Address() string {
 type WorkerConfig struct {
 	Shared      SharedConfig
 	Storage     StorageConfig
+	Extraction  ExtractionConfig
 	Concurrency int
 }
 
@@ -130,6 +132,12 @@ func loadAPI(envFile string) (APIConfig, error) {
 	if err != nil {
 		return APIConfig{}, err
 	}
+
+	jobs, err := loadJobsConfig()
+	if err != nil {
+		return APIConfig{}, err
+	}
+	shared.Jobs = jobs
 
 	host := defaultAPIHost
 	if value, ok := os.LookupEnv(apiHostVariable); ok {
@@ -176,7 +184,7 @@ func loadAPI(envFile string) (APIConfig, error) {
 		return APIConfig{}, err
 	}
 
-	storageConfig, err := loadStorageConfig(true)
+	storageConfig, err := loadStorageConfig()
 	if err != nil {
 		return APIConfig{}, err
 	}
@@ -220,12 +228,8 @@ func loadAuthConfig() (AuthConfig, error) {
 	return AuthConfig{Secret: secret, BaseURL: baseURL}, nil
 }
 
-// loadStorageConfig loads the object storage configuration, which is optional only when no storage variable is set at all; a partial configuration still requires the rest.
-func loadStorageConfig(required bool) (StorageConfig, error) {
-	if !required && !anyStorageVariableSet() {
-		return StorageConfig{}, nil
-	}
-
+// loadStorageConfig loads the object storage configuration, which both processes need: the API stores uploads with it and the worker extracts from the stored objects.
+func loadStorageConfig() (StorageConfig, error) {
 	endpoint, err := loadStorageEndpoint()
 	if err != nil {
 		return StorageConfig{}, err
@@ -270,23 +274,6 @@ func loadStorageConfig(required bool) (StorageConfig, error) {
 		MaxUploadBytes:   maxUploadBytes,
 		UploadStaleAfter: uploadStaleAfter,
 	}, nil
-}
-
-func anyStorageVariableSet() bool {
-	for _, variable := range []string{
-		storageEndpointVariable,
-		storageAccessKeyVariable,
-		storageSecretKeyVariable,
-		storageBucketVariable,
-		storageUseSSLVariable,
-		storageMaxUploadBytesVariable,
-		storageUploadStaleAfterVariable,
-	} {
-		if _, ok := os.LookupEnv(variable); ok {
-			return true
-		}
-	}
-	return false
 }
 
 func loadStorageEndpoint() (string, error) {
@@ -400,7 +387,19 @@ func loadWorker(envFile string) (WorkerConfig, error) {
 		}
 	}
 
-	storageConfig, err := loadStorageConfig(false)
+	jobs, err := loadJobsConfig()
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+	shared.Jobs = jobs
+
+	extraction, err := loadExtractionConfig()
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+
+	// Extraction reads the stored object, so the worker process cannot start without the storage configuration.
+	storageConfig, err := loadStorageConfig()
 	if err != nil {
 		return WorkerConfig{}, err
 	}
@@ -408,6 +407,7 @@ func loadWorker(envFile string) (WorkerConfig, error) {
 	return WorkerConfig{
 		Shared:      shared,
 		Storage:     storageConfig,
+		Extraction:  extraction,
 		Concurrency: concurrency,
 	}, nil
 }
