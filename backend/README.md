@@ -177,6 +177,31 @@ parameters, so no query is built from user input:
 Processing jobs, leases, deletion endpoints and retention enforcement are not
 implemented here; they belong to later milestones.
 
+## Extraction content repository
+
+`internal/platform/contents` owns the `document_contents` rows and their
+`document_content_chunks` rows. It reads and writes them with pgx over
+`pgxpool`, and every statement binds its values as parameters:
+
+- `Save` replaces a document's result transactionally: it deletes the
+  previous chunks and the previous result row, inserts the new result and
+  its chunks numbered from one, and commits atomically, so a retry never
+  leaves duplicate or partial chunks and a failure mid-way leaves the
+  previous result intact.
+- Ownership is confirmed against `documents.user_id` before the transaction
+  opens and every read joins through it, so another user's document reports
+  `contents.ErrNotFound` or `contents.ErrDocumentNotFound` instead of
+  disclosing that it exists.
+- `Read` returns one result with its chunks ordered by `chunk_index` from a
+  single statement, so the result and its chunks are read as one snapshot.
+- The caller never supplies counts: the repository numbers the chunks and
+  computes `page_count`, `chunk_count` and `character_count`, and rejects an
+  extractor or a page number the columns cannot hold before the transaction
+  opens.
+
+Summaries and source references arrive with M5 summarisation and are not
+stored here.
+
 ## Database
 
 Create the database named in `DATABASE_URL` before starting either process;
@@ -371,6 +396,11 @@ authentication and HTTP tests truncate. Its upload-recovery tests also need
 the storage configuration below, because they confirm an abandoned upload
 against a real object store.
 
+`internal/platform/contents` follows the same pattern: each of its PostgreSQL
+integration tests creates a dedicated database, applies the repository
+migrations to it and drops it afterwards, so it never touches the tables the
+authentication and HTTP tests truncate.
+
 ### Storage-backed tests
 
 Any test that reaches the object store expects the same storage configuration
@@ -417,4 +447,5 @@ exported; the multi-part streaming test skips itself when
 - Routes, API versioning and cookie behaviour: `internal/transport/http/`.
 - Upload content validation and integrity checks: `internal/validation/`.
 - Document metadata, opaque storage keys and upload recovery: `internal/platform/documents/`.
+- Extraction results and their ordered chunks: `internal/platform/contents/`.
 - Schema: `migrations/` and `docs/database-design-specification.md`.
