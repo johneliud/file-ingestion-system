@@ -230,7 +230,9 @@ func newMigrationTestHarness(t *testing.T, baseURL string) *migrationTestHarness
 	}
 
 	t.Cleanup(func() {
-		provider.Close()
+		if err := provider.Close(); err != nil {
+			t.Errorf("goose provider close error = %v", err)
+		}
 		pool.Close()
 
 		// The pool is closed, but terminate any connection still attached to the isolated database so the drop below cannot fail on an open session.
