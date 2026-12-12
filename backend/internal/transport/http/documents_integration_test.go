@@ -606,7 +606,8 @@ func readObject(t *testing.T, store storage.ObjectStorage, key string) []byte {
 	if err != nil {
 		t.Fatalf("Get(%q) error = %v", key, err)
 	}
-	defer reader.Close()
+	// The read below reports a failure, so a close failure cannot change the test outcome.
+	defer func() { _ = reader.Close() }()
 
 	content, err := io.ReadAll(reader)
 	if err != nil {
@@ -631,7 +632,8 @@ func assertNotPubliclyReadable(t *testing.T, cfg config.StorageConfig, key strin
 	if err != nil {
 		t.Fatalf("anonymous GET of the stored object error = %v", err)
 	}
-	defer response.Body.Close()
+	// The status assertion below needs only the response head, so a body close failure cannot change the test outcome.
+	defer func() { _ = response.Body.Close() }()
 
 	if response.StatusCode == http.StatusOK {
 		t.Errorf("anonymous GET of %q answered 200, want the private bucket to refuse it", url)
