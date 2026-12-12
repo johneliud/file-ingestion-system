@@ -40,7 +40,7 @@ type Result struct {
 
 // Chunk is one stored chunk of an extraction result, numbered from one in reading order.
 type Chunk struct {
-	Index int
+	Index          int
 	PageNumber     *int
 	Text           string
 	CharacterCount int
