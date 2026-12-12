@@ -130,7 +130,8 @@ func TestServerServesAndShutsDownGracefully(t *testing.T) {
 	if err != nil {
 		t.Fatalf("http.Get() error = %v", err)
 	}
-	defer response.Body.Close()
+	// The status assertion below needs only the response head, so a body close failure cannot change the test outcome.
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
 	}
