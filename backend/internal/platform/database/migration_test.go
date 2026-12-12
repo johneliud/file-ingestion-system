@@ -25,7 +25,13 @@ const (
 	statusSplitVersion    int64 = 3
 )
 
-// documentColumn is the expected information_schema metadata of a documents column.
+// Migration versions around the extraction content reshape: preExtractionContentVersion is the schema produced by migrations 00001 through 00003, extractionContentVersion is the version applied by the migration under test.
+const (
+	preExtractionContentVersion int64 = 3
+	extractionContentVersion    int64 = 4
+)
+
+// documentColumn is the expected information_schema metadata of a column in the table under test.
 type documentColumn struct {
 	name     string
 	dataType string
@@ -68,6 +74,80 @@ var legacyStatusColumns = []documentColumn{
 	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 }
 
+// extractionResultColumns is the document_contents column set defined by database design specification 4.4 after migration 00004.
+var extractionResultColumns = []documentColumn{
+	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+	{name: "extractor", dataType: "character varying", length: "64", nullable: "NO", def: ""},
+	{name: "page_count", dataType: "integer", length: "", nullable: "NO", def: ""},
+	{name: "chunk_count", dataType: "integer", length: "", nullable: "NO", def: ""},
+	{name: "character_count", dataType: "integer", length: "", nullable: "NO", def: ""},
+	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+}
+
+// legacyContentColumns is the document_contents column set produced by 00001 and 00002, before the extraction content reshape.
+var legacyContentColumns = []documentColumn{
+	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+	{name: "extracted_text", dataType: "text", length: "", nullable: "NO", def: ""},
+	{name: "summary", dataType: "text", length: "", nullable: "NO", def: ""},
+	{name: "source_references", dataType: "jsonb", length: "", nullable: "YES", def: ""},
+	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+}
+
+// extractionContentChunkColumns is the document_content_chunks column set defined by database design specification 4.4.
+var extractionContentChunkColumns = []documentColumn{
+	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
+	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+	{name: "chunk_index", dataType: "integer", length: "", nullable: "NO", def: ""},
+	{name: "page_number", dataType: "integer", length: "", nullable: "YES", def: ""},
+	{name: "text", dataType: "text", length: "", nullable: "NO", def: ""},
+	{name: "character_count", dataType: "integer", length: "", nullable: "NO", def: ""},
+	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+}
+
+// tableKeyConstraint is the expected pg_constraint metadata of a primary key, unique or foreign key constraint.
+type tableKeyConstraint struct {
+	kind string
+	def  string
+}
+
+// TestExtractionContentChunksMigration applies and rolls back migration 00004 on an isolated PostgreSQL database, covering database design specification sections 4.4 and 7.
+func TestExtractionContentChunksMigration(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL is not set: skipping PostgreSQL integration test")
+	}
+
+	harness := newMigrationTestHarness(t, url)
+
+	t.Run("applies the extraction content reshape", func(t *testing.T) {
+		applyMigrations(t, harness.provider, extractionContentVersion)
+		assertExtractionContentSchema(t, harness.pool)
+	})
+
+	t.Run("stores ordered chunks with page numbers", func(t *testing.T) {
+		assertOrderedChunks(t, harness.pool)
+	})
+
+	t.Run("enforces the documented constraints", func(t *testing.T) {
+		assertExtractionContentConstraints(t, harness.pool)
+	})
+
+	t.Run("rolls back to the legacy content shape", func(t *testing.T) {
+		truncateMigrationTestTables(t, harness.pool)
+		rollbackMigrationsTo(t, harness.provider, preExtractionContentVersion)
+		assertLegacyContentSchema(t, harness.pool)
+		assertLegacyContentAcceptsWrites(t, harness.pool)
+	})
+
+	t.Run("reapplies after rollback", func(t *testing.T) {
+		truncateMigrationTestTables(t, harness.pool)
+		applyMigrations(t, harness.provider, extractionContentVersion)
+		assertExtractionContentSchema(t, harness.pool)
+	})
+}
+
 // TestDocumentsStatusLifecycleMigration applies and rolls back migration 00003 on an isolated PostgreSQL database, covering database design specification sections 4.3 and 7.1.
 func TestDocumentsStatusLifecycleMigration(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")
@@ -78,18 +158,18 @@ func TestDocumentsStatusLifecycleMigration(t *testing.T) {
 	harness := newMigrationTestHarness(t, url)
 
 	t.Run("applies the split to a clean database", func(t *testing.T) {
-		applyMigrations(t, harness.provider)
+		applyMigrations(t, harness.provider, statusSplitVersion)
 		assertSplitDocumentsSchema(t, harness.pool)
 	})
 
 	t.Run("rolls back to the legacy status column", func(t *testing.T) {
-		rollbackLatestMigration(t, harness.provider)
+		rollbackMigrationsTo(t, harness.provider, preStatusSplitVersion)
 		assertLegacyDocumentsSchema(t, harness.pool)
 	})
 
 	t.Run("backfills the lifecycle columns from the legacy status", func(t *testing.T) {
 		seedLegacyDocuments(t, harness.pool)
-		applyMigrations(t, harness.provider)
+		applyMigrations(t, harness.provider, statusSplitVersion)
 		assertSplitDocumentsSchema(t, harness.pool)
 		assertBackfilledLifecycle(t, harness.pool)
 		seedDefaultLifecycleDocument(t, harness.pool)
@@ -99,7 +179,7 @@ func TestDocumentsStatusLifecycleMigration(t *testing.T) {
 
 	t.Run("reconstructs the legacy status on rollback", func(t *testing.T) {
 		seedLifecycleOnlyDocuments(t, harness.pool)
-		rollbackLatestMigration(t, harness.provider)
+		rollbackMigrationsTo(t, harness.provider, preStatusSplitVersion)
 		assertLegacyDocumentsSchema(t, harness.pool)
 		assertReconstructedStatus(t, harness.pool)
 	})
@@ -176,22 +256,24 @@ func newMigrationTestHarness(t *testing.T, baseURL string) *migrationTestHarness
 	return &migrationTestHarness{pool: pool, provider: provider}
 }
 
-func applyMigrations(t *testing.T, provider *goose.Provider) {
+// applyMigrations brings the isolated database to the version under test, leaving later migrations unapplied so each test only observes its own schema.
+func applyMigrations(t *testing.T, provider *goose.Provider, wantVersion int64) {
 	t.Helper()
 
-	if _, err := provider.Up(context.Background()); err != nil {
-		t.Fatalf("goose up error = %v", err)
+	if _, err := provider.UpTo(context.Background(), wantVersion); err != nil {
+		t.Fatalf("goose up to version %d error = %v", wantVersion, err)
 	}
-	assertDatabaseVersion(t, provider, statusSplitVersion)
+	assertDatabaseVersion(t, provider, wantVersion)
 }
 
-func rollbackLatestMigration(t *testing.T, provider *goose.Provider) {
+// rollbackMigrationsTo rolls the isolated database back to the version before the migration under test.
+func rollbackMigrationsTo(t *testing.T, provider *goose.Provider, wantVersion int64) {
 	t.Helper()
 
-	if _, err := provider.Down(context.Background()); err != nil {
-		t.Fatalf("goose down error = %v", err)
+	if _, err := provider.DownTo(context.Background(), wantVersion); err != nil {
+		t.Fatalf("goose down to version %d error = %v", wantVersion, err)
 	}
-	assertDatabaseVersion(t, provider, preStatusSplitVersion)
+	assertDatabaseVersion(t, provider, wantVersion)
 }
 
 func assertDatabaseVersion(t *testing.T, provider *goose.Provider, want int64) {
@@ -212,7 +294,7 @@ func assertSplitDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 
 	assertDocumentColumns(t, pool, splitStatusColumns)
 
-	checks := readDocumentCheckConstraints(t, pool)
+	checks := readTableCheckConstraints(t, pool, "documents")
 	assertCheckConstraintValues(t, checks, "documents_upload_status_check", "uploading", "uploaded", "failed")
 	assertCheckConstraintValues(t, checks, "documents_processing_status_check", "pending", "extracting", "summarizing", "completed", "failed")
 	assertCheckConstraintValues(t, checks, "documents_deletion_status_check", "active", "deleting")
@@ -233,7 +315,7 @@ func assertLegacyDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 
 	assertDocumentColumns(t, pool, legacyStatusColumns)
 
-	checks := readDocumentCheckConstraints(t, pool)
+	checks := readTableCheckConstraints(t, pool, "documents")
 	assertCheckConstraintValues(t, checks, "documents_status_check", "pending", "processing", "completed", "failed", "deleting")
 
 	indexes := readDocumentIndexes(t, pool)
@@ -243,8 +325,325 @@ func assertLegacyDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
+// assertExtractionContentSchema verifies the applied schema matches specification 4.4.
+func assertExtractionContentSchema(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	assertTableColumns(t, pool, "document_contents", extractionResultColumns)
+
+	checks := readTableCheckConstraints(t, pool, "document_contents")
+	assertCheckConstraintDefinition(t, checks, "document_contents_page_count_check", "CHECK ((page_count > 0))")
+	assertCheckConstraintDefinition(t, checks, "document_contents_chunk_count_check", "CHECK ((chunk_count >= 0))")
+	assertCheckConstraintDefinition(t, checks, "document_contents_character_count_check", "CHECK ((character_count >= 0))")
+	if len(checks) != 3 {
+		t.Errorf("document_contents check constraints = %d, want 3", len(checks))
+	}
+
+	assertTableColumns(t, pool, "document_content_chunks", extractionContentChunkColumns)
+
+	chunkChecks := readTableCheckConstraints(t, pool, "document_content_chunks")
+	assertCheckConstraintDefinition(t, chunkChecks, "document_content_chunks_chunk_index_check", "CHECK ((chunk_index >= 1))")
+	assertCheckConstraintDefinition(t, chunkChecks, "document_content_chunks_character_count_check", "CHECK ((character_count >= 0))")
+	if len(chunkChecks) != 2 {
+		t.Errorf("document_content_chunks check constraints = %d, want 2", len(chunkChecks))
+	}
+
+	assertTableKeyConstraints(t, pool, "document_contents", map[string]tableKeyConstraint{
+		"document_contents_pkey":             {kind: "p", def: "PRIMARY KEY (document_id)"},
+		"document_contents_document_id_fkey": {kind: "f", def: "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE RESTRICT"},
+	})
+	assertTableKeyConstraints(t, pool, "document_content_chunks", map[string]tableKeyConstraint{
+		"document_content_chunks_pkey":                        {kind: "p", def: "PRIMARY KEY (id)"},
+		"document_content_chunks_document_id_chunk_index_key": {kind: "u", def: "UNIQUE (document_id, chunk_index)"},
+		"document_content_chunks_document_id_fkey":            {kind: "f", def: "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE RESTRICT"},
+	})
+}
+
+// assertLegacyContentSchema verifies the rollback restored the 00001 document_contents shape and dropped the chunk table.
+func assertLegacyContentSchema(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	assertTableColumns(t, pool, "document_contents", legacyContentColumns)
+
+	if checks := readTableCheckConstraints(t, pool, "document_contents"); len(checks) != 0 {
+		t.Errorf("document_contents check constraints after rollback = %d, want 0", len(checks))
+	}
+
+	assertTableKeyConstraints(t, pool, "document_contents", map[string]tableKeyConstraint{
+		"document_contents_pkey":             {kind: "p", def: "PRIMARY KEY (document_id)"},
+		"document_contents_document_id_fkey": {kind: "f", def: "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE RESTRICT"},
+	})
+
+	if tableExists(t, pool, "document_content_chunks") {
+		t.Error("document_content_chunks still exists, want it dropped by the rollback")
+	}
+}
+
+// assertLegacyContentAcceptsWrites inserts a legacy content row to confirm the rolled back columns are writable again.
+func assertLegacyContentAcceptsWrites(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	userID := seedMigrationTestUser(t, pool, "legacy-content@example.com")
+	documentID := seedExtractionTestDocument(t, pool, userID, "legacy-content.pdf", "application/pdf", "pdf")
+
+	const insertSQL = `INSERT INTO document_contents (document_id, extracted_text, summary, source_references)
+		VALUES ($1, $2, $3, $4)`
+	if _, err := pool.Exec(
+		context.Background(),
+		insertSQL,
+		documentID,
+		"extracted text",
+		"summary text",
+		[]byte(`{"version":1}`),
+	); err != nil {
+		t.Fatalf("insert legacy content row error = %v", err)
+	}
+}
+
+// assertOrderedChunks inserts a three-chunk result out of order, a text-free page, a chunk from a format without pages and a zero-chunk result, then reads them back ordered by chunk_index.
+func assertOrderedChunks(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	ctx := context.Background()
+	userID := seedMigrationTestUser(t, pool, "ordered-chunks@example.com")
+	documentID := seedExtractionTestDocument(t, pool, userID, "ordered-chunks.pdf", "application/pdf", "pdf")
+
+	const insertResultSQL = `INSERT INTO document_contents (document_id, extractor, page_count, chunk_count, character_count)
+		VALUES ($1, $2, $3, $4, $5)`
+	if _, err := pool.Exec(ctx, insertResultSQL, documentID, "pdf", 3, 3, 18); err != nil {
+		t.Fatalf("insert extraction result error = %v", err)
+	}
+
+	const insertChunkSQL = `INSERT INTO document_content_chunks (document_id, chunk_index, page_number, text, character_count)
+		VALUES ($1, $2, $3, $4, $5)`
+	chunkRows := []struct {
+		index      int
+		page       int
+		text       string
+		characters int
+	}{
+		{index: 2, page: 2, text: "", characters: 0},
+		{index: 3, page: 3, text: "page three", characters: 10},
+		{index: 1, page: 1, text: "page one", characters: 8},
+	}
+	for _, chunk := range chunkRows {
+		if _, err := pool.Exec(ctx, insertChunkSQL, documentID, chunk.index, chunk.page, chunk.text, chunk.characters); err != nil {
+			t.Fatalf("insert chunk %d error = %v", chunk.index, err)
+		}
+	}
+
+	type readChunk struct {
+		index      int
+		page       int
+		text       string
+		characters int
+	}
+	want := []readChunk{
+		{index: 1, page: 1, text: "page one", characters: 8},
+		{index: 2, page: 2, text: "", characters: 0},
+		{index: 3, page: 3, text: "page three", characters: 10},
+	}
+
+	rows, err := pool.Query(
+		ctx,
+		`SELECT chunk_index, page_number, text, character_count
+		   FROM document_content_chunks
+		  WHERE document_id = $1
+		  ORDER BY chunk_index`,
+		documentID,
+	)
+	if err != nil {
+		t.Fatalf("read ordered chunks error = %v", err)
+	}
+	defer rows.Close()
+
+	var got []readChunk
+	for rows.Next() {
+		var chunk readChunk
+		if err := rows.Scan(&chunk.index, &chunk.page, &chunk.text, &chunk.characters); err != nil {
+			t.Fatalf("scan ordered chunk error = %v", err)
+		}
+		got = append(got, chunk)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate ordered chunks error = %v", err)
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("ordered chunks = %d, want %d", len(got), len(want))
+	}
+	for i, wantChunk := range want {
+		if got[i] != wantChunk {
+			t.Errorf("chunk at position %d = %+v, want %+v", i, got[i], wantChunk)
+		}
+	}
+
+	assertPageLessChunk(t, pool, userID)
+	assertZeroChunkResult(t, pool, userID)
+}
+
+// assertPageLessChunk stores a single chunk from a format without pages and reads it back with a NULL page number.
+func assertPageLessChunk(t *testing.T, pool *pgxpool.Pool, userID string) {
+	t.Helper()
+
+	ctx := context.Background()
+	documentID := seedExtractionTestDocument(t, pool, userID, "page-less.txt", "text/plain", "txt")
+
+	if _, err := pool.Exec(
+		ctx,
+		`INSERT INTO document_contents (document_id, extractor, page_count, chunk_count, character_count)
+		 VALUES ($1, 'txt', 1, 1, 10)`,
+		documentID,
+	); err != nil {
+		t.Fatalf("insert page-less extraction result error = %v", err)
+	}
+	if _, err := pool.Exec(
+		ctx,
+		`INSERT INTO document_content_chunks (document_id, chunk_index, page_number, text, character_count)
+		 VALUES ($1, 1, NULL, 'plain text', 10)`,
+		documentID,
+	); err != nil {
+		t.Fatalf("insert page-less chunk error = %v", err)
+	}
+
+	var index int
+	var pageNumber *int
+	var text string
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT chunk_index, page_number, text FROM document_content_chunks WHERE document_id = $1`,
+		documentID,
+	).Scan(&index, &pageNumber, &text); err != nil {
+		t.Fatalf("read page-less chunk error = %v", err)
+	}
+	if index != 1 {
+		t.Errorf("page-less chunk chunk_index = %d, want 1", index)
+	}
+	if pageNumber != nil {
+		t.Errorf("page-less chunk page_number = %d, want NULL", *pageNumber)
+	}
+	if text != "plain text" {
+		t.Errorf("page-less chunk text = %q, want %q", text, "plain text")
+	}
+}
+
+// assertZeroChunkResult stores an extraction result with no chunks and confirms no chunk rows exist for it.
+func assertZeroChunkResult(t *testing.T, pool *pgxpool.Pool, userID string) {
+	t.Helper()
+
+	ctx := context.Background()
+	documentID := seedExtractionTestDocument(t, pool, userID, "zero-chunks.pdf", "application/pdf", "pdf")
+
+	if _, err := pool.Exec(
+		ctx,
+		`INSERT INTO document_contents (document_id, extractor, page_count, chunk_count, character_count)
+		 VALUES ($1, 'pdf', 1, 0, 0)`,
+		documentID,
+	); err != nil {
+		t.Fatalf("insert zero-chunk extraction result error = %v", err)
+	}
+
+	var chunks int
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT count(*) FROM document_content_chunks WHERE document_id = $1`,
+		documentID,
+	).Scan(&chunks); err != nil {
+		t.Fatalf("count zero-chunk rows error = %v", err)
+	}
+	if chunks != 0 {
+		t.Errorf("chunk rows for a zero-chunk result = %d, want 0", chunks)
+	}
+}
+
+// assertExtractionContentConstraints exercises the CHECK, unique and foreign key constraints of the reshaped tables.
+func assertExtractionContentConstraints(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	ctx := context.Background()
+	userID := seedMigrationTestUser(t, pool, "extraction-constraints@example.com")
+	documentID := seedExtractionTestDocument(t, pool, userID, "extraction-constraints.pdf", "application/pdf", "pdf")
+
+	invalidResults := []struct {
+		name           string
+		pageCount      int
+		chunkCount     int
+		characterCount int
+	}{
+		{name: "page count", pageCount: 0, chunkCount: 1, characterCount: 4},
+		{name: "chunk count", pageCount: 1, chunkCount: -1, characterCount: 4},
+		{name: "character count", pageCount: 1, chunkCount: 1, characterCount: -1},
+	}
+	for _, row := range invalidResults {
+		_, err := pool.Exec(
+			ctx,
+			`INSERT INTO document_contents (document_id, extractor, page_count, chunk_count, character_count)
+			 VALUES ($1, 'pdf', $2, $3, $4)`,
+			documentID,
+			row.pageCount,
+			row.chunkCount,
+			row.characterCount,
+		)
+		if !isCheckViolation(err) {
+			t.Errorf("insert result with invalid %s error = %v, want a check constraint violation", row.name, err)
+		}
+	}
+
+	// The smallest valid result is accepted: one page, no chunks and zero characters.
+	if _, err := pool.Exec(
+		ctx,
+		`INSERT INTO document_contents (document_id, extractor, page_count, chunk_count, character_count)
+		 VALUES ($1, 'pdf', 1, 0, 0)`,
+		documentID,
+	); err != nil {
+		t.Errorf("insert result with the smallest valid counts error = %v, want it accepted", err)
+	}
+
+	const insertChunkSQL = `INSERT INTO document_content_chunks (document_id, chunk_index, page_number, text, character_count)
+		VALUES ($1, $2, $3, $4, $5)`
+
+	invalidChunks := []struct {
+		name           string
+		index          int
+		characterCount int
+	}{
+		{name: "chunk index", index: 0, characterCount: 4},
+		{name: "character count", index: 1, characterCount: -1},
+	}
+	for _, row := range invalidChunks {
+		_, err := pool.Exec(ctx, insertChunkSQL, documentID, row.index, 1, "page text", row.characterCount)
+		if !isCheckViolation(err) {
+			t.Errorf("insert chunk with invalid %s error = %v, want a check constraint violation", row.name, err)
+		}
+	}
+
+	if _, err := pool.Exec(ctx, insertChunkSQL, documentID, 1, 1, "page text", 9); err != nil {
+		t.Fatalf("insert first chunk error = %v", err)
+	}
+	if _, err := pool.Exec(ctx, insertChunkSQL, documentID, 1, 2, "duplicate index", 15); !isUniqueViolation(err) {
+		t.Errorf("insert duplicate chunk index error = %v, want a unique constraint violation", err)
+	}
+
+	orphanDocumentID := uuid.NewString()
+	if _, err := pool.Exec(ctx, insertChunkSQL, orphanDocumentID, 1, nil, "orphan", 6); !isForeignKeyViolation(err) {
+		t.Errorf("insert chunk for an unknown document error = %v, want a foreign key violation", err)
+	}
+
+	// A document with stored content cannot be deleted until the content is removed.
+	if _, err := pool.Exec(ctx, `DELETE FROM documents WHERE id = $1`, documentID); !isForeignKeyViolation(err) {
+		t.Errorf("delete document with stored content error = %v, want a foreign key violation", err)
+	}
+}
+
 // assertDocumentColumns compares columns by name because the ALTER TABLE split appends the lifecycle columns, so their ordinal position differs from the column order used in the specification tables.
 func assertDocumentColumns(t *testing.T, pool *pgxpool.Pool, want []documentColumn) {
+	t.Helper()
+
+	assertTableColumns(t, pool, "documents", want)
+}
+
+// assertTableColumns compares columns by name because the ALTER TABLE operations append columns, so their ordinal position differs from the column order used in the specification tables.
+func assertTableColumns(t *testing.T, pool *pgxpool.Pool, table string, want []documentColumn) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -252,11 +651,12 @@ func assertDocumentColumns(t *testing.T, pool *pgxpool.Pool, want []documentColu
 		ctx,
 		`SELECT column_name, data_type, coalesce(character_maximum_length::text, ''), is_nullable, coalesce(column_default, '')
 		   FROM information_schema.columns
-		  WHERE table_schema = current_schema() AND table_name = 'documents'
+		  WHERE table_schema = current_schema() AND table_name = $1
 		  ORDER BY column_name`,
+		table,
 	)
 	if err != nil {
-		t.Fatalf("read documents columns error = %v", err)
+		t.Fatalf("read %s columns error = %v", table, err)
 	}
 	defer rows.Close()
 
@@ -264,31 +664,32 @@ func assertDocumentColumns(t *testing.T, pool *pgxpool.Pool, want []documentColu
 	for rows.Next() {
 		var column documentColumn
 		if err := rows.Scan(&column.name, &column.dataType, &column.length, &column.nullable, &column.def); err != nil {
-			t.Fatalf("scan documents column error = %v", err)
+			t.Fatalf("scan %s column error = %v", table, err)
 		}
 		column.def = normalizeColumnDefault(column.def)
 		got[column.name] = column
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate documents columns error = %v", err)
+		t.Fatalf("iterate %s columns error = %v", table, err)
 	}
 
 	if len(got) != len(want) {
-		t.Fatalf("documents columns = %d (%s), want %d", len(got), columnNames(got), len(want))
+		t.Fatalf("%s columns = %d (%s), want %d", table, len(got), columnNames(got), len(want))
 	}
 	for _, wantColumn := range want {
 		gotColumn, ok := got[wantColumn.name]
 		if !ok {
-			t.Errorf("documents column %s is missing, want it with type %s", wantColumn.name, wantColumn.dataType)
+			t.Errorf("%s column %s is missing, want it with type %s", table, wantColumn.name, wantColumn.dataType)
 			continue
 		}
 		if gotColumn != wantColumn {
-			t.Errorf("documents column %s = %+v, want %+v", wantColumn.name, gotColumn, wantColumn)
+			t.Errorf("%s column %s = %+v, want %+v", table, wantColumn.name, gotColumn, wantColumn)
 		}
 	}
 }
 
-func readDocumentCheckConstraints(t *testing.T, pool *pgxpool.Pool) map[string]string {
+// readTableCheckConstraints returns the CHECK constraints of a table by name.
+func readTableCheckConstraints(t *testing.T, pool *pgxpool.Pool, table string) map[string]string {
 	t.Helper()
 
 	ctx := context.Background()
@@ -296,11 +697,12 @@ func readDocumentCheckConstraints(t *testing.T, pool *pgxpool.Pool) map[string]s
 		ctx,
 		`SELECT conname, pg_get_constraintdef(oid)
 		   FROM pg_constraint
-		  WHERE conrelid = to_regclass('documents') AND contype = 'c'
+		  WHERE conrelid = to_regclass($1) AND contype = 'c'
 		  ORDER BY conname`,
+		table,
 	)
 	if err != nil {
-		t.Fatalf("read documents check constraints error = %v", err)
+		t.Fatalf("read %s check constraints error = %v", table, err)
 	}
 	defer rows.Close()
 
@@ -308,14 +710,82 @@ func readDocumentCheckConstraints(t *testing.T, pool *pgxpool.Pool) map[string]s
 	for rows.Next() {
 		var name, definition string
 		if err := rows.Scan(&name, &definition); err != nil {
-			t.Fatalf("scan documents check constraint error = %v", err)
+			t.Fatalf("scan %s check constraint error = %v", table, err)
 		}
 		constraints[name] = definition
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate documents check constraints error = %v", err)
+		t.Fatalf("iterate %s check constraints error = %v", table, err)
 	}
 	return constraints
+}
+
+// readTableKeyConstraints returns the primary key, unique and foreign key constraints of a table by name.
+func readTableKeyConstraints(t *testing.T, pool *pgxpool.Pool, table string) map[string]tableKeyConstraint {
+	t.Helper()
+
+	ctx := context.Background()
+	rows, err := pool.Query(
+		ctx,
+		`SELECT conname, contype, pg_get_constraintdef(oid)
+		   FROM pg_constraint
+		  WHERE conrelid = to_regclass($1) AND contype IN ('p', 'u', 'f')
+		  ORDER BY conname`,
+		table,
+	)
+	if err != nil {
+		t.Fatalf("read %s key constraints error = %v", table, err)
+	}
+	defer rows.Close()
+
+	constraints := make(map[string]tableKeyConstraint)
+	for rows.Next() {
+		var constraint tableKeyConstraint
+		var name string
+		if err := rows.Scan(&name, &constraint.kind, &constraint.def); err != nil {
+			t.Fatalf("scan %s key constraint error = %v", table, err)
+		}
+		constraints[name] = constraint
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate %s key constraints error = %v", table, err)
+	}
+	return constraints
+}
+
+// assertTableKeyConstraints verifies the table carries exactly the expected key constraints.
+func assertTableKeyConstraints(t *testing.T, pool *pgxpool.Pool, table string, want map[string]tableKeyConstraint) {
+	t.Helper()
+
+	got := readTableKeyConstraints(t, pool, table)
+	if len(got) != len(want) {
+		t.Fatalf("%s key constraints = %d, want %d", table, len(got), len(want))
+	}
+	for name, wantConstraint := range want {
+		gotConstraint, ok := got[name]
+		if !ok {
+			t.Errorf("%s key constraint %s is missing, want a %s constraint", table, name, wantConstraint.kind)
+			continue
+		}
+		if gotConstraint != wantConstraint {
+			t.Errorf("%s key constraint %s = %q (%s), want %q (%s)",
+				table, name, gotConstraint.def, gotConstraint.kind, wantConstraint.def, wantConstraint.kind)
+		}
+	}
+}
+
+// assertCheckConstraintDefinition verifies a named CHECK constraint reports the expected definition.
+func assertCheckConstraintDefinition(t *testing.T, checks map[string]string, name, want string) {
+	t.Helper()
+
+	definition, ok := checks[name]
+	if !ok {
+		t.Errorf("check constraint %s is missing, want it with definition %q", name, want)
+		return
+	}
+	if definition != want {
+		t.Errorf("check constraint %s = %q, want %q", name, definition, want)
+	}
 }
 
 func readDocumentIndexes(t *testing.T, pool *pgxpool.Pool) map[string]string {
@@ -384,6 +854,53 @@ func seedMigrationTestUser(t *testing.T, pool *pgxpool.Pool, email string) strin
 		t.Fatalf("insert user error = %v", err)
 	}
 	return id
+}
+
+// seedExtractionTestDocument inserts a document row in the 00003 lifecycle shape with the given upload format and returns its id.
+func seedExtractionTestDocument(t *testing.T, pool *pgxpool.Pool, userID, filename, mimeType, extension string) string {
+	t.Helper()
+
+	id := uuid.NewString()
+	const insertSQL = `INSERT INTO documents (id, user_id, original_filename, storage_key, mime_type, file_extension, file_size_bytes, sha256)
+		VALUES ($1, $2, $3, $4, $5, $6, 2048, $7)`
+	if _, err := pool.Exec(
+		context.Background(),
+		insertSQL,
+		id, userID, filename, "extraction/"+filename, mimeType, extension, placeholderFileHash(),
+	); err != nil {
+		t.Fatalf("insert extraction test document error = %v", err)
+	}
+	return id
+}
+
+// truncateMigrationTestTables empties every application table so the next migration step starts from an empty schema. The chunk table exists only from migration 00004, so it joins the statement only when the migration under test has created it.
+func truncateMigrationTestTables(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	tables := "document_contents, processing_jobs, document_cleanup_jobs, documents, sessions, users"
+	if tableExists(t, pool, "document_content_chunks") {
+		tables = "document_content_chunks, " + tables
+	}
+
+	if _, err := pool.Exec(ctx, "TRUNCATE "+tables); err != nil {
+		t.Fatalf("truncate migration test tables error = %v", err)
+	}
+}
+
+func tableExists(t *testing.T, pool *pgxpool.Pool, table string) bool {
+	t.Helper()
+
+	var exists bool
+	if err := pool.QueryRow(
+		context.Background(),
+		"SELECT to_regclass($1) IS NOT NULL",
+		table,
+	).Scan(&exists); err != nil {
+		t.Fatalf("check table %s exists error = %v", table, err)
+	}
+	return exists
 }
 
 // placeholderFileHash returns a deterministic 64-character stand-in for a document checksum.
@@ -643,6 +1160,17 @@ func assertReconstructedStatus(t *testing.T, pool *pgxpool.Pool) {
 func isCheckViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23514"
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// isForeignKeyViolation reports a foreign key violation. ON DELETE RESTRICT reports 23001 while a rejected write reports 23503.
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "23503" || pgErr.Code == "23001")
 }
 
 func normalizeColumnDefault(def string) string {
