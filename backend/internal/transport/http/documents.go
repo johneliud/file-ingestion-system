@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
@@ -38,9 +39,10 @@ const discardDelay = 20 * time.Millisecond
 // errMultipleParts reports a request that carried more than the one file part the upload rules allow.
 var errMultipleParts = errors.New("the request must carry exactly one file part")
 
-// documentDependencies are the collaborators the document routes need: the document repository, the object store, and the limit the upload enforces.
+// documentDependencies are the collaborators the document routes need: the document repository, the object store, the processing job queue, and the limit the upload enforces.
 type documentDependencies struct {
 	repository     documentRepository
+	jobs           jobQueue
 	store          storage.ObjectStorage
 	maxUploadBytes int64
 }
@@ -48,7 +50,7 @@ type documentDependencies struct {
 // mountDocumentRoutes registers the document routes on the versioned group, where the version and CSRF guards already run and requireAuth guards every route.
 func (d documentDependencies) mountDocumentRoutes(routes *gin.RouterGroup, authenticator *auth.Authenticator, logger *slog.Logger) {
 	handlers := documentHandlers{
-		service: newDocumentService(d.repository, d.store, d.maxUploadBytes),
+		service: newDocumentService(d.repository, d.store, d.jobs, d.maxUploadBytes),
 		logger:  logger,
 	}
 
@@ -60,23 +62,30 @@ func (d documentDependencies) mountDocumentRoutes(routes *gin.RouterGroup, authe
 // documentRepository is the slice of the documents repository the upload flow needs, so the flow can be exercised without a database.
 type documentRepository interface {
 	Reserve(ctx context.Context, params documents.ReserveParams) (*documents.Document, error)
-	MarkUploaded(ctx context.Context, userID, documentID uuid.UUID, fileSizeBytes int64, digest string) (bool, error)
+	CompleteUpload(ctx context.Context, userID, documentID uuid.UUID, fileSizeBytes int64, digest string, complete documents.CompleteUploadFunc) (bool, error)
 	MarkFailed(ctx context.Context, userID, documentID uuid.UUID) (bool, error)
 	GetByID(ctx context.Context, userID, documentID uuid.UUID) (*documents.Document, error)
+}
+
+// jobQueue is the slice of the jobs repository the upload flow needs, so the flow can be exercised without a database.
+type jobQueue interface {
+	Enqueue(ctx context.Context, tx pgx.Tx, documentID uuid.UUID) error
 }
 
 // documentService owns the upload flow: validate the content, reserve the row, stream the object, verify what was stored, and settle the row whatever happens.
 type documentService struct {
 	repository documentRepository
 	store      storage.ObjectStorage
+	jobs       jobQueue
 	inspect    validation.Validator
 }
 
 // newDocumentService builds the application layer the document routes delegate to.
-func newDocumentService(repository documentRepository, store storage.ObjectStorage, maxUploadBytes int64) documentService {
+func newDocumentService(repository documentRepository, store storage.ObjectStorage, jobs jobQueue, maxUploadBytes int64) documentService {
 	return documentService{
 		repository: repository,
 		store:      store,
+		jobs:       jobs,
 		inspect:    validation.New(maxUploadBytes),
 	}
 }
@@ -108,7 +117,7 @@ func (s documentService) Upload(ctx context.Context, userID uuid.UUID, upload fi
 	}
 	if err == nil {
 		var applied bool
-		applied, err = s.repository.MarkUploaded(ctx, userID, document.ID, size, digest)
+		applied, err = s.repository.CompleteUpload(ctx, userID, document.ID, size, digest, s.enqueueProcessing(document))
 		if err == nil && !applied {
 			err = errors.New("another pass already settled the upload")
 		}
@@ -118,6 +127,17 @@ func (s documentService) Upload(ctx context.Context, userID uuid.UUID, upload fi
 	}
 
 	return s.repository.GetByID(ctx, userID, document.ID)
+}
+
+// enqueueProcessing returns the companion write that queues a processing job, and none for a format no extractor is implemented for, so a format the worker cannot read never becomes a processing failure.
+func (s documentService) enqueueProcessing(document *documents.Document) documents.CompleteUploadFunc {
+	if document.FileExtension != validation.ExtensionPDF {
+		return nil
+	}
+
+	return func(ctx context.Context, tx pgx.Tx) error {
+		return s.jobs.Enqueue(ctx, tx, document.ID)
+	}
 }
 
 // Get returns the stored document with id when it belongs to userID, and documents.ErrNotFound otherwise.
