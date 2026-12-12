@@ -1,0 +1,36 @@
+name: Issue Template
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  populate:
+    name: Populate the issue template
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Populate the issue body from .github/issue.md
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = (context.payload.issue.body || '').trim();
+            if (body.length > 0) {
+              core.info('The issue already carries a body, so the template was not applied.');
+              return;
+            }
+            const template = fs.readFileSync('.github/issue.md', 'utf8');
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.name,
+              issue_number: context.issue.number,
+              body: template,
+            });
+            core.info('The issue body was populated from .github/issue.md.');
