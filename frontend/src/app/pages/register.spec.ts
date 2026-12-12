@@ -4,6 +4,7 @@ import { Router, provideRouter } from '@angular/router';
 
 import { installFakeBroadcastChannel } from '../auth/broadcast-channel.fake';
 import { AuthService } from '../auth/auth.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { Register } from './register';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
@@ -20,6 +21,7 @@ describe('Register', () => {
   let page: RegisterPage;
   let httpMock: HttpTestingController;
   let router: Router;
+  let notifications: NotificationsService;
 
   beforeEach(async () => {
     installFakeBroadcastChannel();
@@ -32,9 +34,15 @@ describe('Register', () => {
     page = new RegisterPage(fixture);
     httpMock = TestBed.inject(HttpTestingController);
     router = TestBed.inject(Router);
+    notifications = TestBed.inject(NotificationsService);
   });
 
   afterEach(() => {
+    // Notifications close themselves on timers; clear them so no test leaks into the next.
+    const service = TestBed.inject(NotificationsService);
+    for (const notification of service.notifications()) {
+      service.dismiss(notification.id);
+    }
     httpMock.verify();
     vi.unstubAllGlobals();
   });
@@ -48,6 +56,12 @@ describe('Register', () => {
     expect(page.input('password').getAttribute('autocomplete')).toBe('new-password');
   });
 
+  it('carries no alert container of its own; the notification region owns announcements', () => {
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[role="alert"], [role="status"]')).toBeNull();
+  });
+
   it('explains a too-short password before anything is sent', () => {
     fixture.detectChanges();
     page.setField('email', IDENTITY.email);
@@ -55,7 +69,7 @@ describe('Register', () => {
     page.blur('password');
 
     expect(page.error('password-error')).toBe('Use at least 15 characters.');
-    expect(page.alert()).toBeNull();
+    expect(notifications.notifications()).toHaveLength(0);
     httpMock.expectNone('/auth/users');
   });
 
@@ -83,7 +97,9 @@ describe('Register', () => {
     pending.flush({ error: rejection }, { status: 422, statusText: '' });
     await settle(fixture);
 
-    expect(page.alert()).toBe(rejection);
+    expect(notifications.notifications()).toHaveLength(1);
+    expect(notifications.notifications()[0]?.kind).toBe('danger');
+    expect(notifications.notifications()[0]?.message).toBe(rejection);
     expect(page.input('email').value).toBe(IDENTITY.email);
     expect(page.input('password').value).toBe(LONG_PASSWORD);
   });
@@ -103,7 +119,8 @@ describe('Register', () => {
     );
     await settle(fixture);
 
-    expect(page.alert()).toBe('email already exists');
+    expect(notifications.notifications()[0]?.kind).toBe('danger');
+    expect(notifications.notifications()[0]?.message).toBe('email already exists');
   });
 
   it('does not send anything while the form is invalid', async () => {
@@ -120,7 +137,7 @@ describe('Register', () => {
     );
   });
 
-  it('moves focus to the failure message the server answers with', async () => {
+  it('announces a server rejection through the global notifications', async () => {
     fixture.detectChanges();
     page.setField('email', IDENTITY.email);
     page.setField('password', LONG_PASSWORD);
@@ -131,8 +148,8 @@ describe('Register', () => {
       .flush({ error: 'email already exists' }, { status: 409, statusText: '' });
     await settle(fixture);
 
-    expect(page.alert()).toBe('email already exists');
-    expect(document.activeElement?.getAttribute('role')).toBe('alert');
+    expect(notifications.notifications()[0]?.message).toBe('email already exists');
+    expect(fixture.nativeElement.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('sends the visitor to sign-in after the account is created', async () => {
@@ -194,11 +211,6 @@ class RegisterPage {
   error(id: string): string {
     const element = this.fixture.nativeElement.querySelector(`#${id}`);
     return element === null ? '' : (element.textContent ?? '').trim();
-  }
-
-  alert(): string | null {
-    const alert = this.fixture.nativeElement.querySelector('[role="alert"]');
-    return alert === null ? null : (alert.textContent ?? '').trim();
   }
 
   setField(name: string, value: string): void {
