@@ -21,6 +21,16 @@ var ErrNotFound = errors.New("document not found")
 // storageKeyPrefix is the prefix every stored document object carries, so a key names its owner without the original filename.
 const storageKeyPrefix = "users/"
 
+// markUploadedQuery and markFailedQuery are the two guarded transitions that leave the uploading state, and neither is reachable from a terminal state.
+const (
+	markUploadedQuery = `UPDATE documents
+	   SET upload_status = 'uploaded', file_size_bytes = $3, sha256 = $4, updated_at = now()
+	 WHERE id = $1 AND user_id = $2 AND upload_status = 'uploading'`
+	markFailedQuery = `UPDATE documents
+	   SET upload_status = 'failed', updated_at = now()
+	 WHERE id = $1 AND user_id = $2 AND upload_status = 'uploading'`
+)
+
 // Document is one row of the approved documents table, whose three lifecycles are tracked by separate constrained columns.
 type Document struct {
 	ID               uuid.UUID
@@ -42,6 +52,9 @@ type Document struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
+
+// CompleteUploadFunc is the companion write the upload runs in the same transaction as the guarded upload transition; it runs only when that transition applied.
+type CompleteUploadFunc func(ctx context.Context, tx pgx.Tx) error
 
 // ReserveParams carries the metadata a document row is reserved with, before any bytes of the upload are written.
 type ReserveParams struct {
@@ -105,6 +118,11 @@ func (r *Repository) Reserve(ctx context.Context, params ReserveParams) (*Docume
 
 // MarkUploaded moves a reserved upload to uploaded and records what was stored, reporting whether the guarded transition applied so a retry cannot double-apply it.
 func (r *Repository) MarkUploaded(ctx context.Context, userID, documentID uuid.UUID, fileSizeBytes int64, digest string) (bool, error) {
+	return r.CompleteUpload(ctx, userID, documentID, fileSizeBytes, digest, nil)
+}
+
+// CompleteUpload moves a reserved upload to uploaded, records what was stored, and runs the companion write in the same transaction, so a retried completion cannot enqueue twice and a failed companion write never leaves the transition half-settled.
+func (r *Repository) CompleteUpload(ctx context.Context, userID, documentID uuid.UUID, fileSizeBytes int64, digest string, complete CompleteUploadFunc) (bool, error) {
 	switch {
 	case userID == uuid.Nil:
 		return false, errors.New("mark uploaded: user id is required")
@@ -116,13 +134,21 @@ func (r *Repository) MarkUploaded(ctx context.Context, userID, documentID uuid.U
 		return false, errors.New("mark uploaded: stored digest is required")
 	}
 
-	const query = `UPDATE documents
-	   SET upload_status = 'uploaded', file_size_bytes = $3, sha256 = $4, updated_at = now()
-	 WHERE id = $1 AND user_id = $2 AND upload_status = 'uploading'`
+	var applied bool
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var err error
+		applied, err = affectedOne(tx.Exec(ctx, markUploadedQuery, documentID, userID, fileSizeBytes, digest))
+		if err != nil {
+			return fmt.Errorf("mark document %s uploaded: %w", documentID, err)
+		}
+		if !applied || complete == nil {
+			return nil
+		}
 
-	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, userID, fileSizeBytes, digest))
+		return complete(ctx, tx)
+	})
 	if err != nil {
-		return false, fmt.Errorf("mark document %s uploaded: %w", documentID, err)
+		return false, fmt.Errorf("complete the upload of document %s: %w", documentID, err)
 	}
 
 	return applied, nil
@@ -137,9 +163,7 @@ func (r *Repository) MarkFailed(ctx context.Context, userID, documentID uuid.UUI
 		return false, errors.New("mark failed: document id is required")
 	}
 
-	const query = `UPDATE documents
-	   SET upload_status = 'failed', updated_at = now()
-	 WHERE id = $1 AND user_id = $2 AND upload_status = 'uploading'`
+	const query = markFailedQuery
 
 	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, userID))
 	if err != nil {
