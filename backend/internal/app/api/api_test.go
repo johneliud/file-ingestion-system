@@ -318,16 +318,21 @@ func TestRunReturnsDeadlineErrorWhenPoolClosureIsBlocked(t *testing.T) {
 func TestAbandonInitializationClosesBothHandles(t *testing.T) {
 	closed := make([]string, 0, 2)
 	authError := errors.New("close authenticator database handle: the handle is already closed")
+	poolError := errors.New("close database pool: the pool is already closed")
 
 	err := abandonInitialization(func() error {
 		closed = append(closed, "auth")
 		return authError
-	}, func() {
+	}, func() error {
 		closed = append(closed, "pool")
+		return poolError
 	})
 
 	if !errors.Is(err, authError) {
 		t.Errorf("abandonInitialization() error = %v, want the authenticator close error", err)
+	}
+	if !errors.Is(err, poolError) {
+		t.Errorf("abandonInitialization() error = %v, want the pool close error", err)
 	}
 	if len(closed) != 2 || closed[0] != "auth" || closed[1] != "pool" {
 		t.Errorf("closed handles = %v, want [auth pool]", closed)

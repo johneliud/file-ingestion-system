@@ -1,4 +1,4 @@
-import { Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { Component, computed, effect, inject, signal } from '@angular/core';
 import {
   FormField,
   FormRoot,
@@ -12,6 +12,7 @@ import { firstValueFrom } from 'rxjs';
 
 import { AuthService } from '../auth/auth.service';
 import { UNMAPPED_FAILURE, isAuthError } from '../auth/auth.models';
+import { NotificationsService } from '../notifications/notifications.service';
 import { fieldClasses, passwordFieldClasses } from './form-styles';
 
 interface CredentialsModel {
@@ -42,6 +43,7 @@ export class Login {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
+  private readonly notifications = inject(NotificationsService);
 
   private readonly model = signal<CredentialsModel>({ email: '', password: '' });
 
@@ -60,15 +62,9 @@ export class Login {
   protected readonly emailField = this.credentialsForm.email;
   protected readonly passwordField = this.credentialsForm.password;
   protected readonly submitting = computed(() => this.credentialsForm().submitting());
-  protected readonly failure = computed(() => this.credentialsForm().errors()[0]?.message ?? null);
   protected readonly registeredEmail = computed(() => {
     const registered = this.route.snapshot.queryParamMap.get('registered');
     return typeof registered === 'string' && registered.length > 0 ? registered : null;
-  });
-  /** The sign-in screen announces an expired session; every other failure belongs to the form below. */
-  protected readonly sessionNotice = computed(() => {
-    const failure = this.auth.error();
-    return failure === null || failure.kind !== 'session-expired' ? null : failure.message;
   });
   protected readonly emailInvalid = computed(
     () => this.emailField().invalid() && this.emailField().touched(),
@@ -83,13 +79,22 @@ export class Login {
   );
   protected readonly passwordClasses = computed(() => passwordFieldClasses(this.passwordInvalid()));
 
-  private readonly failureAlert = viewChild<ElementRef<HTMLElement>>('failureAlert');
-
-  /** A rejected submission must land the visitor's focus on the message, not on nothing. */
+  /** The page that already reported a session's end announced it, so only later changes are news here. */
   constructor() {
     effect(() => {
-      if (this.failure() !== null) {
-        this.failureAlert()?.nativeElement.focus();
+      const email = this.registeredEmail();
+      if (email !== null) {
+        this.notifications.success(`Account created for ${email}. Sign in to continue.`);
+      }
+    });
+
+    let previous = this.auth.error();
+    effect(() => {
+      const failure = this.auth.error();
+      const arrived = failure !== previous;
+      previous = failure;
+      if (arrived && failure !== null && failure.kind === 'session-expired') {
+        this.notifications.warning(failure.message);
       }
     });
   }
@@ -110,6 +115,7 @@ export class Login {
       return undefined;
     } catch (error: unknown) {
       const failure = isAuthError(error) ? error : UNMAPPED_FAILURE;
+      this.notifications.danger(failure.message);
       return [{ fieldTree: this.credentialsForm, kind: failure.kind, message: failure.message }];
     }
   }

@@ -1,4 +1,4 @@
-import { Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import {
   FormField,
   FormRoot,
@@ -19,6 +19,7 @@ import {
   isAuthError,
   UNMAPPED_FAILURE,
 } from '../auth/auth.models';
+import { NotificationsService } from '../notifications/notifications.service';
 import { fieldClasses, passwordFieldClasses } from './form-styles';
 
 interface RegistrationModel {
@@ -34,6 +35,7 @@ interface RegistrationModel {
 export class Register {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
+  private readonly notifications = inject(NotificationsService);
 
   private readonly model = signal<RegistrationModel>({ email: '', password: '' });
 
@@ -58,7 +60,6 @@ export class Register {
   protected readonly passwordMinLength = PASSWORD_MIN_LENGTH;
   protected readonly passwordMaxLength = PASSWORD_MAX_LENGTH;
   protected readonly submitting = computed(() => this.registrationForm().submitting());
-  protected readonly failure = computed(() => this.registrationForm().errors()[0]?.message ?? null);
   protected readonly emailInvalid = computed(
     () => this.emailField().invalid() && this.emailField().touched(),
   );
@@ -71,17 +72,6 @@ export class Register {
     () => this.passwordField().errors()[0]?.message ?? null,
   );
   protected readonly passwordClasses = computed(() => passwordFieldClasses(this.passwordInvalid()));
-
-  private readonly failureAlert = viewChild<ElementRef<HTMLElement>>('failureAlert');
-
-  /** A rejected submission must land the visitor's focus on the message, not on nothing. */
-  constructor() {
-    effect(() => {
-      if (this.failure() !== null) {
-        this.failureAlert()?.nativeElement.focus();
-      }
-    });
-  }
 
   /** View state for the password visibility toggle; not part of the form model. */
   protected readonly passwordVisible = signal(false);
@@ -99,6 +89,7 @@ export class Register {
       return undefined;
     } catch (error: unknown) {
       const failure = isAuthError(error) ? error : UNMAPPED_FAILURE;
+      this.notifications.danger(failure.message);
       return [{ fieldTree: this.registrationForm, kind: failure.kind, message: failure.message }];
     }
   }

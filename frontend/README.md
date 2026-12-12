@@ -113,14 +113,26 @@ TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/files_ingestion_test?s
 
 Credentials and addresses come from the environment only; nothing is committed.
 
-| Variable            | Default                                    | Meaning                                                      |
-| ------------------- | ------------------------------------------ | ------------------------------------------------------------ |
-| `TEST_DATABASE_URL` | - (required; falls back to `DATABASE_URL`) | Test database the spawned backend runs against               |
-| `AUTH_SECRET`       | `e2e-playwright-auth-secret-00001`         | 32-byte test fixture in `playwright.config.ts`, not a secret |
-| `E2E_API_PORT`      | `8080`                                     | Port the spawned backend listens on                          |
-| `E2E_WEB_PORT`      | `4300`                                     | Port the spawned dev server listens on                       |
+| Variable             | Default                                    | Meaning                                                      |
+| -------------------- | ------------------------------------------ | ------------------------------------------------------------ |
+| `TEST_DATABASE_URL`  | - (required; falls back to `DATABASE_URL`) | Test database the spawned backend runs against               |
+| `AUTH_SECRET`        | `e2e-playwright-auth-secret-00001`         | 32-byte test fixture in `playwright.config.ts`, not a secret |
+| `E2E_API_PORT`       | `8080`                                     | Port the spawned backend listens on                          |
+| `E2E_WEB_PORT`       | `4300`                                     | Port the spawned dev server listens on                       |
+| `STORAGE_ENDPOINT`   | `127.0.0.1:9000`                           | S3 endpoint of the local MinIO, no scheme                    |
+| `STORAGE_ACCESS_KEY` | `minioadmin`                               | Access key id, the MinIO root user                           |
+| `STORAGE_SECRET_KEY` | `minioadmin`                               | Secret access key, the MinIO root password                   |
+| `STORAGE_BUCKET`     | `documents`                                | Private bucket the `minio-init` container creates            |
+| `STORAGE_USE_SSL`    | `false`                                    | `false` while the local MinIO serves plain HTTP              |
 
-The config fails fast when no test database URL is set. The specs (`e2e/auth.spec.ts`,
+The config fails fast when no test database URL is set, and the spawned backend fails fast
+(`STORAGE_ENDPOINT is required`) when the four required storage values are missing. Start the local
+MinIO once with `docker compose up -d` at the repository root and keep the defaults it ships with:
+the root compose file reads `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY` and `STORAGE_BUCKET` for the
+MinIO root credentials and the bucket it creates, so the values above match the container. Set
+`STORAGE_USE_SSL=true` only when the endpoint speaks HTTPS.
+
+The specs (`e2e/auth.spec.ts`,
 `e2e/security.spec.ts`, `e2e/a11y.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each register
 a fresh account whose address carries a `crypto.randomUUID()` suffix, so the suite is re-runnable
 against the same database.
