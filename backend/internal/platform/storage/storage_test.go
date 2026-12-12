@@ -12,8 +12,6 @@ func TestObjectStorageContractAgainstTheFake(t *testing.T) {
 }
 
 func TestFakeObjectStorageImplementsObjectStorage(t *testing.T) {
-	var store ObjectStorage = newFakeObjectStorage(fakeStorageLimit)
-	if store == nil {
-		t.Fatal("compile-time check failed: the fake does not implement ObjectStorage")
-	}
+	// The assignment is the assertion: the package stops compiling when the fake no longer implements the interface.
+	var _ ObjectStorage = newFakeObjectStorage(fakeStorageLimit)
 }
