@@ -158,7 +158,8 @@ func (a *archiveVerifier) scanTrailer(ctx context.Context, wantSHA256 string) (z
 	if err != nil {
 		return zipTrailer{}, err
 	}
-	defer reader.Close()
+	// The pass reports every failure through its error, so a close failure cannot change the verdict.
+	defer func() { _ = reader.Close() }()
 
 	digester := sha256.New()
 	tail := make([]byte, 0, zipTailWindowBytes)
@@ -231,7 +232,8 @@ func (a *archiveVerifier) readDirectory(ctx context.Context, trailer zipTrailer)
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
+	// The pass reports every failure through its error, so a close failure cannot change the verdict.
+	defer func() { _ = reader.Close() }()
 
 	if err := skipBytes(reader, trailer.offset); err != nil {
 		return nil, a.failRead(err, "the central directory offset is past the end of the object")
@@ -324,7 +326,8 @@ func (a *archiveVerifier) walkEntries(ctx context.Context, entries []zipDirector
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
+	// The pass reports every failure through its error, so a close failure cannot change the verdict.
+	defer func() { _ = reader.Close() }()
 
 	position := &countingReader{source: reader}
 	inflated := int64(0)
@@ -419,7 +422,8 @@ func (a *archiveVerifier) inflateEntry(reader io.Reader, entry zipDirectoryEntry
 
 	inflater := &boundedInflater{limit: a.inflatedLimit}
 	deflate := flate.NewReader(io.LimitReader(reader, entry.compressedSize))
-	defer deflate.Close()
+	// The copy already reported a corrupt or oversized stream, so a close failure cannot change the verdict.
+	defer func() { _ = deflate.Close() }()
 	if _, err := io.Copy(inflater, deflate); err != nil {
 		if errors.Is(err, ErrArchiveTooLarge) {
 			return 0, fmt.Errorf("%w: entry %q inflates past %d bytes", ErrArchiveTooLarge, entry.name, a.inflatedLimit)
