@@ -18,6 +18,8 @@ test('registers an account, then signs in with the same credentials', async ({ p
   // Registration ends on the sign-in screen: the backend does not sign the user in.
   await expect(page).toHaveURL(/\/login\?registered=/);
   await expect(page.getByText(`Account created for ${email}`)).toBeVisible();
+  // The notification closes itself after three seconds, so the screen ends up quiet again.
+  await expect(page.getByRole('status')).toBeHidden({ timeout: 5000 });
 
   await loginUser(page, email);
 
