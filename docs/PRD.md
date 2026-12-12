@@ -76,6 +76,7 @@ The primary purpose of this project is to build practical mastery of backend, st
 #### Phase 1 Architectural & Scope Boundaries
 - **Upload mechanism:** Single-strategy streaming HTTP `multipart/form-data` through the Go API directly to `ObjectStorage.Put`, enforcing strict byte limits without buffering entire files in API memory.
 - **State separation:** Track `upload_status` (`uploading`, `uploaded`, `failed`) separately from `processing_status` (`pending`, `extracting`, `summarizing`, `completed`, `failed`).
+- **Extraction scope:** Phase 1 ships PDF text extraction first (milestone M4); extraction of DOCX, XLSX, PPTX and TXT follows in later milestones, while uploads of all five formats remain supported from M3.
 - **Job coordination:** PostgreSQL-backed jobs (`FOR UPDATE SKIP LOCKED` / transactional outbox) claimed by the Go worker, with no external message broker.
 - **Text bounds:** Enforce maximum extracted character/token limits or basic chunked summarization so dense spreadsheets or presentations do not exceed model context or spend limits.
 - **Explicitly deferred from Phase 1:** `tus` protocol, direct S3 presigned multipart uploads, OCR for scanned PDFs, images, audio, video, FFmpeg, and multi-file batch uploads.
