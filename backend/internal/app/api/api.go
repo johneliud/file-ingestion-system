@@ -14,6 +14,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/database"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 )
 
@@ -24,7 +25,7 @@ type Server interface {
 }
 
 // ServerFactory builds the HTTP server of the API application; the authenticator may be nil, leaving auth routes unmounted, and the document collaborators may be nil, leaving the document routes unmounted.
-type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, store storage.ObjectStorage) Server
+type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage) Server
 
 type Application struct {
 	logger          *slog.Logger
@@ -67,9 +68,20 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 			abandonInitialization(authenticator.Close, poolCloser(pool)))
 	}
 
+	jobRepository, err := jobs.NewRepository(pool, jobs.Options{
+		MaxAttempts:      cfg.Shared.Jobs.MaxAttempts,
+		LeaseDuration:    cfg.Shared.Jobs.LeaseDuration,
+		FirstRetryDelay:  cfg.Shared.Jobs.FirstRetryDelay,
+		SecondRetryDelay: cfg.Shared.Jobs.SecondRetryDelay,
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize API application: %w", err),
+			abandonInitialization(authenticator.Close, poolCloser(pool)))
+	}
+
 	server := newServer(cfg, dependencies.Logger, func(ctx context.Context) error {
 		return database.VerifyConnection(ctx, pool)
-	}, authenticator, repository, store)
+	}, authenticator, repository, jobRepository, store)
 
 	return &Application{
 		logger:          dependencies.Logger,

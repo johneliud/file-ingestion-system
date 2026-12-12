@@ -24,6 +24,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
@@ -372,10 +373,25 @@ func newDocumentTestEngine(t *testing.T, store storage.ObjectStorage) (*gin.Engi
 		t.Fatalf("documents.NewRepository() error = %v", err)
 	}
 
+	jobRepository, err := jobs.NewRepository(pool, integrationJobOptions())
+	if err != nil {
+		t.Fatalf("jobs.NewRepository() error = %v", err)
+	}
+
 	cfg := testConfig(t)
 	cfg.Storage = config.StorageConfig{MaxUploadBytes: integrationMaxUploadBytes}
 
-	return newEngine(cfg, testLogger(t), func(ctx context.Context) error { return nil }, authenticator, repository, store), pool, configured
+	return newEngine(cfg, testLogger(t), func(ctx context.Context) error { return nil }, authenticator, repository, jobRepository, store), pool, configured
+}
+
+// integrationJobOptions carries the specification defaults the enqueue writes onto a job, so the rows a test reads back name the attempt bound production uses.
+func integrationJobOptions() jobs.Options {
+	return jobs.Options{
+		MaxAttempts:      3,
+		LeaseDuration:    2 * time.Minute,
+		FirstRetryDelay:  30 * time.Second,
+		SecondRetryDelay: 2 * time.Minute,
+	}
 }
 
 // documentTestSession registers an account and returns its session cookie with the synchronizer token a state-changing request carries.
@@ -659,4 +675,98 @@ func mustParseUUID(t *testing.T, value string) uuid.UUID {
 	}
 
 	return parsed
+}
+
+func TestUploadEndpointQueuesAJobForAPDFUploadOnly(t *testing.T) {
+	uploads := []struct {
+		filename string
+		content  []byte
+	}{
+		{filename: "report.pdf", content: pdfUpload()},
+		{filename: "report.docx", content: ooxmlUpload(t, validation.ExtensionDOCX)},
+		{filename: "report.xlsx", content: ooxmlUpload(t, validation.ExtensionXLSX)},
+		{filename: "report.pptx", content: ooxmlUpload(t, validation.ExtensionPPTX)},
+		{filename: "report.txt", content: []byte("A plain text report of the first quarter.\n")},
+	}
+
+	for _, upload := range uploads {
+		t.Run(upload.filename, func(t *testing.T) {
+			engine, pool, store := newDocumentTestEngine(t, nil)
+
+			cookie, token := documentTestSession(t, engine)
+			recorder := serveDocumentUpload(t, engine, cookie, token, upload.filename, upload.content)
+			if recorder.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
+			}
+
+			var created documentView
+			decodeRegistrationResponse(t, recorder.Body, &created)
+			row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
+			cleanupDocumentObject(t, store, row.storageKey)
+
+			stored := documentJobRows(t, pool)
+			// Only the PDF has an extractor, so the job exists exactly once and only for it.
+			wantQueued := row.extension == validation.ExtensionPDF
+			if wantQueued && len(stored) != 1 {
+				t.Fatalf("processing job rows = %d, want exactly one queued job for a PDF upload", len(stored))
+			}
+			if !wantQueued && len(stored) != 0 {
+				t.Fatalf("processing job rows = %d, want none for a %q upload", len(stored), row.extension)
+			}
+			if !wantQueued {
+				return
+			}
+
+			job := stored[0]
+			if job.documentID != row.id {
+				t.Errorf("job document id = %s, want %s", job.documentID, row.id)
+			}
+			if job.status != "queued" {
+				t.Errorf("job status = %q, want queued", job.status)
+			}
+			if job.attempts != 0 || job.maxAttempts != integrationJobOptions().MaxAttempts {
+				t.Errorf("job attempts = (%d of %d), want (0 of %d)",
+					job.attempts, job.maxAttempts, integrationJobOptions().MaxAttempts)
+			}
+			if job.leaseToken != nil || job.leaseExpiresAt != nil {
+				t.Errorf("job lease = (%v, %v), want it unleased while queued", job.leaseToken, job.leaseExpiresAt)
+			}
+		})
+	}
+}
+
+// documentJob is one stored processing_jobs row, read straight from the table so the assertions do not depend on the repository's own queries.
+type documentJob struct {
+	documentID     uuid.UUID
+	status         string
+	attempts       int
+	maxAttempts    int
+	leaseToken     *uuid.UUID
+	leaseExpiresAt *time.Time
+}
+
+// documentJobRows reads every stored processing job row.
+func documentJobRows(t *testing.T, pool *pgxpool.Pool) []documentJob {
+	t.Helper()
+
+	rows, err := pool.Query(context.Background(), `SELECT document_id, status, attempts, max_attempts, lease_token, lease_expires_at
+		FROM processing_jobs`)
+	if err != nil {
+		t.Fatalf("query processing jobs error = %v", err)
+	}
+	defer rows.Close()
+
+	var stored []documentJob
+	for rows.Next() {
+		var job documentJob
+		if err := rows.Scan(&job.documentID, &job.status, &job.attempts, &job.maxAttempts, &job.leaseToken, &job.leaseExpiresAt); err != nil {
+			t.Fatalf("scan processing job row error = %v", err)
+		}
+		stored = append(stored, job)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read processing job rows error = %v", err)
+	}
+
+	return stored
 }

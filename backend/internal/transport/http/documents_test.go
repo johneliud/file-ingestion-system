@@ -19,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
@@ -46,7 +47,7 @@ func TestCreateDocumentStoresEverySupportedType(t *testing.T) {
 
 	for filename, content := range uploads {
 		t.Run(filename, func(t *testing.T) {
-			engine, repository, store := newUploadTestEngine(t)
+			engine, repository, _, store := newUploadTestEngine(t)
 
 			recorder := serveUpload(t, engine, uploadRequest(t, filename, content))
 			if recorder.Code != http.StatusCreated {
@@ -95,6 +96,104 @@ func TestCreateDocumentStoresEverySupportedType(t *testing.T) {
 	}
 }
 
+// TestCreateDocumentQueuesAProcessingJobForAPDFUploadOnly checks the enqueue rule against the stored extension, so the rule cannot drift from what the upload actually wrote.
+func TestCreateDocumentQueuesAProcessingJobForAPDFUploadOnly(t *testing.T) {
+	uploads := map[string][]byte{
+		"quarterly-report.pdf":  pdfUpload(),
+		"quarterly-report.docx": ooxmlUpload(t, validation.ExtensionDOCX),
+		"quarterly-report.xlsx": ooxmlUpload(t, validation.ExtensionXLSX),
+		"quarterly-report.pptx": ooxmlUpload(t, validation.ExtensionPPTX),
+		"quarterly-report.txt":  []byte("Quarterly report of the first quarter.\n"),
+	}
+
+	for filename, content := range uploads {
+		t.Run(filename, func(t *testing.T) {
+			engine, repository, queue, store := newUploadTestEngine(t)
+
+			recorder := serveUpload(t, engine, uploadRequest(t, filename, content))
+			if recorder.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
+			}
+
+			var created documentView
+			decodeRegistrationResponse(t, recorder.Body, &created)
+			documentID, err := uuid.Parse(created.ID)
+			if err != nil {
+				t.Fatalf("id = %q, want a server-generated uuid", created.ID)
+			}
+
+			row, ok := onlyRow(t, repository)
+			if !ok {
+				t.Fatal("the upload left no row behind")
+			}
+			if row.UploadStatus != "uploaded" || row.ProcessingStatus != "pending" {
+				t.Errorf("lifecycles = (%q, %q), want (uploaded, pending)", row.UploadStatus, row.ProcessingStatus)
+			}
+			// Only the PDF has an extractor, so the other formats stay pending without ever becoming a processing failure.
+			if wantQueued := row.FileExtension == validation.ExtensionPDF; wantQueued != (len(queue.enqueued) == 1) {
+				t.Errorf("enqueued jobs = %v for a %q upload, want exactly one for a PDF only", queue.enqueued, row.FileExtension)
+			}
+			if len(queue.enqueued) == 1 && queue.enqueued[0] != documentID {
+				t.Errorf("enqueued job names document %s, want %s", queue.enqueued[0], documentID)
+			}
+			if len(store.objects) != 1 {
+				t.Errorf("stored objects = %d, want the one the upload wrote", len(store.objects))
+			}
+		})
+	}
+}
+
+func TestCreateDocumentQueuesNoJobWhenTheUploadFails(t *testing.T) {
+	engine, repository, queue, store := newUploadTestEngine(t)
+	store.putError = errors.New("the object store is unavailable")
+
+	recorder := serveUpload(t, engine, uploadRequest(t, "report.pdf", pdfUpload()))
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusInternalServerError, recorder.Body.String())
+	}
+	if len(queue.enqueued) != 0 {
+		t.Errorf("enqueued jobs = %v, want none for an upload that failed", queue.enqueued)
+	}
+	row, ok := onlyRow(t, repository)
+	if !ok {
+		t.Fatal("the failed upload left no row behind")
+	}
+	if row.UploadStatus != "failed" {
+		t.Errorf("upload status = %q, want failed", row.UploadStatus)
+	}
+	if len(store.objects) != 0 {
+		t.Errorf("objects = %d, want none after a failed write", len(store.objects))
+	}
+}
+
+func TestCreateDocumentAbandonsTheUploadWhenTheEnqueueFails(t *testing.T) {
+	engine, repository, queue, store := newUploadTestEngine(t)
+	queue.enqueueError = errors.New("the job queue refused the insert")
+
+	recorder := serveUpload(t, engine, uploadRequest(t, "report.pdf", pdfUpload()))
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusInternalServerError, recorder.Body.String())
+	}
+	if got, want := recorder.Body.String(), `{"error":"internal server error"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+	if strings.Contains(recorder.Body.String(), "refused the insert") {
+		t.Errorf("body = %s, must not carry the job queue failure", recorder.Body.String())
+	}
+	row, ok := onlyRow(t, repository)
+	if !ok {
+		t.Fatal("the upload left no row behind")
+	}
+	if row.UploadStatus != "failed" {
+		t.Errorf("upload status = %q, want the upload abandoned", row.UploadStatus)
+	}
+	if len(store.objects) != 0 {
+		t.Errorf("objects = %d, want the object of the abandoned upload deleted", len(store.objects))
+	}
+}
+
 func TestCreateDocumentRejectsAnOversizedUpload(t *testing.T) {
 	oversized := pdfUploadOfSize(t, int(unitMaxUploadBytes)+4096)
 
@@ -108,7 +207,7 @@ func TestCreateDocumentRejectsAnOversizedUpload(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			engine, repository, store := newUploadTestEngine(t)
+			engine, repository, _, store := newUploadTestEngine(t)
 
 			request := uploadRequest(t, "too-large.pdf", oversized)
 			if !test.contentLength {
@@ -163,7 +262,7 @@ func TestCreateDocumentRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			engine, repository, store := newUploadTestEngine(t)
+			engine, repository, _, store := newUploadTestEngine(t)
 
 			recorder := serveUpload(t, engine, uploadRequest(t, test.filename, test.content))
 			if recorder.Code != test.want {
@@ -185,7 +284,7 @@ func TestCreateDocumentRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 }
 
 func TestCreateDocumentRejectsAnArchiveThatIsNoPackage(t *testing.T) {
-	engine, repository, store := newUploadTestEngine(t)
+	engine, repository, _, store := newUploadTestEngine(t)
 
 	// The ZIP signature and the archive type pass the pre-upload check, so the stored check decides the package is no OOXML document.
 	brokenPackage := zipUpload(t, zipEntry{name: "notes.txt", body: []byte("an archive without the package part")})
@@ -333,7 +432,7 @@ func TestCreateDocumentStopsRetryingTheDeleteWhenTheRequestEnds(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	engine, repository := newUploadTestEngineOver(t, disconnectingStore{fakeStore: store, disconnect: cancel})
+	engine, repository, _ := newUploadTestEngineOver(t, disconnectingStore{fakeStore: store, disconnect: cancel})
 	request := uploadRequest(t, "broken.docx", notAPackage(t)).WithContext(ctx)
 
 	recorder := serveRequest(engine, request)
@@ -361,7 +460,7 @@ func TestCreateDocumentStopsRetryingTheDeleteWhenTheRequestEnds(t *testing.T) {
 }
 
 func TestCreateDocumentLeavesTheRowRecoverableWhenTheDeleteKeepsFailing(t *testing.T) {
-	engine, repository, store := newUploadTestEngine(t)
+	engine, repository, _, store := newUploadTestEngine(t)
 	store.failEveryDelete(errors.New("the object store refuses the delete"))
 
 	recorder := serveUpload(t, engine, uploadRequest(t, "broken.docx", notAPackage(t)))
@@ -443,7 +542,7 @@ func TestCreateDocumentRejectsAMalformedRequest(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			engine, repository, store := newUploadTestEngine(t)
+			engine, repository, _, store := newUploadTestEngine(t)
 
 			recorder := serveRequest(engine, test.request(t))
 			if recorder.Code != http.StatusBadRequest {
@@ -459,7 +558,7 @@ func TestCreateDocumentRejectsAMalformedRequest(t *testing.T) {
 }
 
 func TestCreateDocumentSanitizesTheFilenameItStores(t *testing.T) {
-	engine, _, _ := newUploadTestEngine(t)
+	engine, _, _, _ := newUploadTestEngine(t)
 
 	recorder := serveUpload(t, engine, uploadRequest(t, "../../etc/report.pdf", pdfUpload()))
 	if recorder.Code != http.StatusCreated {
@@ -477,7 +576,7 @@ func TestCreateDocumentSanitizesTheFilenameItStores(t *testing.T) {
 }
 
 func TestCreateDocumentMarksTheDocumentFailedWhenStorageFails(t *testing.T) {
-	engine, repository, store := newUploadTestEngine(t)
+	engine, repository, _, store := newUploadTestEngine(t)
 	store.putError = errors.New("the object store is unavailable")
 
 	recorder := serveUpload(t, engine, uploadRequest(t, "report.pdf", pdfUpload()))
@@ -507,7 +606,7 @@ func TestCreateDocumentMarksTheDocumentFailedWhenStorageFails(t *testing.T) {
 }
 
 func TestCreateDocumentGivesEveryUploadItsOwnIdentity(t *testing.T) {
-	engine, repository, store := newUploadTestEngine(t)
+	engine, repository, _, store := newUploadTestEngine(t)
 
 	first := serveUpload(t, engine, uploadRequest(t, "duplicate.pdf", pdfUpload()))
 	second := serveUpload(t, engine, uploadRequest(t, "duplicate.pdf", pdfUpload()))
@@ -538,7 +637,7 @@ func TestCreateDocumentGivesEveryUploadItsOwnIdentity(t *testing.T) {
 }
 
 func TestReadDocumentAnswersTheOwnerOnly(t *testing.T) {
-	engine, _, _ := newUploadTestEngine(t)
+	engine, _, _, _ := newUploadTestEngine(t)
 
 	recorder := serveUpload(t, engine, uploadRequest(t, "report.pdf", pdfUpload()))
 	if recorder.Code != http.StatusCreated {
@@ -577,17 +676,17 @@ func TestReadDocumentAnswersTheOwnerOnly(t *testing.T) {
 }
 
 // newUploadTestEngine serves the document routes with the collaborators a case supplies, so the failure mapping can be exercised without a database.
-func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeStore) {
+func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeStore) {
 	t.Helper()
 
 	store := newFakeStore(unitMaxUploadBytes)
-	engine, repository := newUploadTestEngineOver(t, store)
+	engine, repository, queue := newUploadTestEngineOver(t, store)
 
-	return engine, repository, store
+	return engine, repository, queue, store
 }
 
 // newUploadTestEngineOver serves the document routes over the store the case supplies, which a case can wrap in one that fails its deletes.
-func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository) {
+func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository, *fakeJobQueue) {
 	t.Helper()
 
 	// Production mode keeps Gin quiet so the tests do not depend on global debug output.
@@ -596,8 +695,9 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 	gin.SetMode(gin.ReleaseMode)
 
 	repository := newFakeRepository()
+	queue := newFakeJobQueue()
 	handlers := documentHandlers{
-		service: newDocumentService(repository, store, unitMaxUploadBytes),
+		service: newDocumentService(repository, store, queue, unitMaxUploadBytes),
 		logger:  testLogger(t),
 	}
 
@@ -614,7 +714,7 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 	engine.POST("/documents", handlers.create)
 	engine.GET("/documents/:id", handlers.read)
 
-	return engine, repository
+	return engine, repository, queue
 }
 
 // assertNoStoredObject reports a run that left neither a row implying a stored file nor an object behind.
@@ -866,10 +966,17 @@ func (f *fakeRepository) Reserve(_ context.Context, params documents.ReservePara
 	return &stored, nil
 }
 
-func (f *fakeRepository) MarkUploaded(_ context.Context, userID, documentID uuid.UUID, fileSizeBytes int64, digest string) (bool, error) {
+func (f *fakeRepository) CompleteUpload(_ context.Context, userID, documentID uuid.UUID, fileSizeBytes int64, digest string, complete documents.CompleteUploadFunc) (bool, error) {
 	document, ok := f.documents[documentID]
 	if !ok || document.UserID != userID || document.UploadStatus != "uploading" {
 		return false, nil
+	}
+
+	// The companion write holds no transaction here, so a failure it returns is the one a case induces.
+	if complete != nil {
+		if err := complete(context.Background(), nil); err != nil {
+			return false, err
+		}
 	}
 
 	document.UploadStatus = "uploaded"
@@ -901,6 +1008,25 @@ func (f *fakeRepository) GetByID(_ context.Context, userID, documentID uuid.UUID
 	stored := *document
 
 	return &stored, nil
+}
+
+// fakeJobQueue is an in-memory jobQueue that records the jobs an upload enqueued and can be made to refuse one.
+type fakeJobQueue struct {
+	enqueued     []uuid.UUID
+	enqueueError error
+}
+
+func newFakeJobQueue() *fakeJobQueue {
+	return &fakeJobQueue{}
+}
+
+func (f *fakeJobQueue) Enqueue(_ context.Context, _ pgx.Tx, documentID uuid.UUID) error {
+	if f.enqueueError != nil {
+		return f.enqueueError
+	}
+	f.enqueued = append(f.enqueued, documentID)
+
+	return nil
 }
 
 // fakeStore is an in-memory ObjectStorage that enforces the size limit and can be made to fail, so a test can induce a storage failure.
