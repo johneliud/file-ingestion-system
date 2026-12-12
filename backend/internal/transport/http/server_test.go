@@ -245,7 +245,7 @@ func newTestServer(t *testing.T, cfg config.APIConfig, check func(ctx context.Co
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return New(cfg, testLogger(t), check, nil)
+	return New(cfg, testLogger(t), check, nil, nil, nil)
 }
 
 func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Engine {
@@ -254,7 +254,7 @@ func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Eng
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return newEngine(testConfig(t), testLogger(t), check, nil)
+	return newEngine(testConfig(t), testLogger(t), check, nil, nil, nil)
 }
 
 func testConfig(t *testing.T) config.APIConfig {
@@ -265,6 +265,11 @@ func testConfig(t *testing.T) config.APIConfig {
 			// Production mode keeps Gin quiet so the tests do not depend on global debug output.
 			Environment: "production",
 			Log:         config.LogConfig{Level: "INFO", Format: "text"},
+		},
+		// The base URL is the allowed Origin of a pre-session request, so it matches the authenticator built in the test engines.
+		Auth: config.AuthConfig{
+			Secret:  registrationTestSecret,
+			BaseURL: testAuthBaseURL,
 		},
 		Host:              "127.0.0.1",
 		Port:              8080,

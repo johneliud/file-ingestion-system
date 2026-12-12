@@ -6,9 +6,11 @@ processes: the **API** (`cmd/api`) and the **worker** (`cmd/worker`).
 ## Prerequisites
 
 - Go (see the `go` directive in `go.mod`)
-- `goose` — already pinned as a tool dependency in `go.mod`, so `go tool goose`
+- `goose`, already pinned as a tool dependency in `go.mod`, so `go tool goose`
   works without a separate install
 - A reachable PostgreSQL server
+- Docker with the Compose plugin, for local MinIO (see
+  [Object storage](#object-storage))
 
 ## Configuration
 
@@ -23,27 +25,161 @@ Create your local file from the template:
 cp .env.example .env
 ```
 
-| Variable                  | Used by        | Default                 | Notes                                                                   |
-| ------------------------- | -------------- | ----------------------- | ----------------------------------------------------------------------- |
-| `APP_ENV`                 | API and worker | —                       | Required. Free-form (`local`, `test`, `production`); `production` makes the log format default to JSON. |
-| `DATABASE_URL`            | API and worker | —                       | Required. PostgreSQL URL: `postgres://USER:PASSWORD@HOST:5432/DATABASE`. |
-| `AUTH_SECRET`             | API            | —                       | Required. Exactly 32 bytes; generate with `openssl rand -hex 16`.       |
-| `AUTH_BASE_URL`           | API            | `http://localhost:8080` | Absolute `http`/`https` URL with a host.                                |
-| `API_HOST`                | API            | `0.0.0.0`               | Must not be empty.                                                      |
-| `API_PORT`                | API            | `8080`                  | Integer between 1024 and 65535.                                         |
-| `API_READ_HEADER_TIMEOUT` | API            | `5s`                    | Positive Go duration.                                                   |
-| `API_IDLE_TIMEOUT`        | API            | `2m`                    | Positive Go duration.                                                   |
-| `API_SHUTDOWN_TIMEOUT`    | API            | `30s`                   | Positive Go duration.                                                   |
-| `WORKER_CONCURRENCY`      | Worker         | `1`                     | Integer greater than zero.                                              |
-| `LOG_LEVEL`               | API and worker | `INFO`                  | One of `DEBUG`, `INFO`, `WARN`, `ERROR`.                                |
-| `LOG_FORMAT`              | API and worker | `text`                  | One of `text` or `json`.                                                |
+| Variable                    | Used by        | Default                 | Notes                                                                   |
+| --------------------------- | -------------- | ----------------------- | ----------------------------------------------------------------------- |
+| `APP_ENV`                   | API and worker | -                        | Required. Free-form (`local`, `test`, `production`); `production` makes the log format default to JSON. |
+| `DATABASE_URL`              | API and worker | -                        | Required. PostgreSQL URL: `postgres://USER:PASSWORD@HOST:5432/DATABASE`. |
+| `AUTH_SECRET`               | API            | -                        | Required. Exactly 32 bytes; generate with `openssl rand -hex 16`.       |
+| `AUTH_BASE_URL`             | API            | `http://localhost:8080` | Absolute `http`/`https` URL with a host. Must be the browser-facing origin of the application, the origin browsers send, which may differ from the API listen address (the Angular dev proxy on port 4200 needs `http://localhost:4200`); it defaults to `http://localhost:8080`, which equals the API listen address only when the API listens on localhost port 8080. |
+| `STORAGE_ENDPOINT`          | API, worker    | -                        | Required for the API process. Host and port without a scheme, for example `127.0.0.1:9000`. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_ACCESS_KEY`        | API, worker    | -                        | Required for the API process. Access key id; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_SECRET_KEY`        | API, worker    | -                        | Required for the API process. Secret access key; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_BUCKET`            | API, worker    | -                        | Required for the API process. Private bucket for uploads. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_USE_SSL`           | API, worker    | `false`                 | `true` or `false`; use `true` for HTTPS endpoints.                      |
+| `STORAGE_MAX_UPLOAD_BYTES`  | API, worker    | `26214400`              | Positive number of bytes (25 MiB); larger uploads are rejected.         |
+| `STORAGE_UPLOAD_STALE_AFTER`| API, worker    | `10m`                   | Positive Go duration after which an unfinished upload is recovered.     |
+| `API_HOST`                  | API            | `0.0.0.0`               | Must not be empty.                                                      |
+| `API_PORT`                  | API            | `8080`                  | Integer between 1024 and 65535.                                         |
+| `API_READ_HEADER_TIMEOUT`   | API            | `5s`                    | Positive Go duration.                                                   |
+| `API_IDLE_TIMEOUT`          | API            | `2m`                    | Positive Go duration.                                                   |
+| `API_SHUTDOWN_TIMEOUT`      | API            | `30s`                   | Positive Go duration.                                                   |
+| `WORKER_CONCURRENCY`        | Worker         | `1`                     | Integer greater than zero.                                              |
+| `LOG_LEVEL`                 | API and worker | `INFO`                  | One of `DEBUG`, `INFO`, `WARN`, `ERROR`.                                |
+| `LOG_FORMAT`                | API and worker | `text`                  | One of `text` or `json`.                                                |
 
-Never commit real values — `.env` is git-ignored; use placeholders such as
+Never commit real values: `.env` is git-ignored; use placeholders such as
 `postgres://USER:PASSWORD@HOST:5432/DATABASE` in any command you share.
+
+## Object storage
+
+Uploads are stored in an S3-compatible object store. Locally this is MinIO,
+started from the repository root with:
+
+```bash
+docker compose up -d
+```
+
+Stop it with `docker compose down`, or `docker compose down -v` to also remove the
+stored data.
+
+That command starts a single MinIO service (S3 API on `127.0.0.1:9000`, web
+console on `http://localhost:9001`), creates the private bucket `documents`, and
+uses the root credentials `minioadmin` / `minioadmin` by default. The credentials
+and bucket name can be overridden in a root `.env` file
+(`STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET`); mirror any change
+in `backend/.env` so both processes reach the same instance.
+
+The container images are elestio builds of MinIO OSS, because MinIO no longer
+publishes container images for the community edition. The bundled `mc` client
+creates the private bucket, so no separate tooling is needed; review the images
+before upgrading them.
+
+The matching backend configuration, already present in `.env.example`, is:
+
+```bash
+STORAGE_ENDPOINT=127.0.0.1:9000
+STORAGE_ACCESS_KEY=minioadmin
+STORAGE_SECRET_KEY=minioadmin
+STORAGE_BUCKET=documents
+STORAGE_USE_SSL=false
+```
+
+The API process requires all four `STORAGE_*` values above and fails startup with
+a clear error when any is missing or malformed. The worker process does not
+require them: with no storage variable set it starts without storage, and with a
+partial configuration it fails with the same "is required" errors so a
+half-configured deployment is never accepted silently.
+
+### Storage adapter
+
+Objects are read and written through the `ObjectStorage` interface in
+`internal/platform/storage`, which carries no vendor types so the production S3
+adapter can replace the local one without touching callers. The MinIO
+implementation is `storage.NewMinioStore(config.StorageConfig)`.
+
+`Put` streams directly to the store and never buffers a whole object: the SDK
+uploads bounded parts, so an upload of any size holds at most one part buffer
+(16 MiB by default, derived from `STORAGE_MAX_UPLOAD_BYTES`) plus its signing
+buffers. A caller that does not know the length of a stream passes
+`storage.UnknownSize`; a stream longer than `STORAGE_MAX_UPLOAD_BYTES` aborts the
+upload and leaves no object behind. `Delete` is idempotent, so removing an
+object that is already absent succeeds.
+
+The adapter never logs credentials, object content, or object keys.
+
+## Upload validation
+
+Upload content is validated against its bytes, never the filename or the
+`Content-Type` the client sends. The `internal/validation` package owns that:
+
+- The extension allowlist is `.pdf`, `.docx`, `.xlsx`, `.pptx` and `.txt`;
+  every other extension is rejected before the upload reaches the store.
+- `Check` peeks a bounded number of leading bytes (64 KiB) and runs the checks
+  a bounded peek can settle: the extension allowlist, the content-derived
+  media type, and the format signature. The media type is an exact match per
+  extension, with two exceptions the detection library cannot avoid. A `.txt`
+  upload must sit in the library's text family (`text/plain`, `text/csv`,
+  `text/html`, `text/xml`, `application/json` and the rest), because plain text
+  carries no magic bytes and any text export grades into a sub-type, while a
+  PDF, an archive or content with a NUL byte in it falls outside that family. A
+  `.docx`, `.xlsx` or `.pptx` must be detected as its own OOXML type or as the
+  generic `application/zip` the library falls back to when its 3072-byte
+  detection window cannot reach the part that names the type, so a package whose
+  first entry is large or incompressible is not refused before it is stored. A
+  ZIP-based package the library cannot name is accepted on its signature, and
+  the stored check still decides whether the archive is a well-formed OOXML
+  package. The reader `Check` returns continues the stream after the peek, so
+  the upload can be stored without re-reading anything.
+- `VerifyStored` reads the stored object back through the `ObjectStorage`
+  interface in bounded chunks and re-validates the structure the extension
+  promises: the PDF header, `startxref` trailer and trailing `%%EOF`; an OOXML
+  package as a well-formed ZIP whose central directory lists
+  `[Content_Types].xml`; or UTF-8 text without NUL bytes. Every OOXML entry is
+  inflated into a bounded discard counter, so an archive that inflates past
+  256 MiB or past a 1000:1 ratio is aborted mid-decompression instead of
+  running the process out of memory. No pass buffers a whole object: the
+  largest single read is 32 KiB.
+- The SHA-256 of an upload is computed while it streams, with `NewHashReader`,
+  and compared against the digest of the stored object, so the object that was
+  accepted is proven to be the one that was stored.
+- `SanitizeFilename` reduces a client-supplied filename to display metadata
+  only: it strips path components, rejects control characters and invalid
+  UTF-8, and enforces the 255 character limit of `documents.original_filename`
+  on rune boundaries.
+
+Rejecting an upload that fails either check, and enforcing the upload size
+limit while the stream is read, belong to the upload endpoint documented in
+[Documents](#documents).
+
+## Document repository
+
+`internal/platform/documents` owns the `documents` table. It reads and writes
+it with pgx over `pgxpool`, and every statement binds its values as
+parameters, so no query is built from user input:
+
+- `Reserve` inserts a row in the `uploading` state with a server-generated
+  document id and the opaque key `users/{user_id}/{document_id}`, before any
+  bytes are written, so an interrupted upload stays discoverable.
+- `MarkUploaded` and `MarkFailed` are guarded by
+  `WHERE id = $1 AND user_id = $2 AND upload_status = 'uploading'` and report
+  whether the transition applied, so a retry cannot double-apply it. Both
+  states are terminal.
+- `GetByID` reads a single document scoped to its owner and reports
+  `documents.ErrNotFound` for another user's document, so ownership is not
+  disclosed.
+- `RecoverStaleUploads` is the bounded recovery pass for uploads that stayed
+  in `uploading` past `STORAGE_UPLOAD_STALE_AFTER`. It claims a batch of stale
+  rows with `FOR UPDATE SKIP LOCKED`, confirms each one against the
+  `ObjectStorage` interface, deletes any object that is still there, and marks
+  the row `failed` through the same guarded transition. Concurrent passes
+  therefore cannot abandon the same upload twice.
+
+Processing jobs, leases, deletion endpoints and retention enforcement are not
+implemented here; they belong to later milestones.
 
 ## Database
 
-Create the database named in `DATABASE_URL` before starting either process —
+Create the database named in `DATABASE_URL` before starting either process;
 both fail to start when the database is missing or unreachable:
 
 ```bash
@@ -93,11 +229,112 @@ curl http://localhost:8080/health/live
 curl http://localhost:8080/health/ready
 ```
 
+## Authentication and CSRF protection
+
+Every application route lives under the versioned group, so it carries the
+`API-Version` header and runs the version check first; the health endpoints stay
+outside the group and are unversioned.
+
+| Endpoint                        | Description                                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `POST /auth/users`              | Registers an account. Pre-session, so it is guarded by its `Origin` header.                                    |
+| `POST /auth/sessions`           | Authenticates and creates a session; the session token travels only in the cookie. Pre-session, so `Origin` guards it. |
+| `DELETE /auth/sessions/current` | Revokes the current session and always clears the session cookie.                                              |
+| `GET /auth/users/me`            | Answers the authenticated user's own resource.                                                                 |
+| `GET /auth/csrf`                | Issues a fresh synchronizer token for the current session and replaces the stored hash. Requires a valid session. |
+
+CSRF protection follows the synchronizer-token design of
+`docs/database-design-specification.md` (section 4.2):
+
+- A cryptographically random token is generated per session and only its
+  SHA-256 hash is stored; the raw token is returned once by `GET /auth/csrf`
+  with `Cache-Control: no-store`.
+- Every state-changing request under the versioned routes (`POST`, `DELETE`,
+  `PUT`, `PATCH` and the rest) that carries a valid session must present that
+  token in the `X-CSRF-Token` header, and it is compared against the stored
+  hash in constant time. The guard deliberately skips the token check when the
+  request carries no valid session, because such a request has nothing to forge
+  with, so a session-less logout still answers `204`. Reissuing a token
+  invalidates the previous one.
+- `GET`, `HEAD` and `OPTIONS` are safe methods and never modify state, so they
+  are unaffected by the guard.
+- A rejected request answers one generic `403` `{"error":"request rejected"}`,
+  so a caller cannot tell a token rejection from an Origin rejection apart.
+  The guard never answers a session failure itself: a request with no valid
+  session falls through to `requireAuth`, which answers its own generic `401`
+  `{"error":"authentication required"}`.
+- Registration and login have no session yet, so their `Origin` header is the
+  pre-session safeguard: a present `Origin` must name the scheme and host of
+  `AUTH_BASE_URL`, while an absent one is accepted because only browsers send it.
+
+The session, cookie and authentication architecture is unchanged: the cookie is
+still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
+
+## Documents
+
+| Endpoint          | Description                                                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| `POST /documents` | Uploads one supported document, validates it, and stores it privately.                                         |
+| `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata.    |
+
+Both routes carry the `API-Version` header, so they live under the versioned
+group and run its version check first. `POST /documents` changes state, so it
+requires a valid session and the `X-CSRF-Token` header; `GET /documents/{id}`
+requires a valid session and, as a safe method, is unaffected by the CSRF guard.
+A document that belongs to another user is answered the same way as one that
+does not exist, so ownership is not disclosed.
+
+### Upload behaviour
+
+The request is `multipart/form-data` carrying exactly one `file` part. A
+request that is not multipart, that carries no part, that carries a part
+another name, or that carries more than that one part is answered `400`.
+
+The flow never buffers the whole file:
+
+1. The leading bytes of the part are checked against its content, never the
+   filename or the `Content-Type` the client sends.
+2. The document row is reserved in the `uploading` state with a
+   server-generated id and the opaque key
+   `users/{user_id}/{document_id}`, before any byte is written, so an
+   interrupted upload stays discoverable.
+3. The bytes stream straight into the object store while they are hashed, with
+   `storage.UnknownSize` as the size: the limit of `STORAGE_MAX_UPLOAD_BYTES`
+   is enforced while the stream is read, so it holds whether or not the client
+   declared a length.
+4. The stored object is read back through the storage interface in bounded
+   chunks and its structure and digest are verified.
+5. Only then is the row moved to `upload_status = 'uploaded'` with the measured
+   digest, size, media type and extension.
+
+Any failure at those steps deletes the object it may have written and marks the
+row `failed`, so no record implies a stored file that does not exist and no
+object outlives its row. Duplicate uploads are allowed, and each one receives
+its own document id and storage key.
+
+Response status codes:
+
+| Status | Meaning                                                                                |
+| ------ | -------------------------------------------------------------------------------------- |
+| `201`  | The document is stored; the body carries its metadata, including `upload_status`.      |
+| `400`  | The request is not a well-formed single-file upload.                                   |
+| `401`  | The request carries no valid session.                                                  |
+| `403`  | The state-changing request carries no valid synchronizer token or Origin.               |
+| `404`  | No document with that id belongs to the caller.                                        |
+| `413`  | The stream passed `STORAGE_MAX_UPLOAD_BYTES`; the row is failed and no object is stored. |
+| `415`  | The extension is outside the allowlist.                                                |
+| `422`  | The content does not match the extension, or the stored structure is invalid.           |
+| `500`  | The store or the database failed; the object was removed and the row marked failed.     |
+
+Every failure answers one `{"error": ...}` body that carries none of the
+internal detail, and neither the responses nor the log lines carry the
+filename, the storage key, or a credential.
+
 ## Tests
 
 ```bash
-go test ./...
-go test -race ./...
+go test -p 1 ./...
+go test -p 1 ./... -race
 go vet ./...
 gofmt -l .   # prints nothing when every file is formatted
 ```
@@ -117,7 +354,67 @@ TEST_DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=disable" 
 `-count=1` disables the test cache. These tests are skipped when
 `TEST_DATABASE_URL` is not set.
 
+The document upload tests in `internal/transport/http` store real objects and
+verify what the store holds, so they also need the storage configuration below
+and skip when it is not exported.
+
+`internal/platform/database` contains a migration integration test that
+applies and rolls back a migration. It creates its own database on the same
+server and drops it afterwards, so the role in `TEST_DATABASE_URL` needs
+`CREATE DATABASE` rights; the test database named in `TEST_DATABASE_URL` must
+still exist because it is the maintenance database used to create it.
+
+`internal/platform/documents` does the same: each of its PostgreSQL integration
+tests creates a dedicated database, applies the repository migrations to it,
+and drops it afterwards, so those tests never touch the tables the
+authentication and HTTP tests truncate. Its upload-recovery tests also need
+the storage configuration below, because they confirm an abandoned upload
+against a real object store.
+
+### Storage-backed tests
+
+Any test that reaches the object store expects the same storage configuration
+the API process uses. Start local MinIO first and export the variables from
+[Object storage](#object-storage) for the run:
+
+```bash
+STORAGE_ENDPOINT=127.0.0.1:9000 \
+STORAGE_ACCESS_KEY=minioadmin \
+STORAGE_SECRET_KEY=minioadmin \
+STORAGE_BUCKET=documents \
+  go test -p 1 ./internal/platform/storage -count=1 -v
+```
+
+`internal/platform/storage` contains the object-storage tests. They split into:
+
+- Unit tests that run without MinIO and cover the `ObjectStorage` contract
+  against an in-memory fake, the size-limiting reader, and the validation the
+  adapter performs before it contacts the store.
+- Integration tests against a real MinIO that cover put/get/delete/exists,
+  unknown-size streaming over several parts, the aborted oversized upload,
+  idempotent deletes, and context cancellation and deadlines.
+
+The CI backend job also runs a MinIO service container on `127.0.0.1:9000` with
+`STORAGE_USE_SSL=false` and a PostgreSQL service container, but the workflow file
+stores no credentials or identifiers: the MinIO credentials come from the
+`STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` repository secrets, the bucket name
+from the `STORAGE_BUCKET` repository variable, the test database user and password
+from the `TEST_DATABASE_USER` and `TEST_DATABASE_PASSWORD` secrets, and the
+database name from the `TEST_DATABASE_NAME` repository variable. CI does not
+create the bucket; the storage-backed tests create it themselves when it is
+absent.
+
+The integration tests use a unique key prefix per run and delete every object
+they create, including the objects of an aborted upload. The CI test step runs
+`go test -p 1 ./... -race` because the
+integration tests share one test database. `STORAGE_MAX_UPLOAD_BYTES` and
+`STORAGE_UPLOAD_STALE_AFTER` fall back to their defaults and do not need to be
+exported; the multi-part streaming test skips itself when
+`STORAGE_MAX_UPLOAD_BYTES` is set below one part.
+
 ## Related documentation
 
 - Routes, API versioning and cookie behaviour: `internal/transport/http/`.
+- Upload content validation and integrity checks: `internal/validation/`.
+- Document metadata, opaque storage keys and upload recovery: `internal/platform/documents/`.
 - Schema: `migrations/` and `docs/database-design-specification.md`.

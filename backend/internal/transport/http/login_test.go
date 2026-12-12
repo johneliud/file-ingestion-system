@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -241,6 +242,11 @@ func TestLoginRouteRequiresAuthenticator(t *testing.T) {
 
 // newLoginTestEngine returns an engine with the auth routes mounted over a migrated test database, plus its authenticator.
 func newLoginTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool, *auth.Authenticator) {
+	return newLoginTestEngineWithLogger(t, testLogger(t))
+}
+
+// newLoginTestEngineWithLogger is newLoginTestEngine with a caller-supplied logger, so a test can assert which log lines a route emits.
+func newLoginTestEngineWithLogger(t *testing.T, logger *slog.Logger) (*gin.Engine, *pgxpool.Pool, *auth.Authenticator) {
 	t.Helper()
 
 	url := os.Getenv("TEST_DATABASE_URL")
@@ -262,7 +268,7 @@ func newLoginTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool, *auth.Authent
 
 	authenticator, err := auth.New(config.AuthConfig{
 		Secret:  registrationTestSecret,
-		BaseURL: "http://localhost:8080",
+		BaseURL: testAuthBaseURL,
 	}, pool)
 	if err != nil {
 		t.Fatalf("auth.New() error = %v", err)
@@ -273,7 +279,7 @@ func newLoginTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool, *auth.Authent
 		}
 	})
 
-	engine := newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error { return nil }, authenticator)
+	engine := newEngine(testConfig(t), logger, func(ctx context.Context) error { return nil }, authenticator, nil, nil)
 	return engine, pool, authenticator
 }
 
@@ -286,11 +292,7 @@ func registerLoginUser(t *testing.T, engine *gin.Engine, email string) {
 	}
 }
 
+// serveLogin serves a login the way a non-browser client does, without an Origin header.
 func serveLogin(engine *gin.Engine, body string) *httptest.ResponseRecorder {
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/auth/sessions", strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(apiVersionHeader, supportedAPIVersion)
-	engine.ServeHTTP(recorder, request)
-	return recorder
+	return serveLoginWithOrigin(engine, body, "")
 }

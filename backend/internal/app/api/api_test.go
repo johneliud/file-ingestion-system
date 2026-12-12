@@ -15,7 +15,9 @@ import (
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
 	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 )
 
 func TestNew(t *testing.T) {
@@ -313,6 +315,30 @@ func TestRunReturnsDeadlineErrorWhenPoolClosureIsBlocked(t *testing.T) {
 	}
 }
 
+func TestAbandonInitializationClosesBothHandles(t *testing.T) {
+	closed := make([]string, 0, 2)
+	authError := errors.New("close authenticator database handle: the handle is already closed")
+	poolError := errors.New("close database pool: the pool is already closed")
+
+	err := abandonInitialization(func() error {
+		closed = append(closed, "auth")
+		return authError
+	}, func() error {
+		closed = append(closed, "pool")
+		return poolError
+	})
+
+	if !errors.Is(err, authError) {
+		t.Errorf("abandonInitialization() error = %v, want the authenticator close error", err)
+	}
+	if !errors.Is(err, poolError) {
+		t.Errorf("abandonInitialization() error = %v, want the pool close error", err)
+	}
+	if len(closed) != 2 || closed[0] != "auth" || closed[1] != "pool" {
+		t.Errorf("closed handles = %v, want [auth pool]", closed)
+	}
+}
+
 func newTestApplication(t *testing.T, writer io.Writer, server Server, closePool func()) *Application {
 	t.Helper()
 
@@ -328,7 +354,7 @@ func newTestApplication(t *testing.T, writer io.Writer, server Server, closePool
 	}
 }
 
-func stubServerFactory(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator) Server {
+func stubServerFactory(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, store storage.ObjectStorage) Server {
 	return newStubServer()
 }
 

@@ -1,0 +1,67 @@
+<div class="flex flex-col items-end gap-2 px-4 pt-3 sm:px-6">
+  @for (notification of notifications(); track notification.id) {
+    <div
+      [attr.role]="notification.kind === 'danger' ? 'alert' : 'status'"
+      [class]="toneClasses[notification.kind]"
+      class="pointer-events-auto flex max-w-[75vw] items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-card lg:max-w-[25vw]"
+    >
+      @if (notification.kind === 'success') {
+        <!-- lucide-static: check-circle -->
+        <svg
+          class="mt-0.5 size-4 shrink-0"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+          <path d="m9 11 3 3L22 4" />
+        </svg>
+      } @else {
+        <!-- lucide-static: alert-circle -->
+        <svg
+          class="mt-0.5 size-4 shrink-0"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" x2="12" y1="8" y2="12" />
+          <line x1="12" x2="12.01" y1="16" y2="16" />
+        </svg>
+      }
+      <span class="min-w-0 flex-1 wrap-break-word">{{ notification.message }}</span>
+      <button
+        type="button"
+        (click)="dismiss(notification)"
+        class="mt-0.5 shrink-0 rounded transition-colors hover:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        aria-label="Dismiss notification"
+      >
+        <!-- lucide-static: x -->
+        <svg
+          class="size-4"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </div>
+  }
+</div>

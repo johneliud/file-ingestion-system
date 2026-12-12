@@ -4,15 +4,18 @@ import { ActivatedRoute, Router, provideRouter } from '@angular/router';
 
 import { installFakeBroadcastChannel } from '../auth/broadcast-channel.fake';
 import { AuthService } from '../auth/auth.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { Login } from './login';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
+const TOKEN = 'synchronizer-token-of-the-current-session';
 
 describe('Login', () => {
   let fixture: ComponentFixture<Login>;
   let page: LoginPage;
   let httpMock: HttpTestingController;
   let router: Router;
+  let notifications: NotificationsService;
   let queryParams: Map<string, string>;
 
   beforeEach(async () => {
@@ -34,9 +37,15 @@ describe('Login', () => {
     page = new LoginPage(fixture);
     httpMock = TestBed.inject(HttpTestingController);
     router = TestBed.inject(Router);
+    notifications = TestBed.inject(NotificationsService);
   });
 
   afterEach(() => {
+    // Notifications close themselves on timers; clear them so no test leaks into the next.
+    const service = TestBed.inject(NotificationsService);
+    for (const notification of service.notifications()) {
+      service.dismiss(notification.id);
+    }
     httpMock.verify();
     vi.unstubAllGlobals();
   });
@@ -45,6 +54,7 @@ describe('Login', () => {
     await page.submit();
     httpMock.expectOne('/auth/sessions').flush(IDENTITY, { status: 201, statusText: 'Created' });
     httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
     await settle(fixture);
   }
 
@@ -54,6 +64,26 @@ describe('Login', () => {
     expect(page.input('login-email').getAttribute('autocomplete')).toBe('email');
     expect(page.input('login-password').getAttribute('autocomplete')).toBe('current-password');
     expect(page.submitButton().textContent).toContain('Sign in');
+  });
+
+  it('carries no alert container of its own; the notification region owns announcements', () => {
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[role="alert"], [role="status"]')).toBeNull();
+  });
+
+  it('announces a completed registration through the global notifications', () => {
+    queryParams.set('registered', IDENTITY.email);
+    const registeredFixture = TestBed.createComponent(Login);
+
+    registeredFixture.detectChanges();
+
+    const published = TestBed.inject(NotificationsService).notifications();
+    expect(published.length).toBeGreaterThan(0);
+    expect(published.every((notification) => notification.kind === 'success')).toBe(true);
+    expect(published[0]?.message).toBe(
+      `Account created for ${IDENTITY.email}. Sign in to continue.`,
+    );
   });
 
   it('explains a malformed email address without sending anything', async () => {
@@ -86,13 +116,15 @@ describe('Login', () => {
     posted.flush({ error: 'invalid credentials' }, { status: 401, statusText: '' });
     await settle(fixture);
 
-    expect(page.alert()).toBe('Incorrect email or password.');
+    expect(notifications.notifications()).toHaveLength(1);
+    expect(notifications.notifications()[0]?.kind).toBe('danger');
+    expect(notifications.notifications()[0]?.message).toBe('Incorrect email or password.');
     expect(page.input('login-email').value).toBe(IDENTITY.email);
     expect(page.input('login-password').value).toBe('correct horse battery');
     httpMock.expectNone('/auth/users/me');
   });
 
-  it('moves focus to the failure message when the server rejects the credentials', async () => {
+  it('announces a rejected submission instead of moving focus off the form', async () => {
     fixture.detectChanges();
     page.setField('login-email', IDENTITY.email);
     page.setField('login-password', 'correct horse battery');
@@ -103,8 +135,9 @@ describe('Login', () => {
       .flush({ error: 'invalid credentials' }, { status: 401, statusText: '' });
     await settle(fixture);
 
-    expect(page.alert()).toBe('Incorrect email or password.');
-    expect(document.activeElement?.getAttribute('role')).toBe('alert');
+    expect(notifications.notifications()[0]?.message).toBe('Incorrect email or password.');
+    expect(fixture.nativeElement.querySelector('[role="alert"]')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it('takes the visitor to the dashboard once the server confirms the session', async () => {
@@ -157,6 +190,7 @@ describe('Login', () => {
     expect(page.submitButton().textContent).toContain('Signing in');
 
     httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
     await settle(fixture);
 
     expect(page.submitButton().disabled).toBe(false);
@@ -183,11 +217,6 @@ class LoginPage {
   error(id: string): string {
     const element = this.fixture.nativeElement.querySelector(`#${id}`);
     return element === null ? '' : (element.textContent ?? '').trim();
-  }
-
-  alert(): string | null {
-    const alert = this.fixture.nativeElement.querySelector('[role="alert"]');
-    return alert === null ? null : (alert.textContent ?? '').trim();
   }
 
   setField(id: string, value: string): void {

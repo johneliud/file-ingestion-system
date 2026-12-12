@@ -1,11 +1,15 @@
 import { expect, test, type Page } from 'playwright/test';
 
-import { TEST_PASSWORD, contrastRatio, loginUser, registerUser, uniqueEmail } from './helpers';
+import {
+  TEST_PASSWORD,
+  contrastRatio,
+  loginUser,
+  recordApiRequests,
+  registerUser,
+  uniqueEmail,
+} from './helpers';
 
-/**
- * WCAG 2.2 AA verification of the register, login and dashboard screens. Every check runs in a
- * real browser and reports its own result; confirmed defects were fixed in the application.
- */
+/** WCAG 2.2 AA checks on the register, login and dashboard screens, all run in a real browser. */
 
 /** Descriptions of the elements keyboard focus visits, in order. */
 async function focusTrail(page: Page, steps: number): Promise<string[]> {
@@ -74,9 +78,19 @@ test.describe('keyboard operation', () => {
     await page.keyboard.press('Enter');
     await page.waitForURL(/\/dashboard/);
 
+    // Signing out is the state-changing request the backend now guards, and it is reached by keyboard here.
+    const signOutRequests = recordApiRequests(page);
     await page.getByRole('button', { name: 'Sign out' }).focus();
     await page.keyboard.press('Enter');
     await page.waitForURL(/\/login/);
+
+    const revoked = signOutRequests.filter((request) =>
+      request.url.endsWith('/auth/sessions/current'),
+    );
+    expect(revoked).not.toHaveLength(0);
+    for (const request of revoked) {
+      expect(request.csrfHeader).not.toBeNull();
+    }
   });
 
   test('submits the sign-in form from a text field with Enter', async ({ page }) => {
@@ -167,7 +181,9 @@ test('moves focus to the dashboard heading after navigation', async ({ page }) =
   expect(await page.evaluate(() => document.activeElement?.id)).toBe('dashboard-heading');
 });
 
-test('moves focus to the alert after a rejected submission', async ({ page }) => {
+test('announces a rejected submission through the notification region below the header', async ({
+  page,
+}) => {
   const email = uniqueEmail('focus-alert');
   await registerUser(page, email);
 
@@ -178,7 +194,8 @@ test('moves focus to the alert after a rejected submission', async ({ page }) =>
 
   const alert = page.getByRole('alert');
   await expect(alert).toHaveText('Incorrect email or password.');
-  await expect(alert).toBeFocused();
+  // The toast owns its disappearance, so the announcement leaves on its own after three seconds.
+  await expect(alert).toBeHidden({ timeout: 5000 });
 });
 
 /** Computed colors of the pairs the current screen must keep accessible. */
@@ -265,7 +282,7 @@ function defineContrastSuite(scheme: 'light' | 'dark'): void {
         input: 'main input[type="email"]',
         submit: 'main button[type="submit"]',
         link: 'main a[href="/register"]',
-        alert: 'main [role="alert"]',
+        alert: 'app-notifications [role="alert"]',
       });
 
       for (const [label, pair] of Object.entries(pairs)) {
@@ -324,6 +341,46 @@ test.describe('responsive layout', () => {
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       ).toBe(true);
+
+      // A rejected sign-in surfaces the global notification, so its geometry is verified per viewport.
+      await page.getByLabel('Email address').fill(email);
+      await page.getByLabel('Password', { exact: true }).fill('a-wrong-password-entirely');
+      await page.getByRole('button', { name: 'Sign in' }).click();
+      const toast = page.getByRole('alert');
+      await expect(toast).toHaveText('Incorrect email or password.');
+
+      const header = await page.getByRole('banner').boundingBox();
+      const box = await toast.boundingBox();
+      expect(header).not.toBeNull();
+      expect(box).not.toBeNull();
+      if (header === null || box === null) {
+        return;
+      }
+      // Below the header, flush to the viewport's right edge, and inside the capped width.
+      expect(box.y).toBeGreaterThanOrEqual(header.y + header.height);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+      expect(viewport.width - (box.x + box.width)).toBeLessThanOrEqual(48);
+      const cappedShare = viewport.width >= 1024 ? 0.25 : 0.75;
+      expect(box.width).toBeLessThanOrEqual(viewport.width * cappedShare + 1);
+      // The message wraps inside the card instead of overflowing or clipping.
+      const wraps = await toast
+        .locator('span')
+        .evaluate((node) => node.scrollWidth <= node.clientWidth + 1);
+      expect(wraps).toBe(true);
+
+      await page.screenshot({
+        path: `../artifacts/screenshots/issue-43/implementation/${viewport.name}/notification.png`,
+      });
+
+      // The same region carries the success notice after a registration, captured while it is on screen.
+      await page.goto(`/login?registered=${encodeURIComponent(email)}`);
+      const success = page.getByRole('status');
+      await expect(success).toHaveText(
+        `Account created for ${email}. Sign in to continue.`,
+      );
+      await page.screenshot({
+        path: `../artifacts/screenshots/issue-43/implementation/${viewport.name}/registered-notification.png`,
+      });
 
       await loginUser(page, email);
       await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();

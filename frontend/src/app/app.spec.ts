@@ -8,6 +8,7 @@ import { installFakeBroadcastChannel } from './auth/broadcast-channel.fake';
 import { AuthService } from './auth/auth.service';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
+const TOKEN = 'synchronizer-token-of-the-current-session';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -35,6 +36,15 @@ describe('App', () => {
     expect(shell.querySelector('main')?.getAttribute('id')).toBe('main');
   });
 
+  it('mounts the global notification region directly below the header', () => {
+    const { shell } = renderApp();
+
+    const header = shell.querySelector('header');
+    const region = shell.querySelector('app-notifications');
+    expect(region).not.toBeNull();
+    expect(header?.nextElementSibling).toBe(region);
+  });
+
   it('offers sign-in and registration to a signed-out visitor', () => {
     const navigation = renderApp().shell.querySelector('header nav');
 
@@ -47,6 +57,8 @@ describe('App', () => {
 
     const revalidation = firstValueFrom(TestBed.inject(AuthService).revalidate());
     TestBed.inject(HttpTestingController).expectOne('/auth/users/me').flush(IDENTITY);
+    // The confirmed session owns a synchronizer token, so one is issued for it.
+    TestBed.inject(HttpTestingController).expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
     await revalidation;
     fixture.detectChanges();
 

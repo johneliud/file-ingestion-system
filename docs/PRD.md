@@ -76,7 +76,7 @@ The primary purpose of this project is to build practical mastery of backend, st
 #### Phase 1 Architectural & Scope Boundaries
 - **Upload mechanism:** Single-strategy streaming HTTP `multipart/form-data` through the Go API directly to `ObjectStorage.Put`, enforcing strict byte limits without buffering entire files in API memory.
 - **State separation:** Track `upload_status` (`uploading`, `uploaded`, `failed`) separately from `processing_status` (`pending`, `extracting`, `summarizing`, `completed`, `failed`).
-- **Job coordination:** PostgreSQL-backed jobs (`FOR UPDATE SKIP LOCKED` / transactional outbox) claimed by the Go worker—no external message broker.
+- **Job coordination:** PostgreSQL-backed jobs (`FOR UPDATE SKIP LOCKED` / transactional outbox) claimed by the Go worker, with no external message broker.
 - **Text bounds:** Enforce maximum extracted character/token limits or basic chunked summarization so dense spreadsheets or presentations do not exceed model context or spend limits.
 - **Explicitly deferred from Phase 1:** `tus` protocol, direct S3 presigned multipart uploads, OCR for scanned PDFs, images, audio, video, FFmpeg, and multi-file batch uploads.
 
@@ -93,7 +93,7 @@ The primary purpose of this project is to build practical mastery of backend, st
 **Objective:** Evolve the platform to handle larger uploads, unreliable network connections, scanned documents, and partial system failures once Phase 1 is stable.
 
 #### New Capabilities
-1. **Higher size limits & resumable/chunked uploads:** Raise maximum upload limits (target threshold to be benchmarked, e.g., 100 MB–500 MB) and introduce **one** resumable or direct multipart strategy first—either **tus resumable uploads** (e.g., `tusd` + `tus-js-client`) or **direct S3-compatible multipart uploads** (presigned part URLs + server-side part verification).
+1. **Higher size limits & resumable/chunked uploads:** Raise maximum upload limits (target threshold to be benchmarked, e.g., 100 MB–500 MB) and introduce **one** resumable or direct multipart strategy first, either **tus resumable uploads** (e.g., `tusd` + `tus-js-client`) or **direct S3-compatible multipart uploads** (presigned part URLs + server-side part verification).
 2. **Upload lifecycle & recovery:** Support inspecting upload progress/offsets, resuming interrupted transfers, aborting abandoned uploads, and enforcing upload expiration.
 3. **Reconciliation & cleanup worker:** Background maintenance jobs to clean up expired incomplete uploads, abort stale storage multipart sessions, and reconcile database state with object storage.
 4. **Optional OCR fallback for scanned PDFs:** Detect image-only/scanned PDFs when standard text extraction yields little or no text, routing only those documents through an optional bounded OCR stage.
