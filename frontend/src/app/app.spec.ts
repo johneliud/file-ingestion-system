@@ -36,6 +36,15 @@ describe('App', () => {
     expect(shell.querySelector('main')?.getAttribute('id')).toBe('main');
   });
 
+  it('mounts the global notification region directly below the header', () => {
+    const { shell } = renderApp();
+
+    const header = shell.querySelector('header');
+    const region = shell.querySelector('app-notifications');
+    expect(region).not.toBeNull();
+    expect(header?.nextElementSibling).toBe(region);
+  });
+
   it('offers sign-in and registration to a signed-out visitor', () => {
     const navigation = renderApp().shell.querySelector('header nav');
 
