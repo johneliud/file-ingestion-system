@@ -28,10 +28,8 @@ func fakeConfig() config.StorageConfig {
 }
 
 func TestMinioStoreImplementsObjectStorage(t *testing.T) {
-	var store ObjectStorage = (*MinioStore)(nil)
-	if store == nil {
-		t.Fatal("compile-time check failed: *MinioStore does not implement ObjectStorage")
-	}
+	// The assignment is the assertion: the package stops compiling when *MinioStore no longer implements the interface.
+	var _ ObjectStorage = (*MinioStore)(nil)
 }
 
 func TestNewMinioStore(t *testing.T) {

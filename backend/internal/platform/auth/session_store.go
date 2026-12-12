@@ -141,7 +141,8 @@ func (s *sessionStore) ListByUserID(ctx context.Context, userID any) ([]limen.Se
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
+	// rows.Err() reports iteration failures below, so a deferred close error has nothing left to add.
 
 	sessions := make([]limen.Session, 0)
 	for rows.Next() {

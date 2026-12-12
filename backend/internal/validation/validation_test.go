@@ -292,7 +292,8 @@ func TestStoredObjectSurfacesAStoreFailureOnRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storedObject() error = %v, want a reader that fails on read", err)
 	}
-	defer reader.Close()
+	// The assertion below reads the failure, so a close failure cannot change the test outcome.
+	defer func() { _ = reader.Close() }()
 
 	if _, err := reader.Read(make([]byte, 8)); !errors.Is(err, storage.ErrObjectNotFound) {
 		t.Fatalf("Read() error = %v, want %v", err, storage.ErrObjectNotFound)
