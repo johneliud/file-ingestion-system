@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	platformapp "github.com/johneliud/file-ingestion-system/backend/internal/app"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
@@ -56,13 +58,13 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 	store, err := storage.NewMinioStore(cfg.Storage)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize API application: %w", err),
-			abandonInitialization(authenticator.Close, pool.Close))
+			abandonInitialization(authenticator.Close, poolCloser(pool)))
 	}
 
 	repository, err := documents.NewRepository(pool)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize API application: %w", err),
-			abandonInitialization(authenticator.Close, pool.Close))
+			abandonInitialization(authenticator.Close, poolCloser(pool)))
 	}
 
 	server := newServer(cfg, dependencies.Logger, func(ctx context.Context) error {
@@ -80,11 +82,16 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 }
 
 // abandonInitialization closes the authenticator and the pool a failed start already built, so a failed start leaves no open handle behind.
-func abandonInitialization(closeAuth func() error, closePool func()) error {
-	authError := closeAuth()
-	closePool()
+func abandonInitialization(closeAuth func() error, closePool func() error) error {
+	return errors.Join(closeAuth(), closePool())
+}
 
-	return authError
+// poolCloser adapts the pool close, which pgx exposes without an error, into the closer shape abandonInitialization joins.
+func poolCloser(pool *pgxpool.Pool) func() error {
+	return func() error {
+		pool.Close()
+		return nil
+	}
 }
 
 func (a *Application) Logger() *slog.Logger {
