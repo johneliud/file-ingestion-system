@@ -16,7 +16,7 @@ Applies to all work under `frontend/` (Angular 22, TypeScript, Tailwind CSS 4, C
 
 ## Testing & Verification
 - Add/update deterministic Vitest unit tests and Playwright browser checks as needed; inspect `package.json` before running scripts (`npm test`, `npm run build`, `npx playwright test`).
-- For UI changes, verify in a real browser across desktop and mobile viewports and capture screenshots under `artifacts/screenshots/issue-ISSUE_NUMBER/implementation/{desktop,mobile}/`[cite: 1, 2, 5].
+- For UI changes, verify in a real browser across desktop and mobile viewports and capture screenshots under `artifacts/screenshots/issue-ISSUE_NUMBER/implementation/{desktop,mobile}/`.
 
 ## Handoff
 Reference the GitHub issue and summarize: what was implemented, files changed, dependency/config changes, tests/checks run (with results), screenshot paths (if UI), and known limitations.
