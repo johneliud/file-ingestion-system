@@ -320,6 +320,162 @@ func TestLoadAPI(t *testing.T) {
 	})
 }
 
+func TestLoadExtractionConfig(t *testing.T) {
+	clearConfigEnvironment(t)
+
+	t.Run("uses specification defaults", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Extraction.Timeout != defaultExtractionTimeout {
+			t.Errorf("Extraction.Timeout = %s, want %s", got.Extraction.Timeout, defaultExtractionTimeout)
+		}
+		if got.Extraction.MaxPDFBytes != 26214400 {
+			t.Errorf("Extraction.MaxPDFBytes = %d, want 26214400 (25 MiB)", got.Extraction.MaxPDFBytes)
+		}
+		if got.Extraction.MaxPages != 1000 {
+			t.Errorf("Extraction.MaxPages = %d, want 1000", got.Extraction.MaxPages)
+		}
+	})
+
+	t.Run("loads supplied values", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+		t.Setenv(extractionTimeoutVariable, "30s")
+		t.Setenv(extractionMaxPDFBytesVariable, "1048576")
+		t.Setenv(extractionMaxPagesVariable, "250")
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		if got.Extraction.Timeout != 30*time.Second {
+			t.Errorf("Extraction.Timeout = %s, want %s", got.Extraction.Timeout, 30*time.Second)
+		}
+		if got.Extraction.MaxPDFBytes != 1048576 {
+			t.Errorf("Extraction.MaxPDFBytes = %d, want 1048576", got.Extraction.MaxPDFBytes)
+		}
+		if got.Extraction.MaxPages != 250 {
+			t.Errorf("Extraction.MaxPages = %d, want 250", got.Extraction.MaxPages)
+		}
+	})
+
+	t.Run("rejects invalid values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "invalid timeout", key: extractionTimeoutVariable, value: "soon", want: "EXTRACTION_TIMEOUT must be a positive duration"},
+			{name: "zero timeout", key: extractionTimeoutVariable, value: "0s", want: "EXTRACTION_TIMEOUT must be a positive duration"},
+			{name: "negative timeout", key: extractionTimeoutVariable, value: "-5s", want: "EXTRACTION_TIMEOUT must be a positive duration"},
+			{name: "non-numeric pdf bytes", key: extractionMaxPDFBytesVariable, value: "25MiB", want: "EXTRACTION_MAX_PDF_BYTES must be a positive number of bytes"},
+			{name: "zero pdf bytes", key: extractionMaxPDFBytesVariable, value: "0", want: "EXTRACTION_MAX_PDF_BYTES must be a positive number of bytes"},
+			{name: "negative pdf bytes", key: extractionMaxPDFBytesVariable, value: "-1", want: "EXTRACTION_MAX_PDF_BYTES must be a positive number of bytes"},
+			{name: "non-numeric pages", key: extractionMaxPagesVariable, value: "many", want: "EXTRACTION_MAX_PAGES must be an integer greater than zero"},
+			{name: "zero pages", key: extractionMaxPagesVariable, value: "0", want: "EXTRACTION_MAX_PAGES must be an integer greater than zero"},
+			{name: "negative pages", key: extractionMaxPagesVariable, value: "-1", want: "EXTRACTION_MAX_PAGES must be an integer greater than zero"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				setRequiredEnvironment(t, "test")
+				t.Setenv(tt.key, tt.value)
+
+				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.want)
+			})
+		}
+	})
+}
+
+func TestLoadJobsConfig(t *testing.T) {
+	clearConfigEnvironment(t)
+
+	t.Run("uses specification defaults", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		want := JobsConfig{
+			MaxAttempts:          3,
+			LeaseDuration:        2 * time.Minute,
+			LeaseRenewalInterval: 30 * time.Second,
+			FirstRetryDelay:      30 * time.Second,
+			SecondRetryDelay:     2 * time.Minute,
+			RecoveryInterval:     30 * time.Second,
+			RecoveryBatchSize:    50,
+		}
+		if got.Shared.Jobs != want {
+			t.Errorf("Shared.Jobs = %+v, want %+v", got.Shared.Jobs, want)
+		}
+	})
+
+	t.Run("loads supplied values in the API process", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+		t.Setenv(jobMaxAttemptsVariable, "5")
+		t.Setenv(jobLeaseDurationVariable, "5m")
+		t.Setenv(jobLeaseRenewalIntervalVariable, "20s")
+		t.Setenv(jobFirstRetryDelayVariable, "1m")
+		t.Setenv(jobSecondRetryDelayVariable, "10m")
+		t.Setenv(jobRecoveryIntervalVariable, "15s")
+		t.Setenv(jobRecoveryBatchSizeVariable, "10")
+
+		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadAPI() error = %v", err)
+		}
+		want := JobsConfig{
+			MaxAttempts:          5,
+			LeaseDuration:        5 * time.Minute,
+			LeaseRenewalInterval: 20 * time.Second,
+			FirstRetryDelay:      time.Minute,
+			SecondRetryDelay:     10 * time.Minute,
+			RecoveryInterval:     15 * time.Second,
+			RecoveryBatchSize:    10,
+		}
+		if got.Shared.Jobs != want {
+			t.Errorf("Shared.Jobs = %+v, want %+v", got.Shared.Jobs, want)
+		}
+	})
+
+	t.Run("rejects invalid values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "non-numeric attempts", key: jobMaxAttemptsVariable, value: "many", want: "JOB_MAX_ATTEMPTS must be an integer greater than zero"},
+			{name: "zero attempts", key: jobMaxAttemptsVariable, value: "0", want: "JOB_MAX_ATTEMPTS must be an integer greater than zero"},
+			{name: "negative attempts", key: jobMaxAttemptsVariable, value: "-2", want: "JOB_MAX_ATTEMPTS must be an integer greater than zero"},
+			{name: "invalid lease duration", key: jobLeaseDurationVariable, value: "soon", want: "JOB_LEASE_DURATION must be a positive duration"},
+			{name: "zero lease duration", key: jobLeaseDurationVariable, value: "0s", want: "JOB_LEASE_DURATION must be a positive duration"},
+			{name: "invalid lease renewal interval", key: jobLeaseRenewalIntervalVariable, value: "later", want: "JOB_LEASE_RENEWAL_INTERVAL must be a positive duration"},
+			{name: "invalid first retry delay", key: jobFirstRetryDelayVariable, value: "-1s", want: "JOB_FIRST_RETRY_DELAY must be a positive duration"},
+			{name: "invalid second retry delay", key: jobSecondRetryDelayVariable, value: "later", want: "JOB_SECOND_RETRY_DELAY must be a positive duration"},
+			{name: "invalid recovery interval", key: jobRecoveryIntervalVariable, value: "0m", want: "JOB_RECOVERY_INTERVAL must be a positive duration"},
+			{name: "non-numeric recovery batch size", key: jobRecoveryBatchSizeVariable, value: "many", want: "JOB_RECOVERY_BATCH_SIZE must be an integer greater than zero"},
+			{name: "zero recovery batch size", key: jobRecoveryBatchSizeVariable, value: "0", want: "JOB_RECOVERY_BATCH_SIZE must be an integer greater than zero"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				setRequiredEnvironment(t, "test")
+				t.Setenv(tt.key, tt.value)
+
+				_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.want)
+			})
+		}
+	})
+}
+
 func TestLoadWorker(t *testing.T) {
 	clearConfigEnvironment(t)
 
@@ -331,6 +487,7 @@ func TestLoadWorker(t *testing.T) {
 	t.Run("does not require auth settings", func(t *testing.T) {
 		t.Setenv(environmentVariable, "test")
 		t.Setenv(databaseURLVariable, testDatabaseURL)
+		setRequiredStorage(t)
 		if err := os.Unsetenv(authSecretVariable); err != nil {
 			t.Fatalf("os.Unsetenv(%q) error = %v", authSecretVariable, err)
 		}
@@ -347,18 +504,30 @@ func TestLoadWorker(t *testing.T) {
 		}
 	})
 
-	t.Run("does not require storage configuration", func(t *testing.T) {
-		clearConfigEnvironment(t)
-		t.Setenv(environmentVariable, "test")
-		t.Setenv(databaseURLVariable, testDatabaseURL)
-		clearStorageEnvironment(t)
-
-		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
-		if err != nil {
-			t.Fatalf("loadWorker() error = %v", err)
+	t.Run("requires storage configuration", func(t *testing.T) {
+		tests := []struct {
+			name string
+			key  string
+		}{
+			{name: "endpoint", key: storageEndpointVariable},
+			{name: "access key", key: storageAccessKeyVariable},
+			{name: "secret key", key: storageSecretKeyVariable},
+			{name: "bucket", key: storageBucketVariable},
 		}
-		if got.Storage != (StorageConfig{}) {
-			t.Errorf("Storage = %+v, want zero value", got.Storage)
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				clearConfigEnvironment(t)
+				t.Setenv(environmentVariable, "test")
+				t.Setenv(databaseURLVariable, testDatabaseURL)
+				setRequiredStorage(t)
+				if err := os.Unsetenv(tt.key); err != nil {
+					t.Fatalf("os.Unsetenv(%q) error = %v", tt.key, err)
+				}
+
+				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.key+" is required")
+			})
 		}
 	})
 
@@ -671,6 +840,16 @@ func clearConfigEnvironment(t *testing.T) {
 		logLevelVariable,
 		logFormatVariable,
 		workerConcurrencyVariable,
+		extractionTimeoutVariable,
+		extractionMaxPDFBytesVariable,
+		extractionMaxPagesVariable,
+		jobMaxAttemptsVariable,
+		jobLeaseDurationVariable,
+		jobLeaseRenewalIntervalVariable,
+		jobFirstRetryDelayVariable,
+		jobSecondRetryDelayVariable,
+		jobRecoveryIntervalVariable,
+		jobRecoveryBatchSizeVariable,
 	} {
 		key := key
 		value, exists := os.LookupEnv(key)
