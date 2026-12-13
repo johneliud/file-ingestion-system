@@ -130,7 +130,8 @@ func TestServerServesAndShutsDownGracefully(t *testing.T) {
 	if err != nil {
 		t.Fatalf("http.Get() error = %v", err)
 	}
-	defer response.Body.Close()
+	// The status assertion below needs only the response head, so a body close failure cannot change the test outcome.
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
 	}
@@ -245,7 +246,7 @@ func newTestServer(t *testing.T, cfg config.APIConfig, check func(ctx context.Co
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return New(cfg, testLogger(t), check, nil, nil, nil)
+	return New(cfg, testLogger(t), check, nil, nil, nil, nil)
 }
 
 func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Engine {
@@ -254,7 +255,7 @@ func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Eng
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return newEngine(testConfig(t), testLogger(t), check, nil, nil, nil)
+	return newEngine(testConfig(t), testLogger(t), check, nil, nil, nil, nil)
 }
 
 func testConfig(t *testing.T) config.APIConfig {

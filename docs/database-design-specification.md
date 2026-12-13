@@ -5,7 +5,7 @@
 **Status:** Approved design baseline  
 **Database:** PostgreSQL  
 **Migration tool:** Goose  
-**Last updated:** 2026-12-10  
+**Last updated:** 2026-12-12  
 **Companion documents:** `PRD.md` (product requirements, v1.0), `phase-one-roadmap.md` (Phase 1 milestone plan, v1.0)
 
 ---
@@ -48,14 +48,15 @@ The API and worker processes maintain their own independently configured connect
 
 ## 3. Database overview
 
-The initial database consists of six tables.
+The database initially consisted of six tables; forward migration `00004_extraction_content_chunks.sql` adds `document_content_chunks`.
 
 | Table | Responsibility |
 |---|---|
 | `users` | Registered user accounts |
 | `sessions` | Authenticated sessions and CSRF protection |
 | `documents` | Uploaded document metadata and lifecycle state |
-| `document_contents` | Extracted document text, generated summaries and source references |
+| `document_contents` | One extraction result per document: extracted text chunks and extraction metadata |
+| `document_content_chunks` | Ordered extraction text chunks, one row per chunk |
 | `processing_jobs` | Durable asynchronous document-processing jobs |
 | `document_cleanup_jobs` | Durable document-storage cleanup jobs |
 
@@ -68,6 +69,7 @@ The `documents` table carries three independent lifecycle columns: `upload_statu
 | `users` | `sessions` | One-to-many |
 | `users` | `documents` | One-to-many |
 | `documents` | `document_contents` | One-to-zero-or-one |
+| `documents` | `document_content_chunks` | One-to-many |
 | `documents` | `processing_jobs` | One-to-one |
 | `documents` | `document_cleanup_jobs` | One-to-zero-or-one |
 
@@ -332,14 +334,17 @@ It is the source of truth for document retention and history ordering.
 
 ## 4.4 document_contents
 
-Stores extracted text and the generated summary.
+Stores the extraction result of a document: the extraction metadata and, in `document_content_chunks`, the ordered text chunks.
+
+There is one extraction result per document. Summaries and source references arrive with M5 summarisation and are not stored here.
 
 | Column | PostgreSQL type | Nullable | Default | Constraints / notes |
 |---|---|---|---|---|
 | `document_id` | UUID | No | None | Primary key and FK to `documents.id` |
-| `extracted_text` | TEXT | No | None | Extracted document content |
-| `summary` | TEXT | No | None | Generated structured summary |
-| `source_references` | JSONB | Yes | None | Versioned source-reference structure |
+| `extractor` | VARCHAR(64) | No | None | Identifier of the extractor that produced the result, for example `pdf` |
+| `page_count` | INTEGER | No | None | Pages read by the extractor, must be positive |
+| `chunk_count` | INTEGER | No | None | Stored chunks for the document, may be zero |
+| `character_count` | INTEGER | No | None | Total characters across all chunks, may be zero |
 | `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
 | `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
 
@@ -349,28 +354,49 @@ Stores extracted text and the generated summary.
 |---|---|
 | Primary key | `PRIMARY KEY (document_id)` |
 | Document relationship | FK `document_id` references `documents(id)` |
+| Page count | CHECK `page_count > 0` |
+| Chunk count | CHECK `chunk_count >= 0` |
+| Character count | CHECK `character_count >= 0` |
 
 There can be at most one content record per document.
 
-A content record is created only after extraction and summarisation both succeed.
+The `extracted_text`, `summary` and `source_references` columns no longer live in this table. The extracted text is stored in `document_content_chunks`, and the summary and the source-reference JSONB arrive with M5 summarisation.
 
-**Source references**
+A content record is created when extraction succeeds, before summarisation runs. A document therefore stays in `extracting` after a successful extraction until summarisation completes.
 
-`source_references` maps summary elements to stable source-chunk identifiers.
+A retry replaces the previous result transactionally: the repository deletes the previous chunks and the previous result row and inserts the new result and its chunks in one transaction, so duplicate or partial results are impossible.
 
-It will support references for:
+### 4.4.1 document_content_chunks
 
-- The overview.
-- Individual key points.
-- Important details.
+Stores the ordered chunks of one extraction result, one row per chunk.
 
-The structure must be versioned. Every substantive summary element must have source references.
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `id` | UUID | No | `gen_random_uuid()` | Primary key |
+| `document_id` | UUID | No | None | FK to `documents.id` |
+| `chunk_index` | INTEGER | No | None | One-based position of the chunk in reading order |
+| `page_number` | INTEGER | Yes | `NULL` | Source page for paged formats such as PDF |
+| `text` | TEXT | No | None | Extracted text of the chunk, may be empty for a text-free page |
+| `character_count` | INTEGER | No | None | Characters in this chunk |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
 
-The application must validate that referenced chunk IDs exist and belong to the corresponding document.
+**Constraints**
 
-Structural validation does not, by itself, prove semantic correctness.
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (id)` |
+| Document relationship | FK `document_id` references `documents(id)` |
+| Chunk uniqueness | UNIQUE `(document_id, chunk_index)` |
+| Chunk index | CHECK `chunk_index >= 1` |
+| Character count | CHECK `character_count >= 0` |
 
-The exact JSON schema belongs to the processing implementation and is not defined by the initial SQL migration.
+Chunks are read and written ordered by `chunk_index`.
+
+For paged formats such as PDF, `page_number` is the source reference of the chunk. One chunk is stored per page, the page boundaries and their order are preserved, and a page without extractable text keeps its chunk with empty `text`. Formats without pages, such as plain text, store `page_number` as `NULL` and number their chunks consecutively from one.
+
+An extraction that produces no text stores a result row with `chunk_count` zero and no chunk rows.
+
+A chunk belongs to exactly one document, and a document has zero or more chunks. A document with stored chunks cannot be deleted until the chunks are removed.
 
 No additional indexes are required initially.
 
@@ -453,13 +479,15 @@ The success transaction must:
 1. Lock the document.
 2. Verify that `deletion_status` is `active`.
 3. Verify the worker's lease token.
-4. Save extracted content and summary.
+4. Save the extraction content at extraction completion: the extraction result and its chunks, as one transactional replacement.
 5. Set `processing_status` to `completed`.
 6. Set `completed_at`.
 7. Mark the job completed.
 8. Enforce five-document retention.
 9. Create cleanup jobs for documents that exceed retention.
 10. Commit atomically.
+
+Step 4 is implemented in M4. Saving the summary, and the steps that set `processing_status` to `completed` and set `completed_at`, arrive with M5 summarisation. Until then, a document whose extraction succeeds keeps `processing_status = 'extracting'`, because summarisation is not implemented yet. `completed` and `completed_at` keep their documented meaning: they are set only after both extraction and summarisation succeed.
 
 **Failure**
 
@@ -532,11 +560,12 @@ Cleanup jobs have no maximum attempt count.
 3. Delete the original object from MinIO or S3 outside the database transaction.
 4. Start a new database transaction.
 5. Lock the cleanup job and verify the lease token.
-6. Delete `document_contents`.
-7. Delete `processing_jobs`.
-8. Delete `document_cleanup_jobs`.
-9. Delete `documents`.
-10. Commit.
+6. Delete `document_content_chunks`.
+7. Delete `document_contents`.
+8. Delete `processing_jobs`.
+9. Delete `document_cleanup_jobs`.
+10. Delete `documents`.
+11. Commit.
 
 If object deletion fails, the document remains in `deletion_status = 'deleting'` and cleanup is retried. Its `upload_status` and `processing_status` are not modified.
 
@@ -567,7 +596,7 @@ When a document completes:
 2. Lock the owning user row using `SELECT ... FOR UPDATE`.
 3. Verify that `deletion_status` is `active`.
 4. Verify that the worker holds the valid lease token.
-5. Save the extracted text and summary.
+5. Save the extraction content.
 6. Set the document's `processing_status` and the job status to `completed`.
 7. Set `completed_at`.
 8. Identify completed documents exceeding the retention limit.
@@ -675,6 +704,10 @@ A backfilled `deleting` row reconstructs to `deleting` regardless of its placeho
 
 Application code, queries and tests that reference `documents.status` must be updated as part of the same change. Migrations are run explicitly with `go tool goose` and never at application startup.
 
+## 7.2 Extraction content storage
+
+`00004_extraction_content_chunks.sql` reshapes extraction content storage per the approved M4 design: `document_contents` keeps one row per document and carries the extraction metadata, and `document_content_chunks` stores the ordered chunks. The `Down` section restores the previous shape and is intended for development rollback only.
+
 ---
 
 # 8. PostgreSQL connection management
@@ -744,7 +777,7 @@ The following details are not fully specified and must not be silently invented.
 | Item | Outstanding detail |
 |---|---|
 | AI acknowledgement columns | Confirm exact SQL types and constraints |
-| Source-reference JSONB | Final versioned JSON structure |
+| Source-reference JSONB | Final versioned JSON structure, decided with the M5 summary storage |
 | Session cleanup | Exact batch size |
 | Database pool sizing | Deployment-specific pool limits |
 | Job notification | Exact `LISTEN/NOTIFY` implementation |
@@ -775,5 +808,6 @@ No agent may silently treat an implementation preference as an approved database
 |---|---|---|
 | 1.0 | December 2026 | Initial approved baseline |
 | 1.0 | 2026-12-10 | Replaced `documents.status` with `upload_status`, `processing_status` and `deletion_status`, keeping deletion independent of both status columns (project-owner approved; aligns the schema with the PRD Phase 1 state separation) |
+| 1.0 | 2026-12-12 | Reshaped extraction content storage: `document_contents` now holds one extraction-only result per document with extraction metadata, and the new `document_content_chunks` table stores the ordered chunks, so extraction results are stored independently of summarisation (project-owner approved for M4) |
 
 **End of specification.**

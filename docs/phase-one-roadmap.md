@@ -3,8 +3,8 @@
 **Version:** 1.0
 **Project:** File Ingestion System  
 **PRD Reference:** [File Ingestion System PRD](PRD.md) (v1.0)  
-**Status:** M0–M2 completed; M3–M8 upcoming  
-**Last Updated:** 2026-12-10
+**Status:** M0–M3 completed; M4–M8 upcoming  
+**Last Updated:** 2026-12-12
 
 ---
 
@@ -25,7 +25,7 @@ Refer to the authoritative PRD v1.0 (`PRD.md`) for detailed product requirements
 | M0 | Repository Foundation | Completed |
 | M1 | Backend Foundation | Completed |
 | M2 | Authentication & Account Management | Completed |
-| M3 | Document Uploads & Storage | Upcoming |
+| M3 | Document Uploads & Storage | Completed |
 | M4 | Document Text Extraction | Upcoming |
 | M5 | AI Summarization | Upcoming |
 | M6 | Frontend Document Experience | Upcoming |
@@ -72,8 +72,6 @@ Completed work:
 
 Email verification is currently disabled. Do not introduce it without an approved scope change.
 
-## 4. Upcoming Milestones
-
 ### M3 - Document Uploads & Storage
 
 **Objective:** Allow authenticated users to upload supported documents and store them securely.
@@ -93,16 +91,18 @@ Expected scope:
 
 Document lifecycle state follows the approved `upload_status`, `processing_status` and `deletion_status` separation in `docs/database-design-specification.md`.
 
+## 4. Upcoming Milestones
+
 ### M4 - Document Text Extraction
 
 **Objective:** Extract usable text from stored documents.
 
 Supported formats:
 - PDF
-- DOCX
-- XLSX
-- PPTX
-- TXT
+
+DOCX, XLSX, PPTX and TXT extraction are deferred to future work; uploads of those formats remain supported.
+
+An uploaded format without an implemented extractor is not a processing failure: it receives no processing job and remains pending.
 
 Expected scope:
 - Format-specific extraction implementations.
@@ -161,7 +161,7 @@ Expected scope:
 - Storage and database consistency checks.
 - Cross-user isolation tests.
 - Document deletion and storage cleanup.
-- Five-summary-per-user retention policy.
+- Five-document retention of completed documents per user account.
 
 **Expected outcome:** Processing failures do not corrupt successfully uploaded documents, create duplicate results, or leave the system permanently stuck.
 

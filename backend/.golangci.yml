@@ -1,0 +1,9 @@
+version: "2"
+
+run:
+  # One operation per workflow file needs a shared, bounded lint run.
+  timeout: 5m
+
+linters:
+  # The standard set: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard

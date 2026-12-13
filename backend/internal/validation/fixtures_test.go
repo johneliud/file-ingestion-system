@@ -3,7 +3,6 @@ package validation
 import (
 	"archive/zip"
 	"bytes"
-	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -153,23 +152,4 @@ func digestOf(content []byte) string {
 	sum := sha256.Sum256(content)
 
 	return hex.EncodeToString(sum[:])
-}
-
-// deflateBytes compresses body the way a ZIP entry stores it, for hand-built archive records.
-func deflateBytes(t *testing.T, body []byte) []byte {
-	t.Helper()
-
-	var compressed bytes.Buffer
-	writer, err := flate.NewWriter(&compressed, flate.DefaultCompression)
-	if err != nil {
-		t.Fatalf("flate.NewWriter() error = %v", err)
-	}
-	if _, err := writer.Write(body); err != nil {
-		t.Fatalf("flate Write() error = %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("flate Close() error = %v", err)
-	}
-
-	return compressed.Bytes()
 }

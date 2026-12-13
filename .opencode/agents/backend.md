@@ -35,6 +35,9 @@ permissions:
   - action: shell
     resource: "go vet *"
     effect: allow
+  - action: shell
+    resource: "golangci-lint *"
+    effect: allow
   - action: subagent
     resource: "*"
     effect: deny
@@ -51,7 +54,7 @@ Implement assigned backend issues in Go under `backend/`, following root `AGENTS
 ## Execution & Verification
 - Read the assigned GitHub issue, acceptance criteria, specs, and existing packages before making changes; raise conflicts or missing requirements instead of assuming.
 - Keep changes strictly within the assigned issue without unrelated refactoring or unapproved dependencies/abstractions.
-- Before handoff, run relevant Go tests, `go vet ./...`, and `gofmt` checks, review your diff, and report any checks that could not run.
+- Before handoff, run relevant Go tests, `go vet ./...`, `gofmt`, and `golangci-lint run ./...` (v2.16.0, configured by `backend/.golangci.yml`) from `backend/`, review your diff, and report any checks that could not run.
 - Use `.agents/skills/ponytail` to favor minimal, simple code over over-engineering, and `.agents/skills/graphify` when tracing backend dependencies or blast radius.
 
 ## Handoff

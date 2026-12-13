@@ -1,4 +1,4 @@
-name: CI
+name: Backend Test
 
 on:
   push:
@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  backend:
-    name: Backend (Go)
+  test:
+    name: Backend tests (Go)
     runs-on: ubuntu-latest
 
     defaults:
@@ -36,22 +36,27 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-      minio:
-        image: elestio/minio:latest
-        env:
-          MINIO_ROOT_USER: ${{ secrets.STORAGE_ACCESS_KEY }}
-          MINIO_ROOT_PASSWORD: ${{ secrets.STORAGE_SECRET_KEY }}
-        ports:
-          - 9000:9000
-        options: >-
-          --health-cmd "mc ready local"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Start MinIO
+        # The image needs `server /data` and a service container cannot pass arguments.
+        run: |
+          docker run -d --name minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER="${{ secrets.STORAGE_ACCESS_KEY }}" \
+            -e MINIO_ROOT_PASSWORD="${{ secrets.STORAGE_SECRET_KEY }}" \
+            elestio/minio:latest server /data
+          for _ in $(seq 1 30); do
+            if docker exec minio mc ready local >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs minio
+          exit 1
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -59,18 +64,6 @@ jobs:
           go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.mod
-
-      - name: Check Go formatting
-        run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "The following files are not formatted:"
-            echo "$unformatted"
-            exit 1
-          fi
-
-      - name: Run go vet
-        run: go vet ./...
 
       - name: Run Go tests
         # -p 1 keeps package test binaries serialized because the integration tests share one test database.
@@ -82,31 +75,3 @@ jobs:
           STORAGE_SECRET_KEY: ${{ secrets.STORAGE_SECRET_KEY }}
           STORAGE_BUCKET: ${{ vars.STORAGE_BUCKET }}
           STORAGE_USE_SSL: "false"
-
-  frontend:
-    name: Frontend (Angular)
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: frontend
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run frontend tests
-        run: npm test -- --watch=false
-
-      - name: Build frontend
-        run: npm run build

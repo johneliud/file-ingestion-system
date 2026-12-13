@@ -57,7 +57,7 @@ func TestSignalContextSubprocess(t *testing.T) {
 		if !ok {
 			t.Fatalf("helper exit error = %v, want exit error, stderr = %s", err, helper.stderr.String())
 		}
-		status, ok := exitError.ProcessState.Sys().(syscall.WaitStatus)
+		status, ok := exitError.Sys().(syscall.WaitStatus)
 		if !ok || !status.Signaled() || status.Signal() != syscall.SIGTERM {
 			t.Fatalf("helper exit status = %v, want termination by %v", exitError.ProcessState, syscall.SIGTERM)
 		}

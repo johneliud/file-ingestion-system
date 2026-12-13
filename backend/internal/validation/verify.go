@@ -49,7 +49,8 @@ func readAndHash(ctx context.Context, store storage.ObjectStorage, key string, m
 	if err != nil {
 		return "", err
 	}
-	defer reader.Close()
+	// The copy reports every failure through its error, so a close failure cannot change the verdict.
+	defer func() { _ = reader.Close() }()
 
 	digester := sha256.New()
 	writers := make([]io.Writer, 0, len(inspectors)+1)

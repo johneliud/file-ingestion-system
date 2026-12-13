@@ -31,10 +31,10 @@ cp .env.example .env
 | `DATABASE_URL`              | API and worker | -                        | Required. PostgreSQL URL: `postgres://USER:PASSWORD@HOST:5432/DATABASE`. |
 | `AUTH_SECRET`               | API            | -                        | Required. Exactly 32 bytes; generate with `openssl rand -hex 16`.       |
 | `AUTH_BASE_URL`             | API            | `http://localhost:8080` | Absolute `http`/`https` URL with a host. Must be the browser-facing origin of the application, the origin browsers send, which may differ from the API listen address (the Angular dev proxy on port 4200 needs `http://localhost:4200`); it defaults to `http://localhost:8080`, which equals the API listen address only when the API listens on localhost port 8080. |
-| `STORAGE_ENDPOINT`          | API, worker    | -                        | Required for the API process. Host and port without a scheme, for example `127.0.0.1:9000`. The worker requires it only when at least one `STORAGE_*` variable is set. |
-| `STORAGE_ACCESS_KEY`        | API, worker    | -                        | Required for the API process. Access key id; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
-| `STORAGE_SECRET_KEY`        | API, worker    | -                        | Required for the API process. Secret access key; no default. The worker requires it only when at least one `STORAGE_*` variable is set. |
-| `STORAGE_BUCKET`            | API, worker    | -                        | Required for the API process. Private bucket for uploads. The worker requires it only when at least one `STORAGE_*` variable is set. |
+| `STORAGE_ENDPOINT`          | API, worker    | -                        | Required for the API and worker processes. Host and port without a scheme, for example `127.0.0.1:9000`. |
+| `STORAGE_ACCESS_KEY`        | API, worker    | -                        | Required for the API and worker processes. Access key id; no default. |
+| `STORAGE_SECRET_KEY`        | API, worker    | -                        | Required for the API and worker processes. Secret access key; no default. |
+| `STORAGE_BUCKET`            | API, worker    | -                        | Required for the API and worker processes. Private bucket for uploads. |
 | `STORAGE_USE_SSL`           | API, worker    | `false`                 | `true` or `false`; use `true` for HTTPS endpoints.                      |
 | `STORAGE_MAX_UPLOAD_BYTES`  | API, worker    | `26214400`              | Positive number of bytes (25 MiB); larger uploads are rejected.         |
 | `STORAGE_UPLOAD_STALE_AFTER`| API, worker    | `10m`                   | Positive Go duration after which an unfinished upload is recovered.     |
@@ -44,6 +44,16 @@ cp .env.example .env
 | `API_IDLE_TIMEOUT`          | API            | `2m`                    | Positive Go duration.                                                   |
 | `API_SHUTDOWN_TIMEOUT`      | API            | `30s`                   | Positive Go duration.                                                   |
 | `WORKER_CONCURRENCY`        | Worker         | `1`                     | Integer greater than zero.                                              |
+| `EXTRACTION_TIMEOUT`        | Worker         | `90s`                   | Positive Go duration; the deadline of one extraction.                   |
+| `EXTRACTION_MAX_PDF_BYTES`  | Worker         | `26214400`              | Positive number of bytes (25 MiB); largest PDF the extractor reads.     |
+| `EXTRACTION_MAX_PAGES`      | Worker         | `1000`                  | Integer greater than zero; most pages the extractor reads.              |
+| `JOB_MAX_ATTEMPTS`          | API and worker | `3`                     | Integer greater than zero; attempts one job may consume, written onto every job the API enqueues. |
+| `JOB_LEASE_DURATION`        | API and worker | `2m`                    | Positive Go duration; how long a claimed job stays leased.              |
+| `JOB_LEASE_RENEWAL_INTERVAL`| API and worker | `30s`                   | Positive Go duration; how often a worker renews the lease of the job it is running.|
+| `JOB_FIRST_RETRY_DELAY`     | API and worker | `30s`                   | Positive Go duration; wait after the first failed attempt.              |
+| `JOB_SECOND_RETRY_DELAY`    | API and worker | `2m`                    | Positive Go duration; wait after every later failed attempt.            |
+| `JOB_RECOVERY_INTERVAL`     | API and worker | `30s`                   | Positive Go duration; configured cadence of the recovery scan, which itself arrives with a later milestone. |
+| `JOB_RECOVERY_BATCH_SIZE`   | API and worker | `50`                    | Integer greater than zero; configured batch of the recovery scan.       |
 | `LOG_LEVEL`                 | API and worker | `INFO`                  | One of `DEBUG`, `INFO`, `WARN`, `ERROR`.                                |
 | `LOG_FORMAT`                | API and worker | `text`                  | One of `text` or `json`.                                                |
 
@@ -84,11 +94,10 @@ STORAGE_BUCKET=documents
 STORAGE_USE_SSL=false
 ```
 
-The API process requires all four `STORAGE_*` values above and fails startup with
-a clear error when any is missing or malformed. The worker process does not
-require them: with no storage variable set it starts without storage, and with a
-partial configuration it fails with the same "is required" errors so a
-half-configured deployment is never accepted silently.
+Both processes require all four `STORAGE_*` values above and fail startup with a
+clear "is required" error when any is missing, so a half-configured deployment is
+never accepted silently. The worker process requires them because extraction
+reads the stored object and cannot run without it.
 
 ### Storage adapter
 
@@ -174,8 +183,124 @@ parameters, so no query is built from user input:
   the row `failed` through the same guarded transition. Concurrent passes
   therefore cannot abandon the same upload twice.
 
-Processing jobs, leases, deletion endpoints and retention enforcement are not
-implemented here; they belong to later milestones.
+`CompleteUpload` settles the upload inside one transaction: it applies the
+guarded transition and then runs the companion write the caller passes, which
+only runs when the transition applied. The upload flow passes the enqueue of a
+processing job, so the job and the `uploaded` status commit together or not at
+all. A companion write that fails rolls the transition back and leaves the row
+`uploading` for the recovery pass.
+
+## Processing job repository
+
+`internal/platform/jobs` owns the `processing_jobs` rows, and reads and writes
+them with pgx over `pgxpool`, with every statement binding its values as
+parameters. It follows the job execution rules of the database design
+specification:
+
+- `Claim` opens a short transaction, selects the earliest queued job whose
+  document is `uploaded` and `active` with `FOR UPDATE OF j SKIP LOCKED`, moves
+  it to `running`, increments `attempts` and gives it a fresh lease token and
+  expiration. An empty queue reports `jobs.ErrNoEligibleJob`, and a locked row is
+  skipped rather than waited on, so two workers claiming the same queue take
+  different jobs.
+- `Complete` and `Fail` are guarded by `status = 'running'` and the lease token
+  the caller holds, plus the document still being `active`, and report whether
+  the guarded write applied. A worker without the current lease writes nothing,
+  and a document under deletion keeps its status columns untouched.
+- `Renew` extends `lease_expires_at` of a running job by `JOB_LEASE_DURATION`
+  under the same lease guard, and reports whether the guarded write applied. The
+  extraction pipeline calls it while a job runs, and a renewal that no longer
+  applies tells the pipeline to stop without committing anything.
+- `Fail` records the cause and either requeues the job with
+  `available_at = now() +` the retry delay of the attempt that failed (30
+  seconds, then 2 minutes), or, once the attempts are exhausted, marks the job
+  `failed`, clears the lease and sets the document's `processing_status` to
+  `failed`. The lease is always cleared.
+- `Enqueue` records the job of a document with `ON CONFLICT (document_id) DO
+  NOTHING`, so a retried completion cannot enqueue twice; it runs inside the
+  transaction of the guarded upload transition, through the `CompleteUpload`
+  seam of the documents repository.
+- The timings come from the configuration (`JOB_MAX_ATTEMPTS`,
+  `JOB_LEASE_DURATION`, `JOB_FIRST_RETRY_DELAY`, `JOB_SECOND_RETRY_DELAY`), and
+  a repository built with unusable timings is refused at construction, so a
+  misconfigured process fails at startup rather than while a job runs.
+
+The upload flow only enqueues a job for a stored `.pdf`, because it is the only
+format with an implemented extractor: a `.docx`, `.xlsx`, `.pptx` or `.txt`
+upload stays `pending` and never becomes a processing failure.
+
+The recovery scan over expired leases, deletion endpoints and retention
+enforcement are not implemented here; they belong to later milestones.
+
+## Extraction content repository
+
+`internal/platform/contents` owns the `document_contents` rows and their
+`document_content_chunks` rows. It reads and writes them with pgx over
+`pgxpool`, and every statement binds its values as parameters:
+
+- `Save` replaces a document's result transactionally: it deletes the
+  previous chunks and the previous result row, inserts the new result and
+  its chunks numbered from one, and commits atomically, so a retry never
+  leaves duplicate or partial chunks and a failure mid-way leaves the
+  previous result intact.
+- Ownership is confirmed against `documents.user_id` before the transaction
+  opens and every read joins through it, so another user's document reports
+  `contents.ErrNotFound` or `contents.ErrDocumentNotFound` instead of
+  disclosing that it exists.
+- `Read` returns one result with its chunks ordered by `chunk_index` from a
+  single statement, so the result and its chunks are read as one snapshot.
+- The caller never supplies counts: the repository numbers the chunks and
+  computes `page_count`, `chunk_count` and `character_count`, and rejects an
+  extractor or a page number the columns cannot hold before the transaction
+  opens.
+
+Summaries and source references arrive with M5 summarisation and are not
+stored here.
+
+## Extraction pipeline
+
+`internal/app/worker` is the worker process. It claims processing jobs and runs
+the extraction pipeline over them until the process is asked to stop:
+
+- `Run` starts `WORKER_CONCURRENCY` goroutines, each claiming and running jobs
+  in a loop. An empty queue makes a goroutine pause for a bounded interval
+  rather than spin on the database, because `LISTEN/NOTIFY` is not wired yet and
+  the jobs table stays the source of truth. A cancellation stops the claims, and
+  the pass then waits for the jobs in flight to settle before closing the pool.
+- `RunOnce` is the same one claim and one pipeline: it reports
+  `jobs.ErrNoEligibleJob` when the queue holds nothing, which is the seam the
+  integration tests drive one pass with.
+
+One claimed job runs the same pipeline:
+
+1. The stored object is read through the `ObjectStorage` interface into memory,
+   bounded by `EXTRACTION_MAX_PDF_BYTES`: an object past the cap fails with
+   `extraction.ErrSizeExceeded` before the extraction library reads any of it.
+2. The document moves to `processing_status = 'extracting'`, the transition the
+   database design specification requires before text is extracted.
+3. The extraction engine dispatches the document to the extractor its extension
+   names, under a deadline of `EXTRACTION_TIMEOUT` and a limit of
+   `EXTRACTION_MAX_PAGES`. An extension no extractor is registered for fails the
+   job instead of the process.
+4. The result is stored for the owning user through `contents.Repository.Save`,
+   which replaces any previous result transactionally.
+5. The job is marked completed under the lease that claimed it.
+
+The lease is renewed every `JOB_LEASE_RENEWAL_INTERVAL` while the job runs. A
+renewal that no longer applies means the lease moved on, so the pipeline stops
+and commits nothing.
+
+A failed attempt is recorded through `jobs.Repository.Fail`, which requeues the
+job while attempts remain and, once they are exhausted, marks the job and its
+document `failed`. A cancellation, a lost lease, or a document that entered
+deletion leaves the job running and unsettled instead, so no partial result and
+no completed job is written for it. A document whose extraction succeeded stays
+in `extracting`, because summarisation is not implemented yet; `completed` and
+`completed_at` keep their documented meaning and are set only after both
+extraction and summarisation succeed.
+
+Log lines carry the document id, the job id, the attempt, the outcome and the
+duration of one attempt, and never the extracted text or any user content.
 
 ## Database
 
@@ -305,12 +430,19 @@ The flow never buffers the whole file:
 4. The stored object is read back through the storage interface in bounded
    chunks and its structure and digest are verified.
 5. Only then is the row moved to `upload_status = 'uploaded'` with the measured
-   digest, size, media type and extension.
+   digest, size, media type and extension, and, for a stored `.pdf`, a queued
+   processing job is recorded in the same transaction.
 
 Any failure at those steps deletes the object it may have written and marks the
 row `failed`, so no record implies a stored file that does not exist and no
 object outlives its row. Duplicate uploads are allowed, and each one receives
 its own document id and storage key.
+
+The job is only created for a PDF, because it is the only format with an
+implemented extractor; the other formats stay on the `pending` placeholder and
+never become a processing failure. An enqueue that fails abandons the upload the
+same way any other failure does, and a retried completion cannot enqueue twice,
+because the unique `document_id` of `processing_jobs` absorbs the duplicate.
 
 Response status codes:
 
@@ -358,6 +490,13 @@ The document upload tests in `internal/transport/http` store real objects and
 verify what the store holds, so they also need the storage configuration below
 and skip when it is not exported.
 
+The end-to-end extraction tests in the same package follow the
+isolated-database pattern instead: every case creates a dedicated database,
+applies the repository migrations to it, uploads a PDF through the upload
+endpoint, runs one worker pass against it, and drops the database afterwards,
+so a pass only ever sees the rows it reserved. They need both the database and
+the storage configuration below, and skip when either is not exported.
+
 `internal/platform/database` contains a migration integration test that
 applies and rolls back a migration. It creates its own database on the same
 server and drops it afterwards, so the role in `TEST_DATABASE_URL` needs
@@ -370,6 +509,11 @@ and drops it afterwards, so those tests never touch the tables the
 authentication and HTTP tests truncate. Its upload-recovery tests also need
 the storage configuration below, because they confirm an abandoned upload
 against a real object store.
+
+`internal/platform/contents` follows the same pattern: each of its PostgreSQL
+integration tests creates a dedicated database, applies the repository
+migrations to it and drops it afterwards, so it never touches the tables the
+authentication and HTTP tests truncate.
 
 ### Storage-backed tests
 
@@ -417,4 +561,5 @@ exported; the multi-part streaming test skips itself when
 - Routes, API versioning and cookie behaviour: `internal/transport/http/`.
 - Upload content validation and integrity checks: `internal/validation/`.
 - Document metadata, opaque storage keys and upload recovery: `internal/platform/documents/`.
+- Extraction results and their ordered chunks: `internal/platform/contents/`.
 - Schema: `migrations/` and `docs/database-design-specification.md`.
