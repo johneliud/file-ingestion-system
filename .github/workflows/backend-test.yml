@@ -36,22 +36,27 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-      minio:
-        image: elestio/minio:latest
-        env:
-          MINIO_ROOT_USER: ${{ secrets.STORAGE_ACCESS_KEY }}
-          MINIO_ROOT_PASSWORD: ${{ secrets.STORAGE_SECRET_KEY }}
-        ports:
-          - 9000:9000
-        options: >-
-          --health-cmd "mc ready local"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Start MinIO
+        # The image needs `server /data` and a service container cannot pass arguments.
+        run: |
+          docker run -d --name minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER="${{ secrets.STORAGE_ACCESS_KEY }}" \
+            -e MINIO_ROOT_PASSWORD="${{ secrets.STORAGE_SECRET_KEY }}" \
+            elestio/minio:latest server /data
+          for _ in $(seq 1 30); do
+            if docker exec minio mc ready local >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs minio
+          exit 1
 
       - name: Set up Go
         uses: actions/setup-go@v5
