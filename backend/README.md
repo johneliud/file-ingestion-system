@@ -49,7 +49,7 @@ cp .env.example .env
 | `EXTRACTION_MAX_PAGES`      | Worker         | `1000`                  | Integer greater than zero; most pages the extractor reads.              |
 | `JOB_MAX_ATTEMPTS`          | API and worker | `3`                     | Integer greater than zero; attempts one job may consume, written onto every job the API enqueues. |
 | `JOB_LEASE_DURATION`        | API and worker | `2m`                    | Positive Go duration; how long a claimed job stays leased.              |
-| `JOB_LEASE_RENEWAL_INTERVAL`| API and worker | `30s`                   | Positive Go duration; how often a worker renews the lease of the job it is running, which itself arrives with the worker pipeline issue and has no consumer yet.|
+| `JOB_LEASE_RENEWAL_INTERVAL`| API and worker | `30s`                   | Positive Go duration; how often a worker renews the lease of the job it is running.|
 | `JOB_FIRST_RETRY_DELAY`     | API and worker | `30s`                   | Positive Go duration; wait after the first failed attempt.              |
 | `JOB_SECOND_RETRY_DELAY`    | API and worker | `2m`                    | Positive Go duration; wait after every later failed attempt.            |
 | `JOB_RECOVERY_INTERVAL`     | API and worker | `30s`                   | Positive Go duration; configured cadence of the recovery scan, which itself arrives with a later milestone. |
@@ -207,6 +207,10 @@ specification:
   the caller holds, plus the document still being `active`, and report whether
   the guarded write applied. A worker without the current lease writes nothing,
   and a document under deletion keeps its status columns untouched.
+- `Renew` extends `lease_expires_at` of a running job by `JOB_LEASE_DURATION`
+  under the same lease guard, and reports whether the guarded write applied. The
+  extraction pipeline calls it while a job runs, and a renewal that no longer
+  applies tells the pipeline to stop without committing anything.
 - `Fail` records the cause and either requeues the job with
   `available_at = now() +` the retry delay of the attempt that failed (30
   seconds, then 2 minutes), or, once the attempts are exhausted, marks the job
@@ -225,8 +229,8 @@ The upload flow only enqueues a job for a stored `.pdf`, because it is the only
 format with an implemented extractor: a `.docx`, `.xlsx`, `.pptx` or `.txt`
 upload stays `pending` and never becomes a processing failure.
 
-Lease renewal, the recovery scan over expired leases, deletion endpoints and
-retention enforcement are not implemented here; they belong to later milestones.
+The recovery scan over expired leases, deletion endpoints and retention
+enforcement are not implemented here; they belong to later milestones.
 
 ## Extraction content repository
 
@@ -252,6 +256,51 @@ retention enforcement are not implemented here; they belong to later milestones.
 
 Summaries and source references arrive with M5 summarisation and are not
 stored here.
+
+## Extraction pipeline
+
+`internal/app/worker` is the worker process. It claims processing jobs and runs
+the extraction pipeline over them until the process is asked to stop:
+
+- `Run` starts `WORKER_CONCURRENCY` goroutines, each claiming and running jobs
+  in a loop. An empty queue makes a goroutine pause for a bounded interval
+  rather than spin on the database, because `LISTEN/NOTIFY` is not wired yet and
+  the jobs table stays the source of truth. A cancellation stops the claims, and
+  the pass then waits for the jobs in flight to settle before closing the pool.
+- `RunOnce` is the same one claim and one pipeline: it reports
+  `jobs.ErrNoEligibleJob` when the queue holds nothing, which is the seam the
+  integration tests drive one pass with.
+
+One claimed job runs the same pipeline:
+
+1. The stored object is read through the `ObjectStorage` interface into memory,
+   bounded by `EXTRACTION_MAX_PDF_BYTES`: an object past the cap fails with
+   `extraction.ErrSizeExceeded` before the extraction library reads any of it.
+2. The document moves to `processing_status = 'extracting'`, the transition the
+   database design specification requires before text is extracted.
+3. The extraction engine dispatches the document to the extractor its extension
+   names, under a deadline of `EXTRACTION_TIMEOUT` and a limit of
+   `EXTRACTION_MAX_PAGES`. An extension no extractor is registered for fails the
+   job instead of the process.
+4. The result is stored for the owning user through `contents.Repository.Save`,
+   which replaces any previous result transactionally.
+5. The job is marked completed under the lease that claimed it.
+
+The lease is renewed every `JOB_LEASE_RENEWAL_INTERVAL` while the job runs. A
+renewal that no longer applies means the lease moved on, so the pipeline stops
+and commits nothing.
+
+A failed attempt is recorded through `jobs.Repository.Fail`, which requeues the
+job while attempts remain and, once they are exhausted, marks the job and its
+document `failed`. A cancellation, a lost lease, or a document that entered
+deletion leaves the job running and unsettled instead, so no partial result and
+no completed job is written for it. A document whose extraction succeeded stays
+in `extracting`, because summarisation is not implemented yet; `completed` and
+`completed_at` keep their documented meaning and are set only after both
+extraction and summarisation succeed.
+
+Log lines carry the document id, the job id, the attempt, the outcome and the
+duration of one attempt, and never the extracted text or any user content.
 
 ## Database
 
@@ -440,6 +489,13 @@ TEST_DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=disable" 
 The document upload tests in `internal/transport/http` store real objects and
 verify what the store holds, so they also need the storage configuration below
 and skip when it is not exported.
+
+The end-to-end extraction tests in the same package follow the
+isolated-database pattern instead: every case creates a dedicated database,
+applies the repository migrations to it, uploads a PDF through the upload
+endpoint, runs one worker pass against it, and drops the database afterwards,
+so a pass only ever sees the rows it reserved. They need both the database and
+the storage configuration below, and skip when either is not exported.
 
 `internal/platform/database` contains a migration integration test that
 applies and rolls back a migration. It creates its own database on the same
