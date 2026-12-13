@@ -34,6 +34,9 @@ const claimTolerance = 5 * time.Second
 // storedFileSizeBytes is the size of the objects the seeded documents carry.
 const storedFileSizeBytes = 2048
 
+// shortLeaseDuration is how far a shortened lease sits from the database clock.
+const shortLeaseDuration = 30 * time.Second
+
 func TestClaimReturnsTheEarliestEligibleJob(t *testing.T) {
 	pool := newJobTestPool(t)
 	repository := newTestRepository(t, pool)
@@ -285,6 +288,127 @@ func TestCompleteRequiresTheLeaseThatClaimedTheJob(t *testing.T) {
 	}
 	if again {
 		t.Error("Complete() repeated = true, want the settled job to refuse the write")
+	}
+}
+
+// shortLease shortens the lease of a job, so a renewal that extends it is visible without waiting out the configured duration.
+func shortLease(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
+	t.Helper()
+
+	updateJobColumn(t, pool, documentID, "lease_expires_at = now() + interval '30 seconds'")
+}
+
+func TestRenewExtendsTheLeaseTheClaimAssigned(t *testing.T) {
+	pool := newJobTestPool(t)
+	repository := newTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "renew@example.com")
+	document := seedEligibleDocument(t, pool, userID, "renew.pdf")
+	seedQueuedJob(t, repository, document)
+	job, err := repository.Claim(ctx)
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+	shortLease(t, pool, document.ID)
+
+	applied, err := repository.Renew(ctx, document.ID, job.LeaseToken)
+	if err != nil {
+		t.Fatalf("Renew() error = %v", err)
+	}
+	if !applied {
+		t.Fatal("Renew() = false, want the lease holder's write to apply")
+	}
+
+	if remaining := remainingDelay(t, pool, document.ID, "lease_expires_at"); !withinTolerance(remaining, testOptions().LeaseDuration) {
+		t.Errorf("renewed lease = %s from now, want %s from now", remaining, testOptions().LeaseDuration)
+	}
+	stored := storedJobOf(t, pool, document.ID)
+	if stored.status != "running" || stored.attempts != 1 {
+		t.Errorf("stored job = (%q, attempt %d), want it left running with its attempt", stored.status, stored.attempts)
+	}
+	if stored.leaseToken == nil || *stored.leaseToken != job.LeaseToken {
+		t.Errorf("stored lease = %v, want the token it was claimed with kept", stored.leaseToken)
+	}
+}
+
+func TestRenewRefusesAWorkerWithoutTheCurrentLease(t *testing.T) {
+	pool := newJobTestPool(t)
+	repository := newTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "renew-stale@example.com")
+	document := seedEligibleDocument(t, pool, userID, "renew-stale.pdf")
+	seedQueuedJob(t, repository, document)
+	job, err := repository.Claim(ctx)
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+	shortLease(t, pool, document.ID)
+
+	applied, err := repository.Renew(ctx, document.ID, uuid.New())
+	if err != nil {
+		t.Fatalf("Renew() with a stale token error = %v", err)
+	}
+	if applied {
+		t.Error("Renew() with a stale token = true, want the guarded write to report nothing applied")
+	}
+	if remaining := remainingDelay(t, pool, document.ID, "lease_expires_at"); !withinTolerance(remaining, shortLeaseDuration) {
+		t.Errorf("stored lease = %s from now, want it left at %s from now", remaining, shortLeaseDuration)
+	}
+	if stored := storedJobOf(t, pool, document.ID); stored.leaseToken == nil || *stored.leaseToken != job.LeaseToken {
+		t.Errorf("stored lease = %v, want the token it was claimed with kept", stored.leaseToken)
+	}
+}
+
+func TestRenewRefusesAJobThatLeftTheRunningState(t *testing.T) {
+	pool := newJobTestPool(t)
+	repository := newTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "renew-settled@example.com")
+	document := seedEligibleDocument(t, pool, userID, "renew-settled.pdf")
+	seedQueuedJob(t, repository, document)
+	job, err := repository.Claim(ctx)
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+	if _, err := repository.Complete(ctx, document.ID, job.LeaseToken); err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+
+	applied, err := repository.Renew(ctx, document.ID, job.LeaseToken)
+	if err != nil {
+		t.Fatalf("Renew() on a settled job error = %v", err)
+	}
+	if applied {
+		t.Error("Renew() on a settled job = true, want the guarded write to report nothing applied")
+	}
+	if stored := storedJobOf(t, pool, document.ID); stored.status != "completed" {
+		t.Errorf("job status = %q, want completed", stored.status)
+	}
+}
+
+func TestRenewLeavesADocumentUnderDeletionUntouched(t *testing.T) {
+	pool := newJobTestPool(t)
+	repository := newTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "renew-deleting@example.com")
+	document := seedEligibleDocument(t, pool, userID, "renew-deleting.pdf")
+	seedQueuedJob(t, repository, document)
+	job, err := repository.Claim(ctx)
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+	markDeleting(t, pool, document.ID)
+	shortLease(t, pool, document.ID)
+
+	applied, err := repository.Renew(ctx, document.ID, job.LeaseToken)
+	if err != nil {
+		t.Fatalf("Renew() error = %v", err)
+	}
+	if applied {
+		t.Error("Renew() = true, want a document under deletion to leave the lease to lapse")
+	}
+	if remaining := remainingDelay(t, pool, document.ID, "lease_expires_at"); !withinTolerance(remaining, shortLeaseDuration) {
+		t.Errorf("stored lease = %s from now, want it left at %s from now", remaining, shortLeaseDuration)
 	}
 }
 
