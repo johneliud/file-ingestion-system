@@ -31,6 +31,12 @@ const (
 	extractionContentVersion    int64 = 4
 )
 
+// Migration versions around the summarization tables: preSummarizationVersion is the schema produced by migrations 00001 through 00004, summarizationTablesVersion is the version applied by the migration under test.
+const (
+	preSummarizationVersion    int64 = 4
+	summarizationTablesVersion int64 = 5
+)
+
 // documentColumn is the expected information_schema metadata of a column in the table under test.
 type documentColumn struct {
 	name     string
@@ -106,6 +112,49 @@ var extractionContentChunkColumns = []documentColumn{
 	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 }
 
+// documentSummaryColumns is the document_summaries column set defined by database design specification 4.7.
+var documentSummaryColumns = []documentColumn{
+	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+	{name: "summary_jsonb", dataType: "jsonb", length: "", nullable: "NO", def: ""},
+	{name: "provider", dataType: "character varying", length: "64", nullable: "NO", def: ""},
+	{name: "model", dataType: "character varying", length: "128", nullable: "NO", def: ""},
+	{name: "input_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+	{name: "output_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+	{name: "total_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+	{name: "generation_duration_ms", dataType: "bigint", length: "", nullable: "NO", def: ""},
+	{name: "status", dataType: "character varying", length: "20", nullable: "NO", def: ""},
+	{name: "error_message", dataType: "text", length: "", nullable: "YES", def: ""},
+	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+}
+
+// summarizationRunColumns is the summarization_runs column set defined by database design specification 4.8.
+var summarizationRunColumns = []documentColumn{
+	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
+	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+	{name: "processing_job_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+	{name: "attempt", dataType: "integer", length: "", nullable: "NO", def: ""},
+	{name: "status", dataType: "character varying", length: "20", nullable: "NO", def: "'running'"},
+	{name: "content_fingerprint", dataType: "text", length: "", nullable: "NO", def: ""},
+	{name: "started_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	{name: "completed_at", dataType: "timestamp with time zone", length: "", nullable: "YES", def: ""},
+	{name: "error_message", dataType: "text", length: "", nullable: "YES", def: ""},
+	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+}
+
+// sectionSummaryColumns is the section_summaries column set defined by database design specification 4.9.
+var sectionSummaryColumns = []documentColumn{
+	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
+	{name: "summarization_run_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+	{name: "section_index", dataType: "integer", length: "", nullable: "NO", def: ""},
+	{name: "source_chunk_indices", dataType: "ARRAY", length: "", nullable: "NO", def: ""},
+	{name: "summary_text", dataType: "text", length: "", nullable: "NO", def: ""},
+	{name: "input_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+	{name: "output_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+}
+
 // tableKeyConstraint is the expected pg_constraint metadata of a primary key, unique or foreign key constraint.
 type tableKeyConstraint struct {
 	kind string
@@ -145,6 +194,37 @@ func TestExtractionContentChunksMigration(t *testing.T) {
 		truncateMigrationTestTables(t, harness.pool)
 		applyMigrations(t, harness.provider, extractionContentVersion)
 		assertExtractionContentSchema(t, harness.pool)
+	})
+}
+
+// TestSummarizationTablesMigration applies and rolls back migration 00005 on an isolated PostgreSQL database, covering database design specification sections 4.7, 4.8, 4.9 and 7.3.
+func TestSummarizationTablesMigration(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL is not set: skipping PostgreSQL integration test")
+	}
+
+	harness := newMigrationTestHarness(t, url)
+
+	t.Run("applies the summarization tables", func(t *testing.T) {
+		applyMigrations(t, harness.provider, summarizationTablesVersion)
+		assertSummarizationSchema(t, harness.pool)
+	})
+
+	t.Run("enforces the documented constraints", func(t *testing.T) {
+		assertSummarizationConstraints(t, harness.pool)
+	})
+
+	t.Run("rolls back to the pre-summarization schema", func(t *testing.T) {
+		truncateMigrationTestTables(t, harness.pool)
+		rollbackMigrationsTo(t, harness.provider, preSummarizationVersion)
+		assertSummarizationTablesDropped(t, harness.pool)
+	})
+
+	t.Run("reapplies after rollback", func(t *testing.T) {
+		truncateMigrationTestTables(t, harness.pool)
+		applyMigrations(t, harness.provider, summarizationTablesVersion)
+		assertSummarizationSchema(t, harness.pool)
 	})
 }
 
@@ -359,6 +439,155 @@ func assertExtractionContentSchema(t *testing.T, pool *pgxpool.Pool) {
 		"document_content_chunks_document_id_chunk_index_key": {kind: "u", def: "UNIQUE (document_id, chunk_index)"},
 		"document_content_chunks_document_id_fkey":            {kind: "f", def: "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE RESTRICT"},
 	})
+}
+
+// assertSummarizationSchema verifies the applied schema matches specification 4.7, 4.8 and 4.9.
+func assertSummarizationSchema(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	assertTableColumns(t, pool, "document_summaries", documentSummaryColumns)
+
+	summaryChecks := readTableCheckConstraints(t, pool, "document_summaries")
+	assertCheckConstraintValues(t, summaryChecks, "document_summaries_status_check", "completed", "failed")
+	if len(summaryChecks) != 1 {
+		t.Errorf("document_summaries check constraints = %d, want 1", len(summaryChecks))
+	}
+
+	assertTableColumns(t, pool, "summarization_runs", summarizationRunColumns)
+
+	runChecks := readTableCheckConstraints(t, pool, "summarization_runs")
+	assertCheckConstraintValues(t, runChecks, "summarization_runs_status_check", "running", "completed", "failed")
+	assertCheckConstraintDefinition(t, runChecks, "summarization_runs_attempt_check", "CHECK ((attempt >= 1))")
+	if len(runChecks) != 2 {
+		t.Errorf("summarization_runs check constraints = %d, want 2", len(runChecks))
+	}
+
+	assertTableColumns(t, pool, "section_summaries", sectionSummaryColumns)
+
+	sectionChecks := readTableCheckConstraints(t, pool, "section_summaries")
+	assertCheckConstraintDefinition(t, sectionChecks, "section_summaries_section_index_check", "CHECK ((section_index >= 1))")
+	if len(sectionChecks) != 1 {
+		t.Errorf("section_summaries check constraints = %d, want 1", len(sectionChecks))
+	}
+
+	assertTableKeyConstraints(t, pool, "document_summaries", map[string]tableKeyConstraint{
+		"document_summaries_pkey":             {kind: "p", def: "PRIMARY KEY (document_id)"},
+		"document_summaries_document_id_fkey": {kind: "f", def: "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE RESTRICT"},
+	})
+	assertTableKeyConstraints(t, pool, "summarization_runs", map[string]tableKeyConstraint{
+		"summarization_runs_pkey":                   {kind: "p", def: "PRIMARY KEY (id)"},
+		"summarization_runs_processing_job_id_key":  {kind: "u", def: "UNIQUE (processing_job_id)"},
+		"summarization_runs_document_id_fkey":       {kind: "f", def: "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE RESTRICT"},
+		"summarization_runs_processing_job_id_fkey": {kind: "f", def: "FOREIGN KEY (processing_job_id) REFERENCES processing_jobs(id) ON DELETE RESTRICT"},
+	})
+	assertTableKeyConstraints(t, pool, "section_summaries", map[string]tableKeyConstraint{
+		"section_summaries_pkey":                                   {kind: "p", def: "PRIMARY KEY (id)"},
+		"section_summaries_summarization_run_id_fkey":              {kind: "f", def: "FOREIGN KEY (summarization_run_id) REFERENCES summarization_runs(id) ON DELETE RESTRICT"},
+		"section_summaries_summarization_run_id_section_index_key": {kind: "u", def: "UNIQUE (summarization_run_id, section_index)"},
+	})
+}
+
+// assertSummarizationTablesDropped verifies the rollback dropped all three summarization tables.
+func assertSummarizationTablesDropped(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	for _, table := range []string{"section_summaries", "summarization_runs", "document_summaries"} {
+		if tableExists(t, pool, table) {
+			t.Errorf("%s still exists, want it dropped by the rollback", table)
+		}
+	}
+}
+
+// assertSummarizationConstraints exercises the CHECK, unique and foreign key constraints of the summarization tables.
+func assertSummarizationConstraints(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	ctx := context.Background()
+	userID := seedMigrationTestUser(t, pool, "summarization-constraints@example.com")
+	documentID := seedExtractionTestDocument(t, pool, userID, "summarization-constraints.pdf", "application/pdf", "pdf")
+	otherDocumentID := seedExtractionTestDocument(t, pool, userID, "summarization-other.pdf", "application/pdf", "pdf")
+	jobID := seedSummarizationTestJob(t, pool, documentID)
+	otherJobID := seedSummarizationTestJob(t, pool, otherDocumentID)
+
+	const insertSummarySQL = `INSERT INTO document_summaries (document_id, summary_jsonb, provider, model, generation_duration_ms, status)
+		VALUES ($1, $2, 'openrouter', 'test-model', 100, $3)`
+	const validSummaryJSON = `{"overview":"o","key_points":[],"important_findings":[],"conclusions":[],"notable_details":[]}`
+
+	if _, err := pool.Exec(ctx, insertSummarySQL, documentID, []byte(validSummaryJSON), "running"); !isCheckViolation(err) {
+		t.Errorf("insert summary with an invalid status error = %v, want a check constraint violation", err)
+	}
+	if _, err := pool.Exec(ctx, insertSummarySQL, documentID, []byte(validSummaryJSON), "completed"); err != nil {
+		t.Fatalf("insert valid summary error = %v", err)
+	}
+	if _, err := pool.Exec(ctx, insertSummarySQL, documentID, []byte(validSummaryJSON), "completed"); !isUniqueViolation(err) {
+		t.Errorf("insert a second summary for one document error = %v, want a unique constraint violation", err)
+	}
+	if _, err := pool.Exec(ctx, insertSummarySQL, uuid.NewString(), []byte(validSummaryJSON), "completed"); !isForeignKeyViolation(err) {
+		t.Errorf("insert summary for an unknown document error = %v, want a foreign key violation", err)
+	}
+	// A document with a stored summary cannot be deleted until the summary is removed.
+	if _, err := pool.Exec(ctx, `DELETE FROM documents WHERE id = $1`, documentID); !isForeignKeyViolation(err) {
+		t.Errorf("delete document with a stored summary error = %v, want a foreign key violation", err)
+	}
+
+	runID := uuid.NewString()
+	const insertRunSQL = `INSERT INTO summarization_runs (id, document_id, processing_job_id, attempt, status, content_fingerprint)
+		VALUES ($1, $2, $3, $4, $5, 'fingerprint')`
+
+	if _, err := pool.Exec(ctx, insertRunSQL, runID, documentID, jobID, 0, "running"); !isCheckViolation(err) {
+		t.Errorf("insert run with attempt zero error = %v, want a check constraint violation", err)
+	}
+	if _, err := pool.Exec(ctx, insertRunSQL, runID, documentID, jobID, 1, "queued"); !isCheckViolation(err) {
+		t.Errorf("insert run with an invalid status error = %v, want a check constraint violation", err)
+	}
+	if _, err := pool.Exec(ctx, insertRunSQL, runID, documentID, jobID, 1, "running"); err != nil {
+		t.Fatalf("insert valid run error = %v", err)
+	}
+	if _, err := pool.Exec(ctx, insertRunSQL, uuid.NewString(), otherDocumentID, jobID, 1, "running"); !isUniqueViolation(err) {
+		t.Errorf("insert a second run for one job error = %v, want a unique constraint violation", err)
+	}
+	if _, err := pool.Exec(ctx, insertRunSQL, uuid.NewString(), documentID, uuid.NewString(), 1, "running"); !isForeignKeyViolation(err) {
+		t.Errorf("insert run for an unknown job error = %v, want a foreign key violation", err)
+	}
+	if _, err := pool.Exec(ctx, insertRunSQL, uuid.NewString(), uuid.NewString(), otherJobID, 1, "running"); !isForeignKeyViolation(err) {
+		t.Errorf("insert run for an unknown document error = %v, want a foreign key violation", err)
+	}
+
+	const insertSectionSQL = `INSERT INTO section_summaries (summarization_run_id, section_index, source_chunk_indices, summary_text)
+		VALUES ($1, $2, ARRAY[1, 2], 'section summary')`
+
+	if _, err := pool.Exec(ctx, insertSectionSQL, runID, 0); !isCheckViolation(err) {
+		t.Errorf("insert section with index zero error = %v, want a check constraint violation", err)
+	}
+	if _, err := pool.Exec(ctx, insertSectionSQL, runID, 1); err != nil {
+		t.Fatalf("insert valid section error = %v", err)
+	}
+	if _, err := pool.Exec(ctx, insertSectionSQL, runID, 1); !isUniqueViolation(err) {
+		t.Errorf("insert a duplicate section index error = %v, want a unique constraint violation", err)
+	}
+	if _, err := pool.Exec(ctx, insertSectionSQL, uuid.NewString(), 1); !isForeignKeyViolation(err) {
+		t.Errorf("insert section for an unknown run error = %v, want a foreign key violation", err)
+	}
+	// A run with stored sections cannot be deleted until the sections are removed.
+	if _, err := pool.Exec(ctx, `DELETE FROM summarization_runs WHERE id = $1`, runID); !isForeignKeyViolation(err) {
+		t.Errorf("delete run with stored sections error = %v, want a foreign key violation", err)
+	}
+}
+
+// seedSummarizationTestJob inserts a processing job row for a document and returns its id.
+func seedSummarizationTestJob(t *testing.T, pool *pgxpool.Pool, documentID string) string {
+	t.Helper()
+
+	id := uuid.NewString()
+	if _, err := pool.Exec(
+		context.Background(),
+		"INSERT INTO processing_jobs (id, document_id) VALUES ($1, $2)",
+		id, documentID,
+	); err != nil {
+		t.Fatalf("insert processing job error = %v", err)
+	}
+
+	return id
 }
 
 // assertLegacyContentSchema verifies the rollback restored the 00001 document_contents shape and dropped the chunk table.
@@ -875,7 +1104,7 @@ func seedExtractionTestDocument(t *testing.T, pool *pgxpool.Pool, userID, filena
 	return id
 }
 
-// truncateMigrationTestTables empties every application table so the next migration step starts from an empty schema. The chunk table exists only from migration 00004, so it joins the statement only when the migration under test has created it.
+// truncateMigrationTestTables empties every application table so the next migration step starts from an empty schema. Tables created by later migrations join the statement only when the migration under test has created them.
 func truncateMigrationTestTables(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -884,6 +1113,9 @@ func truncateMigrationTestTables(t *testing.T, pool *pgxpool.Pool) {
 	tables := "document_contents, processing_jobs, document_cleanup_jobs, documents, sessions, users"
 	if tableExists(t, pool, "document_content_chunks") {
 		tables = "document_content_chunks, " + tables
+	}
+	if tableExists(t, pool, "section_summaries") {
+		tables = "section_summaries, summarization_runs, document_summaries, " + tables
 	}
 
 	if _, err := pool.Exec(ctx, "TRUNCATE "+tables); err != nil {

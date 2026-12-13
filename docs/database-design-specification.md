@@ -626,7 +626,7 @@ There is at most one summary per document. A failed regeneration never overwrite
 }
 ```
 
-All fields are required. Arrays may be empty but must be present. Application-level validation normalizes whitespace, deduplicates entries, and enforces maximum array lengths before persistence.
+All fields are required. Arrays may be empty but must be present. Application-level validation normalizes whitespace, drops blank entries, and deduplicates entries before persistence, and enforces a maximum of 100 entries per array field, counted after normalization.
 
 ## 4.8 summarization_runs
 
@@ -930,5 +930,6 @@ No agent may silently treat an implementation preference as an approved database
 | 1.0 | 2026-12-10 | Replaced `documents.status` with `upload_status`, `processing_status` and `deletion_status`, keeping deletion independent of both status columns (project-owner approved; aligns the schema with the PRD Phase 1 state separation) |
 | 1.0 | 2026-12-12 | Reshaped extraction content storage: `document_contents` now holds one extraction-only result per document with extraction metadata, and the new `document_content_chunks` table stores the ordered chunks, so extraction results are stored independently of summarisation (project-owner approved for M4) |
 | 1.0 | 2026-12-13 | Added M5 summarization tables: `document_summaries`, `summarization_runs`, `section_summaries`; updated processing completion, cleanup lifecycle, and outstanding decisions (project-owner approved for M5) |
+| 1.0 | 2026-12-13 | Confirmed the maximum of 100 entries per structured summary array field, counted after normalization (project-owner approved for M5) |
 
 **End of specification.**

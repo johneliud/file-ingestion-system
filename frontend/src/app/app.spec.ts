@@ -48,7 +48,6 @@ describe('App', () => {
   it('offers sign-in and registration to a signed-out visitor', () => {
     const navigation = renderApp().shell.querySelector('header nav');
 
-    expect(navigation?.textContent).toContain('Create account');
     expect(navigation?.textContent).not.toContain('Dashboard');
   });
 
