@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -117,5 +118,17 @@ func TestValidateLeaseRejectsAnIncompleteCall(t *testing.T) {
 	}
 	if err := validateLease(uuid.New(), uuid.New()); err != nil {
 		t.Errorf("validateLease() error = %v, want a complete call accepted", err)
+	}
+}
+
+func TestRenewGuardsTheIdentifiersBeforeItQueries(t *testing.T) {
+	// The empty pool field proves the guard answers before any statement is issued.
+	repository := &Repository{options: Options{LeaseDuration: time.Minute}}
+
+	if _, err := repository.Renew(context.Background(), uuid.Nil, uuid.New()); err == nil {
+		t.Error("Renew() without a document id error = nil, want a rejection")
+	}
+	if _, err := repository.Renew(context.Background(), uuid.New(), uuid.Nil); err == nil {
+		t.Error("Renew() without a lease token error = nil, want a rejection")
 	}
 }

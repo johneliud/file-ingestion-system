@@ -173,6 +173,29 @@ func (r *Repository) MarkFailed(ctx context.Context, userID, documentID uuid.UUI
 	return applied, nil
 }
 
+// MarkExtracting moves a document into the extraction stage of its processing lifecycle, reporting whether the guarded transition applied; a document another user owns, under deletion, or past the extraction stage keeps its status.
+func (r *Repository) MarkExtracting(ctx context.Context, userID, documentID uuid.UUID) (bool, error) {
+	switch {
+	case userID == uuid.Nil:
+		return false, errors.New("mark extracting: user id is required")
+	case documentID == uuid.Nil:
+		return false, errors.New("mark extracting: document id is required")
+	}
+
+	// An attempt that already reached the extraction stage re-enters it, because summarisation has not run yet; an upload that has not settled stays on the pending placeholder.
+	const query = `UPDATE documents
+	   SET processing_status = 'extracting', updated_at = now()
+	 WHERE id = $1 AND user_id = $2 AND deletion_status = 'active'
+	   AND upload_status = 'uploaded' AND processing_status IN ('pending', 'extracting')`
+
+	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, userID))
+	if err != nil {
+		return false, fmt.Errorf("mark document %s extracting: %w", documentID, err)
+	}
+
+	return applied, nil
+}
+
 // GetByID returns the document with the id when it belongs to userID, and ErrNotFound for another user's document.
 func (r *Repository) GetByID(ctx context.Context, userID, documentID uuid.UUID) (*Document, error) {
 	if userID == uuid.Nil || documentID == uuid.Nil {

@@ -1,16 +1,15 @@
 package worker
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/database"
-	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 )
 
 func TestNew(t *testing.T) {
@@ -31,19 +30,9 @@ func TestNew(t *testing.T) {
 }
 
 func TestRunStopsAfterCancellation(t *testing.T) {
-	started := make(chan struct{})
-	writer := &notifyWriter{notify: started}
-	log, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, writer)
-	if err != nil {
-		t.Fatalf("logger.New() error = %v", err)
-	}
-	pool, err := database.NewPool(context.Background(), config.DatabaseConfig{
-		URL: "postgres://localhost/file_ingestion_test?sslmode=disable",
-	})
-	if err != nil {
-		t.Fatalf("database.NewPool() error = %v", err)
-	}
-	app := &Application{logger: log, pool: pool}
+	f := newFixture(t)
+	app := f.application(t, 1)
+	pool := app.pool
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -51,11 +40,7 @@ func TestRunStopsAfterCancellation(t *testing.T) {
 		done <- app.Run(ctx)
 	}()
 
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("application did not start")
-	}
+	waitForLog(t, f, "worker application started")
 	cancel()
 
 	select {
@@ -63,7 +48,7 @@ func TestRunStopsAfterCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run() error = %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("application did not stop after cancellation")
 	}
 
@@ -72,26 +57,177 @@ func TestRunStopsAfterCancellation(t *testing.T) {
 	}
 }
 
-type notifyWriter struct {
-	mu     sync.Mutex
-	buffer bytes.Buffer
-	notify chan struct{}
-	once   sync.Once
-}
+func TestRunProcessesEveryJobBeforeItStops(t *testing.T) {
+	const queuedJobs = 3
 
-func (w *notifyWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	f := newFixture(t)
+	f.jobs.claimsGranted = queuedJobs
+	app := f.application(t, 2)
 
-	w.buffer.Write(p)
-	if strings.Contains(string(p), "worker application started") {
-		w.once.Do(func() { close(w.notify) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx)
+	}()
+
+	waitForClaims(t, f, queuedJobs)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("application did not stop after the jobs settled")
 	}
-	return len(p), nil
+
+	if granted := f.jobs.grantedCount(); granted != queuedJobs {
+		t.Errorf("jobs handed out = %d, want every queued job handed out exactly once", granted)
+	}
+	if completes := f.jobs.recordedCompletes(); len(completes) != queuedJobs {
+		t.Errorf("Complete() calls = %d, want every claimed job settled", len(completes))
+	}
 }
 
-func (w *notifyWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buffer.String()
+func TestRunStopsClaimingOnceTheContextIsCancelled(t *testing.T) {
+	f := newFixture(t)
+	f.jobs.claimsGranted = 4
+	app := f.application(t, 2)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := app.Run(ctx); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if claims := f.jobs.claimCount(); claims != 0 {
+		t.Errorf("Claim() calls = %d, want no claim after a cancellation", claims)
+	}
+}
+
+func TestRunKeepsWorkingAfterAClaimFailure(t *testing.T) {
+	f := newFixture(t)
+	f.jobs.claimsGranted = 1
+	f.jobs.claimErr = errors.New("the database refused the claim")
+	app := f.application(t, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx)
+	}()
+
+	waitForLog(t, f, "run one worker pass failed")
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("application did not stop after a claim failure")
+	}
+
+	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
+		t.Errorf("Complete() calls = %d, want no job settled while every claim fails", len(completes))
+	}
+}
+
+func TestRunOnceReportsAnEmptyQueue(t *testing.T) {
+	f := newFixture(t)
+	app := f.application(t, 1)
+
+	if err := app.RunOnce(context.Background()); !errors.Is(err, jobs.ErrNoEligibleJob) {
+		t.Errorf("RunOnce() error = %v, want jobs.ErrNoEligibleJob", err)
+	}
+	if claims := f.jobs.claimCount(); claims != 1 {
+		t.Errorf("Claim() calls = %d, want exactly one claim per pass", claims)
+	}
+}
+
+func TestRunOnceRunsOneClaimedJobAndStopsThere(t *testing.T) {
+	f := newFixture(t)
+	f.jobs.claimsGranted = 1
+	app := f.application(t, 1)
+
+	if err := app.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce() error = %v", err)
+	}
+	// A second pass finds the queue empty, because the settled job left it.
+	if err := app.RunOnce(context.Background()); !errors.Is(err, jobs.ErrNoEligibleJob) {
+		t.Errorf("RunOnce() second error = %v, want jobs.ErrNoEligibleJob", err)
+	}
+	if saves := f.contents.saved(); len(saves) != 1 {
+		t.Errorf("Save() calls = %d, want exactly one result stored for the one pass", len(saves))
+	}
+	if completes := f.jobs.recordedCompletes(); len(completes) != 1 {
+		t.Errorf("Complete() calls = %d, want the one claimed job settled", len(completes))
+	}
+}
+
+func TestRunOnceStopsBeforeAClaimWhenTheContextIsCancelled(t *testing.T) {
+	f := newFixture(t)
+	app := f.application(t, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := app.RunOnce(ctx)
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("RunOnce() error = %v, want the cancellation reported", err)
+	}
+	if claims := f.jobs.claimCount(); claims != 0 {
+		t.Errorf("Claim() calls = %d, want no claim after a cancellation", claims)
+	}
+}
+
+// application builds the application under test over the fakes, with a pool no statement ever reaches.
+func (f *fixture) application(t *testing.T, concurrency int) *Application {
+	t.Helper()
+
+	pool, err := database.NewPool(context.Background(), config.DatabaseConfig{
+		URL: "postgres://localhost/file_ingestion_test?sslmode=disable",
+	})
+	if err != nil {
+		t.Fatalf("database.NewPool() error = %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	return &Application{
+		logger:      f.logger,
+		pool:        pool,
+		jobs:        f.jobs,
+		pipeline:    f.pipeline,
+		concurrency: concurrency,
+	}
+}
+
+// waitForLog waits until the application logged the line the case expects.
+func waitForLog(t *testing.T, f *fixture, line string) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(f.logs.String(), line) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("logs never reported %q", line)
+}
+
+// waitForClaims waits until the queue handed out the number of jobs the case expects.
+func waitForClaims(t *testing.T, f *fixture, want int) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.jobs.claimCount() >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the queue claimed %d jobs, want at least %d", f.jobs.claimCount(), want)
 }

@@ -352,6 +352,138 @@ func TestMarkTransitionsScopeToTheOwner(t *testing.T) {
 	}
 }
 
+func TestMarkExtractingMovesTheDocumentIntoTheExtractionStage(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "extracting@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "extracting.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+
+	applied, err := repository.MarkExtracting(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+	if !applied {
+		t.Fatal("MarkExtracting() = false, want the transition to apply")
+	}
+	if upload, processing, _ := documentStatuses(t, pool, document.ID); upload != "uploaded" || processing != "extracting" {
+		t.Errorf("stored lifecycles = (%q, %q), want (uploaded, extracting)", upload, processing)
+	}
+
+	// An attempt that already reached the extraction stage re-enters it, because summarisation has not run yet.
+	applied, err = repository.MarkExtracting(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("MarkExtracting() repeated error = %v", err)
+	}
+	if !applied {
+		t.Error("MarkExtracting() repeated = false, want the extraction stage re-entered")
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
+		t.Errorf("processing status = %q, want extracting", processing)
+	}
+}
+
+func TestMarkExtractingLeavesAnUploadThatHasNotSettled(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "still-uploading@example.com")
+	ctx := context.Background()
+	// A reserved upload has no stored object yet, so it stays on the pending placeholder.
+	document := reserveTestDocument(t, repository, userID, "still-uploading.pdf")
+
+	if applied, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil || applied {
+		t.Errorf("MarkExtracting() on an uploading document = (%v, %v), want (false, no error)", applied, err)
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
+		t.Errorf("processing status = %q, want it left pending", processing)
+	}
+}
+
+func TestMarkExtractingLeavesADocumentUnderDeletion(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "extracting-deleting@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "extracting-deleting.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	markDeleting(t, pool, document.ID)
+
+	if applied, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil || applied {
+		t.Errorf("MarkExtracting() on a document under deletion = (%v, %v), want (false, no error)", applied, err)
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
+		t.Errorf("processing status = %q, want the status columns of a deleting document untouched", processing)
+	}
+}
+
+func TestMarkExtractingLeavesADocumentPastTheExtractionStage(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "extracting-terminal@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "extracting-terminal.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	failProcessingStatus(t, pool, document.ID)
+
+	if applied, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil || applied {
+		t.Errorf("MarkExtracting() on a failed document = (%v, %v), want (false, no error)", applied, err)
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "failed" {
+		t.Errorf("processing status = %q, want it left failed", processing)
+	}
+}
+
+func TestMarkExtractingScopesTheTransitionToTheOwner(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	ownerID := seedUser(t, pool, "extracting-owner@example.com")
+	otherID := seedUser(t, pool, "extracting-other@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, ownerID, "extracting-owned.pdf")
+	if _, err := repository.MarkUploaded(ctx, ownerID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+
+	if applied, err := repository.MarkExtracting(ctx, otherID, document.ID); err != nil || applied {
+		t.Errorf("MarkExtracting() for another user = (%v, %v), want (false, no error)", applied, err)
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
+		t.Errorf("processing status = %q, want it left pending for another user", processing)
+	}
+}
+
+func TestMarkExtractingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
+	// The empty pool field proves the guard answers before any statement is issued.
+	repository := &Repository{}
+
+	if _, err := repository.MarkExtracting(context.Background(), uuid.Nil, uuid.New()); err == nil {
+		t.Error("MarkExtracting() without a user id error = nil, want a rejection")
+	}
+	if _, err := repository.MarkExtracting(context.Background(), uuid.New(), uuid.Nil); err == nil {
+		t.Error("MarkExtracting() without a document id error = nil, want a rejection")
+	}
+}
+
+// failProcessingStatus moves a row into the terminal processing state, the way an exhausted job does.
+func failProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
+	t.Helper()
+
+	if _, err := pool.Exec(
+		context.Background(),
+		"UPDATE documents SET processing_status = 'failed' WHERE id = $1",
+		documentID,
+	); err != nil {
+		t.Fatalf("fail the processing status of document %s error = %v", documentID, err)
+	}
+}
+
 // newTestRepository builds the repository under test over an established pool.
 func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	t.Helper()

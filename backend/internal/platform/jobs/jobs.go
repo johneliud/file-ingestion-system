@@ -135,6 +135,26 @@ func (r *Repository) Enqueue(ctx context.Context, tx pgx.Tx, documentID uuid.UUI
 	return nil
 }
 
+// Renew extends the lease of a running job while the caller still holds it, reporting whether the guarded write applied; a job whose lease moved on is no longer this worker's to run.
+func (r *Repository) Renew(ctx context.Context, documentID, leaseToken uuid.UUID) (bool, error) {
+	if err := validateLease(documentID, leaseToken); err != nil {
+		return false, err
+	}
+
+	// The deletion lifecycle is independent of the job, so the lease of a document under deletion lapses instead of being stretched.
+	const query = `UPDATE processing_jobs j
+	   SET lease_expires_at = now() + make_interval(secs => $3), updated_at = now()
+	 WHERE j.document_id = $1 AND j.status = 'running' AND j.lease_token = $2
+	   AND EXISTS (SELECT 1 FROM documents d WHERE d.id = j.document_id AND d.deletion_status = 'active')`
+
+	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, leaseToken, r.options.LeaseDuration.Seconds()))
+	if err != nil {
+		return false, fmt.Errorf("renew the processing job of document %s: %w", documentID, err)
+	}
+
+	return applied, nil
+}
+
 // Complete marks a claimed job completed when the caller still holds its lease, reporting whether the guarded write applied.
 func (r *Repository) Complete(ctx context.Context, documentID, leaseToken uuid.UUID) (bool, error) {
 	if err := validateLease(documentID, leaseToken); err != nil {
