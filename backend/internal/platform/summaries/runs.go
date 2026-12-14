@@ -12,14 +12,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ErrRunNotFound reports that no summarization run exists for the requested job or run id.
-var ErrRunNotFound = errors.New("summarization run not found")
+var (
+	// ErrRunNotFound reports that no summarization run exists for the requested job or run id.
+	ErrRunNotFound = errors.New("summarization run not found")
 
-// ErrRunNotRunning reports that a run no longer accepts writes because it already completed or failed.
-var ErrRunNotRunning = errors.New("summarization run is not running")
+	// ErrRunNotRunning reports that a run no longer accepts writes because it already completed or failed.
+	ErrRunNotRunning = errors.New("summarization run is not running")
 
-// ErrSectionOutOfOrder reports that a section cannot be appended because its index is not the next contiguous one for the run.
-var ErrSectionOutOfOrder = errors.New("section index is not the next contiguous index for the run")
+	// ErrSectionOutOfOrder reports that a section cannot be appended because its index is not the next contiguous one for the run.
+	ErrSectionOutOfOrder = errors.New("section index is not the next contiguous index for the run")
+)
 
 // statusRunning and statusFailed are the remaining run statuses; statusCompleted is shared with the summary row.
 const (
@@ -27,13 +29,15 @@ const (
 	statusFailed  = "failed"
 )
 
-// runColumns lists the run row columns every run statement selects.
-const runColumns = `id, document_id, processing_job_id, attempt, status, content_fingerprint,
+const (
+	// runColumns lists the run row columns every run statement selects.
+	runColumns = `id, document_id, processing_job_id, attempt, status, content_fingerprint,
 	started_at, completed_at, error_message, created_at, updated_at`
 
-// sectionColumns lists the section row columns every section statement selects.
-const sectionColumns = `id, summarization_run_id, section_index, source_chunk_indices, summary_text,
+	// sectionColumns lists the section row columns every section statement selects.
+	sectionColumns = `id, summarization_run_id, section_index, source_chunk_indices, summary_text,
 	input_tokens, output_tokens, created_at`
+)
 
 // Run is one stored summarization_runs row: one summarization attempt of a processing job.
 type Run struct {

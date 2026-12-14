@@ -5,13 +5,13 @@ import (
 	"errors"
 )
 
-// ErrRetryable marks a failure the same request can retry: the provider rate limited the call, had a temporary outage, or the request timed out.
-var ErrRetryable = errors.New("summarization failure is retryable")
-
-// ErrPermanent marks a failure a retry cannot resolve without a change in credentials, model, configuration, or provider behavior.
-var ErrPermanent = errors.New("summarization failure is permanent")
-
 var (
+	// ErrRetryable marks a failure the same request can retry: the provider rate limited the call, had a temporary outage, or the request timed out.
+	ErrRetryable = errors.New("summarization failure is retryable")
+
+	// ErrPermanent marks a failure a retry cannot resolve without a change in credentials, model, configuration, or provider behavior.
+	ErrPermanent = errors.New("summarization failure is permanent")
+
 	// ErrRateLimited reports that the provider rate limited the call.
 	ErrRateLimited = errors.New("provider rate limit reached")
 

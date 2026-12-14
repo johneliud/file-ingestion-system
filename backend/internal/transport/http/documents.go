@@ -30,11 +30,13 @@ const (
 // reservedFileSizeBytes is the size a reserved row carries before the stream is measured, because the size is unknown up front and the column forbids zero.
 const reservedFileSizeBytes int64 = 1
 
-// discardAttempts bounds how often a failed upload retries the delete of the object it left behind.
-const discardAttempts = 3
+const (
+	// discardAttempts bounds how often a failed upload retries the delete of the object it left behind.
+	discardAttempts = 3
 
-// discardDelay is the pause between two delete attempts.
-const discardDelay = 20 * time.Millisecond
+	// discardDelay is the pause between two delete attempts.
+	discardDelay = 20 * time.Millisecond
+)
 
 // errMultipleParts reports a request that carried more than the one file part the upload rules allow.
 var errMultipleParts = errors.New("the request must carry exactly one file part")

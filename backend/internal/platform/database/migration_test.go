@@ -46,114 +46,116 @@ type documentColumn struct {
 	def      string
 }
 
-// splitStatusColumns is the documents column set defined by database design specification 4.3, with status replaced by the three lifecycle columns.
-var splitStatusColumns = []documentColumn{
-	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
-	{name: "user_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "original_filename", dataType: "character varying", length: "255", nullable: "NO", def: ""},
-	{name: "storage_key", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "mime_type", dataType: "character varying", length: "127", nullable: "NO", def: ""},
-	{name: "file_extension", dataType: "character varying", length: "10", nullable: "NO", def: ""},
-	{name: "file_size_bytes", dataType: "bigint", length: "", nullable: "NO", def: ""},
-	{name: "sha256", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "upload_status", dataType: "character varying", length: "20", nullable: "NO", def: "'uploading'"},
-	{name: "processing_status", dataType: "character varying", length: "20", nullable: "NO", def: "'pending'"},
-	{name: "deletion_status", dataType: "character varying", length: "20", nullable: "NO", def: "'active'"},
-	{name: "completed_at", dataType: "timestamp with time zone", length: "", nullable: "YES", def: ""},
-	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-}
+var (
+	// splitStatusColumns is the documents column set defined by database design specification 4.3, with status replaced by the three lifecycle columns.
+	splitStatusColumns = []documentColumn{
+		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
+		{name: "user_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "original_filename", dataType: "character varying", length: "255", nullable: "NO", def: ""},
+		{name: "storage_key", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "mime_type", dataType: "character varying", length: "127", nullable: "NO", def: ""},
+		{name: "file_extension", dataType: "character varying", length: "10", nullable: "NO", def: ""},
+		{name: "file_size_bytes", dataType: "bigint", length: "", nullable: "NO", def: ""},
+		{name: "sha256", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "upload_status", dataType: "character varying", length: "20", nullable: "NO", def: "'uploading'"},
+		{name: "processing_status", dataType: "character varying", length: "20", nullable: "NO", def: "'pending'"},
+		{name: "deletion_status", dataType: "character varying", length: "20", nullable: "NO", def: "'active'"},
+		{name: "completed_at", dataType: "timestamp with time zone", length: "", nullable: "YES", def: ""},
+		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	}
 
-// legacyStatusColumns is the documents column set produced by 00001 and 00002.
-var legacyStatusColumns = []documentColumn{
-	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
-	{name: "user_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "original_filename", dataType: "character varying", length: "255", nullable: "NO", def: ""},
-	{name: "storage_key", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "mime_type", dataType: "character varying", length: "127", nullable: "NO", def: ""},
-	{name: "file_extension", dataType: "character varying", length: "10", nullable: "NO", def: ""},
-	{name: "file_size_bytes", dataType: "bigint", length: "", nullable: "NO", def: ""},
-	{name: "sha256", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "status", dataType: "character varying", length: "20", nullable: "NO", def: "'pending'"},
-	{name: "completed_at", dataType: "timestamp with time zone", length: "", nullable: "YES", def: ""},
-	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-}
+	// legacyStatusColumns is the documents column set produced by 00001 and 00002.
+	legacyStatusColumns = []documentColumn{
+		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
+		{name: "user_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "original_filename", dataType: "character varying", length: "255", nullable: "NO", def: ""},
+		{name: "storage_key", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "mime_type", dataType: "character varying", length: "127", nullable: "NO", def: ""},
+		{name: "file_extension", dataType: "character varying", length: "10", nullable: "NO", def: ""},
+		{name: "file_size_bytes", dataType: "bigint", length: "", nullable: "NO", def: ""},
+		{name: "sha256", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "status", dataType: "character varying", length: "20", nullable: "NO", def: "'pending'"},
+		{name: "completed_at", dataType: "timestamp with time zone", length: "", nullable: "YES", def: ""},
+		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	}
 
-// extractionResultColumns is the document_contents column set defined by database design specification 4.4 after migration 00004.
-var extractionResultColumns = []documentColumn{
-	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "extractor", dataType: "character varying", length: "64", nullable: "NO", def: ""},
-	{name: "page_count", dataType: "integer", length: "", nullable: "NO", def: ""},
-	{name: "chunk_count", dataType: "integer", length: "", nullable: "NO", def: ""},
-	{name: "character_count", dataType: "integer", length: "", nullable: "NO", def: ""},
-	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-}
+	// extractionResultColumns is the document_contents column set defined by database design specification 4.4 after migration 00004.
+	extractionResultColumns = []documentColumn{
+		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "extractor", dataType: "character varying", length: "64", nullable: "NO", def: ""},
+		{name: "page_count", dataType: "integer", length: "", nullable: "NO", def: ""},
+		{name: "chunk_count", dataType: "integer", length: "", nullable: "NO", def: ""},
+		{name: "character_count", dataType: "integer", length: "", nullable: "NO", def: ""},
+		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	}
 
-// legacyContentColumns is the document_contents column set produced by 00001 and 00002, before the extraction content reshape.
-var legacyContentColumns = []documentColumn{
-	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "extracted_text", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "summary", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "source_references", dataType: "jsonb", length: "", nullable: "YES", def: ""},
-	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-}
+	// legacyContentColumns is the document_contents column set produced by 00001 and 00002, before the extraction content reshape.
+	legacyContentColumns = []documentColumn{
+		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "extracted_text", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "summary", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "source_references", dataType: "jsonb", length: "", nullable: "YES", def: ""},
+		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	}
 
-// extractionContentChunkColumns is the document_content_chunks column set defined by database design specification 4.4.
-var extractionContentChunkColumns = []documentColumn{
-	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
-	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "chunk_index", dataType: "integer", length: "", nullable: "NO", def: ""},
-	{name: "page_number", dataType: "integer", length: "", nullable: "YES", def: ""},
-	{name: "text", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "character_count", dataType: "integer", length: "", nullable: "NO", def: ""},
-	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-}
+	// extractionContentChunkColumns is the document_content_chunks column set defined by database design specification 4.4.
+	extractionContentChunkColumns = []documentColumn{
+		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
+		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "chunk_index", dataType: "integer", length: "", nullable: "NO", def: ""},
+		{name: "page_number", dataType: "integer", length: "", nullable: "YES", def: ""},
+		{name: "text", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "character_count", dataType: "integer", length: "", nullable: "NO", def: ""},
+		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	}
 
-// documentSummaryColumns is the document_summaries column set defined by database design specification 4.7.
-var documentSummaryColumns = []documentColumn{
-	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "summary_jsonb", dataType: "jsonb", length: "", nullable: "NO", def: ""},
-	{name: "provider", dataType: "character varying", length: "64", nullable: "NO", def: ""},
-	{name: "model", dataType: "character varying", length: "128", nullable: "NO", def: ""},
-	{name: "input_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
-	{name: "output_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
-	{name: "total_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
-	{name: "generation_duration_ms", dataType: "bigint", length: "", nullable: "NO", def: ""},
-	{name: "status", dataType: "character varying", length: "20", nullable: "NO", def: ""},
-	{name: "error_message", dataType: "text", length: "", nullable: "YES", def: ""},
-	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-}
+	// documentSummaryColumns is the document_summaries column set defined by database design specification 4.7.
+	documentSummaryColumns = []documentColumn{
+		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "summary_jsonb", dataType: "jsonb", length: "", nullable: "NO", def: ""},
+		{name: "provider", dataType: "character varying", length: "64", nullable: "NO", def: ""},
+		{name: "model", dataType: "character varying", length: "128", nullable: "NO", def: ""},
+		{name: "input_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+		{name: "output_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+		{name: "total_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+		{name: "generation_duration_ms", dataType: "bigint", length: "", nullable: "NO", def: ""},
+		{name: "status", dataType: "character varying", length: "20", nullable: "NO", def: ""},
+		{name: "error_message", dataType: "text", length: "", nullable: "YES", def: ""},
+		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	}
 
-// summarizationRunColumns is the summarization_runs column set defined by database design specification 4.8.
-var summarizationRunColumns = []documentColumn{
-	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
-	{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "processing_job_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "attempt", dataType: "integer", length: "", nullable: "NO", def: ""},
-	{name: "status", dataType: "character varying", length: "20", nullable: "NO", def: "'running'"},
-	{name: "content_fingerprint", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "started_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-	{name: "completed_at", dataType: "timestamp with time zone", length: "", nullable: "YES", def: ""},
-	{name: "error_message", dataType: "text", length: "", nullable: "YES", def: ""},
-	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-	{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-}
+	// summarizationRunColumns is the summarization_runs column set defined by database design specification 4.8.
+	summarizationRunColumns = []documentColumn{
+		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
+		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "processing_job_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "attempt", dataType: "integer", length: "", nullable: "NO", def: ""},
+		{name: "status", dataType: "character varying", length: "20", nullable: "NO", def: "'running'"},
+		{name: "content_fingerprint", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "started_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+		{name: "completed_at", dataType: "timestamp with time zone", length: "", nullable: "YES", def: ""},
+		{name: "error_message", dataType: "text", length: "", nullable: "YES", def: ""},
+		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	}
 
-// sectionSummaryColumns is the section_summaries column set defined by database design specification 4.9.
-var sectionSummaryColumns = []documentColumn{
-	{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
-	{name: "summarization_run_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
-	{name: "section_index", dataType: "integer", length: "", nullable: "NO", def: ""},
-	{name: "source_chunk_indices", dataType: "ARRAY", length: "", nullable: "NO", def: ""},
-	{name: "summary_text", dataType: "text", length: "", nullable: "NO", def: ""},
-	{name: "input_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
-	{name: "output_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
-	{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
-}
+	// sectionSummaryColumns is the section_summaries column set defined by database design specification 4.9.
+	sectionSummaryColumns = []documentColumn{
+		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
+		{name: "summarization_run_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
+		{name: "section_index", dataType: "integer", length: "", nullable: "NO", def: ""},
+		{name: "source_chunk_indices", dataType: "ARRAY", length: "", nullable: "NO", def: ""},
+		{name: "summary_text", dataType: "text", length: "", nullable: "NO", def: ""},
+		{name: "input_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+		{name: "output_tokens", dataType: "integer", length: "", nullable: "YES", def: ""},
+		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
+	}
+)
 
 // tableKeyConstraint is the expected pg_constraint metadata of a primary key, unique or foreign key constraint.
 type tableKeyConstraint struct {
