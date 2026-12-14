@@ -15,11 +15,13 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
-// integrationMigrationsDir is the repository migrations directory, relative to this package.
-const integrationMigrationsDir = "../../../migrations"
+const (
+	// integrationMigrationsDir is the repository migrations directory, relative to this package.
+	integrationMigrationsDir = "../../../migrations"
 
-// storedDigest is a stand-in for the SHA-256 digest of a stored object.
-const storedDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	// storedDigest is a stand-in for the SHA-256 digest of a stored object.
+	storedDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
 
 func TestReserveReportsAnUploadingDocument(t *testing.T) {
 	pool := newDocumentTestPool(t)

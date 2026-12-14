@@ -11,35 +11,37 @@ import (
 	"github.com/gabriel-vasile/mimetype"
 )
 
-// ErrUnsupportedExtension reports that the extension is outside the allowlist.
-var ErrUnsupportedExtension = errors.New("unsupported file extension")
+var (
+	// ErrUnsupportedExtension reports that the extension is outside the allowlist.
+	ErrUnsupportedExtension = errors.New("unsupported file extension")
 
-// ErrContentMismatch reports that the content-derived type disagrees with the extension.
-var ErrContentMismatch = errors.New("content does not match the file extension")
+	// ErrContentMismatch reports that the content-derived type disagrees with the extension.
+	ErrContentMismatch = errors.New("content does not match the file extension")
 
-// ErrInvalidPDF reports that the content does not carry the structure a PDF guarantees.
-var ErrInvalidPDF = errors.New("invalid PDF document")
+	// ErrInvalidPDF reports that the content does not carry the structure a PDF guarantees.
+	ErrInvalidPDF = errors.New("invalid PDF document")
 
-// ErrInvalidArchive reports that the content is not a well-formed OOXML archive.
-var ErrInvalidArchive = errors.New("invalid document archive")
+	// ErrInvalidArchive reports that the content is not a well-formed OOXML archive.
+	ErrInvalidArchive = errors.New("invalid document archive")
 
-// ErrInvalidText reports that the content is not UTF-8 text without NUL bytes.
-var ErrInvalidText = errors.New("invalid text document")
+	// ErrInvalidText reports that the content is not UTF-8 text without NUL bytes.
+	ErrInvalidText = errors.New("invalid text document")
 
-// ErrArchiveTooLarge reports that an OOXML archive expands past the decompression limits.
-var ErrArchiveTooLarge = errors.New("archive expands beyond the decompression limit")
+	// ErrArchiveTooLarge reports that an OOXML archive expands past the decompression limits.
+	ErrArchiveTooLarge = errors.New("archive expands beyond the decompression limit")
 
-// ErrTooLarge reports that the content exceeds the configured size limit.
-var ErrTooLarge = errors.New("content exceeds the size limit")
+	// ErrTooLarge reports that the content exceeds the configured size limit.
+	ErrTooLarge = errors.New("content exceeds the size limit")
 
-// ErrIntegrityMismatch reports that the stored object does not hash to the digest computed while it streamed into the store.
-var ErrIntegrityMismatch = errors.New("stored object does not match the uploaded checksum")
+	// ErrIntegrityMismatch reports that the stored object does not hash to the digest computed while it streamed into the store.
+	ErrIntegrityMismatch = errors.New("stored object does not match the uploaded checksum")
 
-// ErrEmptyContent reports an upload with no bytes at all.
-var ErrEmptyContent = errors.New("upload content is empty")
+	// ErrEmptyContent reports an upload with no bytes at all.
+	ErrEmptyContent = errors.New("upload content is empty")
 
-// ErrInvalidFilename reports a filename that cannot be stored as display metadata.
-var ErrInvalidFilename = errors.New("invalid filename")
+	// ErrInvalidFilename reports a filename that cannot be stored as display metadata.
+	ErrInvalidFilename = errors.New("invalid filename")
+)
 
 // ExtensionPDF and the other supported extensions are the allowlist from docs/database-design-specification.md section 4.3.
 const (
@@ -62,17 +64,21 @@ var extensionMediaTypes = map[string]string{
 	ExtensionTXT:  "text/plain; charset=utf-8",
 }
 
-// textMediaType is the root of the mimetype family every text export grades into, so a plain-text upload is compared against the family rather than one member of it.
-const textMediaType = "text/plain"
+const (
+	// textMediaType is the root of the mimetype family every text export grades into, so a plain-text upload is compared against the family rather than one member of it.
+	textMediaType = "text/plain"
 
-// zipMediaType is the generic type mimetype falls back to when its detection window cannot reach the part that names a ZIP-based package.
-const zipMediaType = "application/zip"
+	// zipMediaType is the generic type mimetype falls back to when its detection window cannot reach the part that names a ZIP-based package.
+	zipMediaType = "application/zip"
+)
 
-// PeekBytes bounds the leading bytes the pre-upload check reads, and the reader it returns continues the stream after them.
-const PeekBytes = 64 << 10
+const (
+	// PeekBytes bounds the leading bytes the pre-upload check reads, and the reader it returns continues the stream after them.
+	PeekBytes = 64 << 10
 
-// streamChunkBytes is the bound on every read a validation pass performs.
-const streamChunkBytes = 32 << 10
+	// streamChunkBytes is the bound on every read a validation pass performs.
+	streamChunkBytes = 32 << 10
+)
 
 // DefaultMaxUncompressedZipBytes and DefaultMaxZipCompressionRatio bound how far an OOXML archive may inflate, so a crafted one is aborted mid-decompression.
 const (

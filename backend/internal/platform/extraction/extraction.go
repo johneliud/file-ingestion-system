@@ -7,20 +7,22 @@ import (
 	"io"
 )
 
-// ErrUnsupportedFormat reports that no extractor is registered for the document's file extension.
-var ErrUnsupportedFormat = errors.New("unsupported document format")
+var (
+	// ErrUnsupportedFormat reports that no extractor is registered for the document's file extension.
+	ErrUnsupportedFormat = errors.New("unsupported document format")
 
-// ErrSizeExceeded reports that the document is larger than the extraction size limit allows.
-var ErrSizeExceeded = errors.New("document exceeds the extraction size limit")
+	// ErrSizeExceeded reports that the document is larger than the extraction size limit allows.
+	ErrSizeExceeded = errors.New("document exceeds the extraction size limit")
 
-// ErrPageLimitExceeded reports that the document holds more pages than the extraction page limit allows.
-var ErrPageLimitExceeded = errors.New("document exceeds the extraction page limit")
+	// ErrPageLimitExceeded reports that the document holds more pages than the extraction page limit allows.
+	ErrPageLimitExceeded = errors.New("document exceeds the extraction page limit")
 
-// ErrMalformed reports that the document does not hold the structure its format guarantees.
-var ErrMalformed = errors.New("malformed document")
+	// ErrMalformed reports that the document does not hold the structure its format guarantees.
+	ErrMalformed = errors.New("malformed document")
 
-// ErrEncrypted reports that the document is encrypted, which extraction does not attempt to decrypt.
-var ErrEncrypted = errors.New("encrypted document")
+	// ErrEncrypted reports that the document is encrypted, which extraction does not attempt to decrypt.
+	ErrEncrypted = errors.New("encrypted document")
+)
 
 // Limits bounds the work one extraction may perform; the deadline travels in the caller's context, and a limit that is not positive leaves that bound unrestricted.
 type Limits struct {

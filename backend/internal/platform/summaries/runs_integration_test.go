@@ -529,6 +529,115 @@ func TestCompleteAndFailReportErrRunNotFound(t *testing.T) {
 	}
 }
 
+func TestRestartReplacesTheRunAndDiscardsItsSections(t *testing.T) {
+	pool := newSummaryTestPool(t)
+	repository := newRunTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "run-restart@example.com")
+	documentID := seedDocument(t, pool, userID, "run-restart.pdf")
+	jobID := seedProcessingJob(t, pool, documentID)
+
+	params := CreateRunParams{
+		DocumentID:         documentID,
+		ProcessingJobID:    jobID,
+		Attempt:            1,
+		ContentFingerprint: fingerprintHex("first"),
+	}
+	discarded, err := repository.CreateOrLoad(ctx, params)
+	if err != nil {
+		t.Fatalf("CreateOrLoad() error = %v", err)
+	}
+	for _, index := range []int{1, 2} {
+		if _, err := repository.AppendSection(ctx, sectionParams(discarded.ID, index)); err != nil {
+			t.Fatalf("AppendSection() section %d error = %v", index, err)
+		}
+	}
+	// The discarded run is failed with its cause first, which is the order the summarization engine restarts in.
+	if err := repository.Fail(ctx, discarded.ID, errors.New("extracted content changed since the run was recorded")); err != nil {
+		t.Fatalf("Fail() error = %v", err)
+	}
+
+	freshParams := params
+	freshParams.Attempt = 2
+	freshParams.ContentFingerprint = fingerprintHex("second")
+	fresh, err := repository.Restart(ctx, freshParams)
+	if err != nil {
+		t.Fatalf("Restart() error = %v", err)
+	}
+	if fresh.ID == discarded.ID {
+		t.Errorf("Restart() id = %s, want a run that replaces the discarded one", fresh.ID)
+	}
+	if fresh.Attempt != 2 || fresh.ContentFingerprint != freshParams.ContentFingerprint {
+		t.Errorf("Restart() attempt and fingerprint = (%d, %q), want (%d, %q)",
+			fresh.Attempt, fresh.ContentFingerprint, freshParams.Attempt, freshParams.ContentFingerprint)
+	}
+	if fresh.Status != statusRunning {
+		t.Errorf("Restart() status = %q, want running", fresh.Status)
+	}
+	if fresh.CompletedAt != nil || fresh.ErrorMessage != nil {
+		t.Errorf("Restart() completion = (%v, %v), want both NULL for a fresh run", fresh.CompletedAt, fresh.ErrorMessage)
+	}
+	if fresh.StartedAt.Before(discarded.StartedAt) {
+		t.Errorf("Restart() started at = %v, want it no earlier than %v", fresh.StartedAt, discarded.StartedAt)
+	}
+	if rows := countRunRows(t, pool, jobID); rows != 1 {
+		t.Errorf("stored run rows = %d, want the one run the job keeps", rows)
+	}
+
+	sections, err := repository.Sections(ctx, fresh.ID)
+	if err != nil {
+		t.Fatalf("Sections() of the fresh run error = %v", err)
+	}
+	if len(sections) != 0 {
+		t.Errorf("Sections() of the fresh run = %+v, want the discarded sections gone", sections)
+	}
+	if rows := countSectionRows(t, pool, fresh.ID); rows != 0 {
+		t.Errorf("stored section rows of the fresh run = %d, want 0", rows)
+	}
+	// The fresh run accepts appends from one again, which is what makes a restart resumable.
+	if _, err := repository.AppendSection(ctx, sectionParams(fresh.ID, 1)); err != nil {
+		t.Errorf("AppendSection() to the fresh run error = %v", err)
+	}
+}
+
+func TestRestartRejectsInvalidAndUnknownReferences(t *testing.T) {
+	pool := newSummaryTestPool(t)
+	repository := newRunTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "run-restart-invalid@example.com")
+	documentID := seedDocument(t, pool, userID, "run-restart-invalid.pdf")
+	jobID := seedProcessingJob(t, pool, documentID)
+
+	valid := CreateRunParams{
+		DocumentID:         documentID,
+		ProcessingJobID:    jobID,
+		Attempt:            1,
+		ContentFingerprint: fingerprintHex("valid"),
+	}
+	zeroAttempt := valid
+	zeroAttempt.Attempt = 0
+	blankFingerprint := valid
+	blankFingerprint.ContentFingerprint = "   "
+	unknownDocument := valid
+	unknownDocument.DocumentID = uuid.New()
+	unknownJob := valid
+	unknownJob.ProcessingJobID = uuid.New()
+
+	for name, params := range map[string]CreateRunParams{
+		"a zero attempt":            zeroAttempt,
+		"a blank fingerprint":       blankFingerprint,
+		"an unknown document":       unknownDocument,
+		"an unknown processing job": unknownJob,
+	} {
+		if _, err := repository.Restart(ctx, params); err == nil {
+			t.Errorf("Restart() with %s error = nil, want a rejection", name)
+		}
+	}
+	if rows := countRunRows(t, pool, jobID); rows != 0 {
+		t.Errorf("stored run rows = %d, want 0 after the rejections", rows)
+	}
+}
+
 // newRunTestRepository builds the run repository under test over an established pool.
 func newRunTestRepository(t *testing.T, pool *pgxpool.Pool) *RunRepository {
 	t.Helper()

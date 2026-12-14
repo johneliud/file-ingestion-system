@@ -15,14 +15,16 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-// integrationMigrationsDir is the repository migrations directory, relative to this package.
-const integrationMigrationsDir = "../../../migrations"
+const (
+	// integrationMigrationsDir is the repository migrations directory, relative to this package.
+	integrationMigrationsDir = "../../../migrations"
 
-// placeholderFileHash is a stand-in for the digest of a stored object.
-const placeholderFileHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	// placeholderFileHash is a stand-in for the digest of a stored object.
+	placeholderFileHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// rollbackTestLockTimeout bounds an upsert that blocks on a row another transaction holds, so the test fails fast instead of hanging.
-const rollbackTestLockTimeout = 250 * time.Millisecond
+	// rollbackTestLockTimeout bounds an upsert that blocks on a row another transaction holds, so the test fails fast instead of hanging.
+	rollbackTestLockTimeout = 250 * time.Millisecond
+)
 
 func TestSaveStoresTheFirstSummaryAndReadsItBack(t *testing.T) {
 	pool := newSummaryTestPool(t)

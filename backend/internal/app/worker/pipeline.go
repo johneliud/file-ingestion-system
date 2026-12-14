@@ -22,11 +22,13 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 )
 
-// errDocumentUnavailable reports that a document may no longer be processed, so its result is never written.
-var errDocumentUnavailable = errors.New("the document is no longer available for processing")
+var (
+	// errDocumentUnavailable reports that a document may no longer be processed, so its result is never written.
+	errDocumentUnavailable = errors.New("the document is no longer available for processing")
 
-// errLeaseLost reports that a guarded write did not apply, because the job's lease moved on or its document left the processing lifecycle.
-var errLeaseLost = errors.New("the processing job is no longer leased to this worker")
+	// errLeaseLost reports that a guarded write did not apply, because the job's lease moved on or its document left the processing lifecycle.
+	errLeaseLost = errors.New("the processing job is no longer leased to this worker")
+)
 
 // jobQueue is the slice of the processing job repository the worker claims, renews and settles one job with.
 type jobQueue interface {

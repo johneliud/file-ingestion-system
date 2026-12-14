@@ -30,11 +30,13 @@ import (
 // unitMaxUploadBytes is the size limit the unit-test engine enforces; the fixtures stay well below it and the oversized case crosses it.
 const unitMaxUploadBytes int64 = 32 * 1024
 
-// documentRowKey is the object key the retry tests delete, standing in for the opaque key of a reserved row.
-var documentRowKey = "users/" + uploadTestUser.String() + "/11111111-1111-1111-1111-111111111111"
+var (
+	// documentRowKey is the object key the retry tests delete, standing in for the opaque key of a reserved row.
+	documentRowKey = "users/" + uploadTestUser.String() + "/11111111-1111-1111-1111-111111111111"
 
-// uploadTestUser is the identity the routes are seeded with, standing in for the user requireAuth would have established.
-var uploadTestUser = uuid.New()
+	// uploadTestUser is the identity the routes are seeded with, standing in for the user requireAuth would have established.
+	uploadTestUser = uuid.New()
+)
 
 func TestCreateDocumentStoresEverySupportedType(t *testing.T) {
 	uploads := map[string][]byte{

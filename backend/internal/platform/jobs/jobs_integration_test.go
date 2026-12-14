@@ -19,23 +19,25 @@ import (
 
 // These tests follow the TEST_DATABASE_URL convention: they run only when it is exported, they create their own database per case, and they drop it afterwards, so a pass only ever sees the rows it reserved.
 
-// integrationMigrationsDir is the repository migrations directory, relative to this package.
-const integrationMigrationsDir = "../../../migrations"
+const (
+	// integrationMigrationsDir is the repository migrations directory, relative to this package.
+	integrationMigrationsDir = "../../../migrations"
 
-// storedDigest is a stand-in for the SHA-256 digest of a stored object.
-const storedDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	// storedDigest is a stand-in for the SHA-256 digest of a stored object.
+	storedDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// pdfExtension is the only format with an implemented extractor, so it is the one the upload flow enqueues.
-const pdfExtension = ".pdf"
+	// pdfExtension is the only format with an implemented extractor, so it is the one the upload flow enqueues.
+	pdfExtension = ".pdf"
 
-// claimTolerance bounds how far a timestamp a case reads back may sit from the delay the repository configured.
-const claimTolerance = 5 * time.Second
+	// claimTolerance bounds how far a timestamp a case reads back may sit from the delay the repository configured.
+	claimTolerance = 5 * time.Second
 
-// storedFileSizeBytes is the size of the objects the seeded documents carry.
-const storedFileSizeBytes = 2048
+	// storedFileSizeBytes is the size of the objects the seeded documents carry.
+	storedFileSizeBytes = 2048
 
-// shortLeaseDuration is how far a shortened lease sits from the database clock.
-const shortLeaseDuration = 30 * time.Second
+	// shortLeaseDuration is how far a shortened lease sits from the database clock.
+	shortLeaseDuration = 30 * time.Second
+)
 
 func TestClaimReturnsTheEarliestEligibleJob(t *testing.T) {
 	pool := newJobTestPool(t)

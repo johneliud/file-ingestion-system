@@ -14,11 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ErrNotFound reports that the requesting user has no stored summary for the requested document.
-var ErrNotFound = errors.New("document summary not found")
+var (
+	// ErrNotFound reports that the requesting user has no stored summary for the requested document.
+	ErrNotFound = errors.New("document summary not found")
 
-// ErrDocumentNotFound reports that no document with the requested id belongs to the requesting user.
-var ErrDocumentNotFound = errors.New("document not found")
+	// ErrDocumentNotFound reports that no document with the requested id belongs to the requesting user.
+	ErrDocumentNotFound = errors.New("document not found")
+)
 
 // maxProviderLength and maxModelLength mirror the VARCHAR widths of provider and model, and maxEntriesPerField is the per-array limit.
 const (

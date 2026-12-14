@@ -12,14 +12,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ErrRunNotFound reports that no summarization run exists for the requested job or run id.
-var ErrRunNotFound = errors.New("summarization run not found")
+var (
+	// ErrRunNotFound reports that no summarization run exists for the requested job or run id.
+	ErrRunNotFound = errors.New("summarization run not found")
 
-// ErrRunNotRunning reports that a run no longer accepts writes because it already completed or failed.
-var ErrRunNotRunning = errors.New("summarization run is not running")
+	// ErrRunNotRunning reports that a run no longer accepts writes because it already completed or failed.
+	ErrRunNotRunning = errors.New("summarization run is not running")
 
-// ErrSectionOutOfOrder reports that a section cannot be appended because its index is not the next contiguous one for the run.
-var ErrSectionOutOfOrder = errors.New("section index is not the next contiguous index for the run")
+	// ErrSectionOutOfOrder reports that a section cannot be appended because its index is not the next contiguous one for the run.
+	ErrSectionOutOfOrder = errors.New("section index is not the next contiguous index for the run")
+)
 
 // statusRunning and statusFailed are the remaining run statuses; statusCompleted is shared with the summary row.
 const (
@@ -27,13 +29,15 @@ const (
 	statusFailed  = "failed"
 )
 
-// runColumns lists the run row columns every run statement selects.
-const runColumns = `id, document_id, processing_job_id, attempt, status, content_fingerprint,
+const (
+	// runColumns lists the run row columns every run statement selects.
+	runColumns = `id, document_id, processing_job_id, attempt, status, content_fingerprint,
 	started_at, completed_at, error_message, created_at, updated_at`
 
-// sectionColumns lists the section row columns every section statement selects.
-const sectionColumns = `id, summarization_run_id, section_index, source_chunk_indices, summary_text,
+	// sectionColumns lists the section row columns every section statement selects.
+	sectionColumns = `id, summarization_run_id, section_index, source_chunk_indices, summary_text,
 	input_tokens, output_tokens, created_at`
+)
 
 // Run is one stored summarization_runs row: one summarization attempt of a processing job.
 type Run struct {
@@ -136,6 +140,48 @@ func (r *RunRepository) LoadByJob(ctx context.Context, processingJobID uuid.UUID
 		}
 
 		return nil, fmt.Errorf("load summarization run for processing job %s: %w", processingJobID, err)
+	}
+
+	return run, nil
+}
+
+// Restart is the clean-restart path for a fingerprint-mismatched or stale run on the same processing job, where the unique constraint on processing_job_id keeps one run per job so prior run history is intentionally not retained across a restart and the attempt-level history lives on processing_jobs.attempts; exactly one attempt per job inserts this row at a time, so a concurrent insert on the same processing_job_id cannot occur in the worker flow.
+func (r *RunRepository) Restart(ctx context.Context, params CreateRunParams) (*Run, error) {
+	if err := validateCreateRunParams(params); err != nil {
+		return nil, fmt.Errorf("restart summarization run: %w", err)
+	}
+
+	// The insert is unguarded because the delete of the same transaction removed the row the unique job constraint would conflict with.
+	const insertQuery = `INSERT INTO summarization_runs (document_id, processing_job_id, attempt, content_fingerprint)
+		VALUES ($1, $2, $3, $4)
+		RETURNING ` + runColumns
+
+	run := &Run{}
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM section_summaries WHERE summarization_run_id =
+				(SELECT id FROM summarization_runs WHERE processing_job_id = $1)`,
+			params.ProcessingJobID,
+		); err != nil {
+			return fmt.Errorf("discard the sections of the summarization run of processing job %s: %w", params.ProcessingJobID, err)
+		}
+
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM summarization_runs WHERE processing_job_id = $1`, params.ProcessingJobID,
+		); err != nil {
+			return fmt.Errorf("discard the summarization run of processing job %s: %w", params.ProcessingJobID, err)
+		}
+
+		if err := tx.QueryRow(ctx, insertQuery,
+			params.DocumentID, params.ProcessingJobID, params.Attempt, params.ContentFingerprint,
+		).Scan(runScanTargets(run)...); err != nil {
+			return fmt.Errorf("record the fresh summarization run of processing job %s: %w", params.ProcessingJobID, err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return run, nil
@@ -251,7 +297,7 @@ func (r *RunRepository) Complete(ctx context.Context, runID uuid.UUID) error {
 	return r.settleRun(ctx, "complete", runID, query, runID)
 }
 
-// Fail marks a running run failed, recording the cause while completed_at stays NULL because spec 4.8 reserves that column for a successful completion; a run that already settled is rejected.
+// Fail marks a running run failed, recording the cause while completed_at stays NULL because spec 4.8 reserves that column for a successful completion.
 func (r *RunRepository) Fail(ctx context.Context, runID uuid.UUID, cause error) error {
 	if runID == uuid.Nil {
 		return errors.New("fail summarization run: run id is required")

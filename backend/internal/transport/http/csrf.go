@@ -11,14 +11,16 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 )
 
-// csrfTokenHeader is the request header that carries the synchronizer token; HTTP header names are case-insensitive.
-const csrfTokenHeader = "X-CSRF-Token"
+const (
+	// csrfTokenHeader is the request header that carries the synchronizer token; HTTP header names are case-insensitive.
+	csrfTokenHeader = "X-CSRF-Token"
 
-// csrfTokenField is the response field carrying the raw synchronizer token.
-const csrfTokenField = "csrf_token"
+	// csrfTokenField is the response field carrying the raw synchronizer token.
+	csrfTokenField = "csrf_token"
 
-// rejectedMessage answers every CSRF and Origin failure identically, so a caller cannot tell a session, token, or Origin rejection apart.
-const rejectedMessage = "request rejected"
+	// rejectedMessage answers every CSRF and Origin failure identically, so a caller cannot tell a session, token, or Origin rejection apart.
+	rejectedMessage = "request rejected"
+)
 
 // safeMethods never modify state, so the synchronizer token is not required on them.
 var safeMethods = map[string]bool{
