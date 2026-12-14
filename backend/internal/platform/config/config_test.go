@@ -850,6 +850,12 @@ func clearConfigEnvironment(t *testing.T) {
 		jobSecondRetryDelayVariable,
 		jobRecoveryIntervalVariable,
 		jobRecoveryBatchSizeVariable,
+		openRouterAPIKeyVariable,
+		openRouterBaseURLVariable,
+		openRouterModelVariable,
+		openRouterTimeoutVariable,
+		openRouterMaxInputTokensVariable,
+		openRouterMaxOutputTokensVariable,
 	} {
 		key := key
 		value, exists := os.LookupEnv(key)
@@ -916,4 +922,114 @@ func assertErrorContains(t *testing.T, err error, want string) {
 	if !strings.Contains(err.Error(), want) {
 		t.Errorf("error = %q, want error containing %q", err, want)
 	}
+}
+
+func TestLoadOpenRouterConfig(t *testing.T) {
+	clearConfigEnvironment(t)
+
+	t.Run("requires the api key without leaking it", func(t *testing.T) {
+		_, err := LoadOpenRouterConfig()
+		assertErrorContains(t, err, openRouterAPIKeyVariable+" is required")
+
+		t.Setenv(openRouterAPIKeyVariable, "   ")
+		_, err = LoadOpenRouterConfig()
+		assertErrorContains(t, err, openRouterAPIKeyVariable+" must not be empty")
+
+		secretKey := "sk-or-secret-value-must-not-leak"
+		t.Setenv(openRouterAPIKeyVariable, secretKey)
+		_, err = LoadOpenRouterConfig()
+		if err == nil {
+			t.Fatalf("LoadOpenRouterConfig() error = nil, want the missing model to fail")
+		}
+		assertErrorContains(t, err, openRouterModelVariable+" is required")
+		if strings.Contains(err.Error(), secretKey) {
+			t.Errorf("error = %q, must not carry the api key", err)
+		}
+	})
+
+	t.Run("requires the model", func(t *testing.T) {
+		t.Setenv(openRouterAPIKeyVariable, "test-openrouter-key")
+		_, err := LoadOpenRouterConfig()
+		assertErrorContains(t, err, openRouterModelVariable+" is required")
+	})
+
+	t.Run("uses specification defaults", func(t *testing.T) {
+		t.Setenv(openRouterAPIKeyVariable, "test-openrouter-key")
+		t.Setenv(openRouterModelVariable, "test/model")
+
+		got, err := LoadOpenRouterConfig()
+		if err != nil {
+			t.Fatalf("LoadOpenRouterConfig() error = %v", err)
+		}
+		if got.APIKey != "test-openrouter-key" {
+			t.Errorf("APIKey = %q, want the configured key", got.APIKey)
+		}
+		if got.BaseURL != defaultOpenRouterBaseURL {
+			t.Errorf("BaseURL = %q, want %q", got.BaseURL, defaultOpenRouterBaseURL)
+		}
+		if got.Timeout != defaultOpenRouterTimeout {
+			t.Errorf("Timeout = %s, want %s", got.Timeout, defaultOpenRouterTimeout)
+		}
+		if got.MaxInputTokens != defaultOpenRouterMaxInputTokens {
+			t.Errorf("MaxInputTokens = %d, want %d", got.MaxInputTokens, defaultOpenRouterMaxInputTokens)
+		}
+		if got.MaxOutputTokens != defaultOpenRouterMaxOutputTokens {
+			t.Errorf("MaxOutputTokens = %d, want %d", got.MaxOutputTokens, defaultOpenRouterMaxOutputTokens)
+		}
+	})
+
+	t.Run("loads supplied values", func(t *testing.T) {
+		t.Setenv(openRouterAPIKeyVariable, "  test-openrouter-key\n")
+		t.Setenv(openRouterModelVariable, " test/model ")
+		t.Setenv(openRouterBaseURLVariable, "https://openrouter.example/api/v1")
+		t.Setenv(openRouterTimeoutVariable, "45s")
+		t.Setenv(openRouterMaxInputTokensVariable, "2000")
+		t.Setenv(openRouterMaxOutputTokensVariable, "256")
+
+		got, err := LoadOpenRouterConfig()
+		if err != nil {
+			t.Fatalf("LoadOpenRouterConfig() error = %v", err)
+		}
+		if got.APIKey != "test-openrouter-key" {
+			t.Errorf("APIKey = %q, want the trimmed key", got.APIKey)
+		}
+		if got.Model != "test/model" {
+			t.Errorf("Model = %q, want the trimmed model", got.Model)
+		}
+		if got.BaseURL != "https://openrouter.example/api/v1" {
+			t.Errorf("BaseURL = %q, want the configured base URL", got.BaseURL)
+		}
+		if got.Timeout != 45*time.Second {
+			t.Errorf("Timeout = %s, want 45s", got.Timeout)
+		}
+		if got.MaxInputTokens != 2000 || got.MaxOutputTokens != 256 {
+			t.Errorf("token budgets = %d/%d, want 2000/256", got.MaxInputTokens, got.MaxOutputTokens)
+		}
+	})
+
+	t.Run("rejects invalid values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "relative base url", key: openRouterBaseURLVariable, value: "openrouter.example/api/v1", want: openRouterBaseURLVariable + " must be an absolute http or https URL with a host"},
+			{name: "base url without host", key: openRouterBaseURLVariable, value: "https://", want: openRouterBaseURLVariable + " must be an absolute http or https URL with a host"},
+			{name: "negative timeout", key: openRouterTimeoutVariable, value: "-5s", want: openRouterTimeoutVariable + " must be a positive duration"},
+			{name: "zero input tokens", key: openRouterMaxInputTokensVariable, value: "0", want: openRouterMaxInputTokensVariable + " must be an integer greater than zero"},
+			{name: "negative output tokens", key: openRouterMaxOutputTokensVariable, value: "-1", want: openRouterMaxOutputTokensVariable + " must be an integer greater than zero"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Setenv(openRouterAPIKeyVariable, "test-openrouter-key")
+				t.Setenv(openRouterModelVariable, "test/model")
+				t.Setenv(tt.key, tt.value)
+
+				_, err := LoadOpenRouterConfig()
+				assertErrorContains(t, err, tt.want)
+			})
+		}
+	})
 }
