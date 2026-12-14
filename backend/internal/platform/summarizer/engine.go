@@ -13,17 +13,19 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarization"
 )
 
-// ErrEmptyContent reports that the extracted content holds no text, so no summary can be produced from it.
-var ErrEmptyContent = errors.New("extracted content is empty")
+var (
+	// ErrEmptyContent reports that the extracted content holds no text, so no summary can be produced from it.
+	ErrEmptyContent = errors.New("extracted content is empty")
 
-// ErrContentChanged reports that a stored run was recorded from different content, so its sections are discarded.
-var ErrContentChanged = errors.New("extracted content changed since the run was recorded")
+	// ErrContentChanged reports that a stored run was recorded from different content, so its sections are discarded.
+	ErrContentChanged = errors.New("extracted content changed since the run was recorded")
 
-// ErrStaleSections reports that the sections a run stored do not back the sections this attempt needs, so they are discarded.
-var ErrStaleSections = errors.New("stored sections do not back this attempt")
+	// ErrStaleSections reports that the sections a run stored do not back the sections this attempt needs, so they are discarded.
+	ErrStaleSections = errors.New("stored sections do not back this attempt")
 
-// ErrInvalidOutput reports that the provider answered outside the structured summary contract, so no summary is produced.
-var ErrInvalidOutput = errors.New("provider output is not a valid structured summary")
+	// ErrInvalidOutput reports that the provider answered outside the structured summary contract, so no summary is produced.
+	ErrInvalidOutput = errors.New("provider output is not a valid structured summary")
+)
 
 // statusRunning is the only run status that accepts appends, mirrored here because the run store does not export it.
 const statusRunning = "running"
