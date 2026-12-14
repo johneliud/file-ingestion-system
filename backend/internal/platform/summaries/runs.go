@@ -141,6 +141,48 @@ func (r *RunRepository) LoadByJob(ctx context.Context, processingJobID uuid.UUID
 	return run, nil
 }
 
+// Restart is the clean-restart path for a fingerprint-mismatched or stale run on the same processing job, where the unique constraint on processing_job_id keeps one run per job so prior run history is intentionally not retained across a restart and the attempt-level history lives on processing_jobs.attempts; exactly one attempt per job inserts this row at a time, so a concurrent insert on the same processing_job_id cannot occur in the worker flow.
+func (r *RunRepository) Restart(ctx context.Context, params CreateRunParams) (*Run, error) {
+	if err := validateCreateRunParams(params); err != nil {
+		return nil, fmt.Errorf("restart summarization run: %w", err)
+	}
+
+	// The insert is unguarded because the delete of the same transaction removed the row the unique job constraint would conflict with.
+	const insertQuery = `INSERT INTO summarization_runs (document_id, processing_job_id, attempt, content_fingerprint)
+		VALUES ($1, $2, $3, $4)
+		RETURNING ` + runColumns
+
+	run := &Run{}
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM section_summaries WHERE summarization_run_id =
+				(SELECT id FROM summarization_runs WHERE processing_job_id = $1)`,
+			params.ProcessingJobID,
+		); err != nil {
+			return fmt.Errorf("discard the sections of the summarization run of processing job %s: %w", params.ProcessingJobID, err)
+		}
+
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM summarization_runs WHERE processing_job_id = $1`, params.ProcessingJobID,
+		); err != nil {
+			return fmt.Errorf("discard the summarization run of processing job %s: %w", params.ProcessingJobID, err)
+		}
+
+		if err := tx.QueryRow(ctx, insertQuery,
+			params.DocumentID, params.ProcessingJobID, params.Attempt, params.ContentFingerprint,
+		).Scan(runScanTargets(run)...); err != nil {
+			return fmt.Errorf("record the fresh summarization run of processing job %s: %w", params.ProcessingJobID, err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return run, nil
+}
+
 // AppendSection stores the next section summary of a running run, rejecting an index that is not the run's next contiguous one so the stored sections always form an ordered prefix a retry can resume from.
 func (r *RunRepository) AppendSection(ctx context.Context, params AppendSectionParams) (*SectionSummary, error) {
 	if err := validateAppendSectionParams(params); err != nil {
@@ -251,7 +293,7 @@ func (r *RunRepository) Complete(ctx context.Context, runID uuid.UUID) error {
 	return r.settleRun(ctx, "complete", runID, query, runID)
 }
 
-// Fail marks a running run failed, recording the cause while completed_at stays NULL because spec 4.8 reserves that column for a successful completion; a run that already settled is rejected.
+// Fail marks a running run failed, recording the cause while completed_at stays NULL because spec 4.8 reserves that column for a successful completion.
 func (r *RunRepository) Fail(ctx context.Context, runID uuid.UUID, cause error) error {
 	if runID == uuid.Nil {
 		return errors.New("fail summarization run: run id is required")
