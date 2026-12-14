@@ -230,7 +230,7 @@ func validSaveParams() SaveParams {
 		OutputTokens:         int32Pointer(25),
 		TotalTokens:          int32Pointer(125),
 		GenerationDurationMs: 1500,
-		Status:               statusCompleted,
+		Status:               StatusCompleted,
 	}
 }
 
