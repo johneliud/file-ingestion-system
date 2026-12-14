@@ -13,11 +13,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ErrNotFound reports that the requesting user has no stored extraction result for the requested document.
-var ErrNotFound = errors.New("extraction content not found")
+var (
+	// ErrNotFound reports that the requesting user has no stored extraction result for the requested document.
+	ErrNotFound = errors.New("extraction content not found")
 
-// ErrDocumentNotFound reports that no document with the requested id belongs to the requesting user.
-var ErrDocumentNotFound = errors.New("document not found")
+	// ErrDocumentNotFound reports that no document with the requested id belongs to the requesting user.
+	ErrDocumentNotFound = errors.New("document not found")
+)
 
 // maxExtractorLength and maximumPageNumber mirror the widths the extractor and page_number columns can hold, and minimumPageNumber is the lowest value either accepts.
 const (
