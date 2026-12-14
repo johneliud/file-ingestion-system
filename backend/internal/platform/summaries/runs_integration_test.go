@@ -437,7 +437,7 @@ func TestCompleteMarksTheRunCompletedAndRejectsRepeatSettling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadByJob() after the completion error = %v", err)
 	}
-	if run.Status != statusCompleted {
+	if run.Status != StatusCompleted {
 		t.Errorf("LoadByJob() status = %q, want completed", run.Status)
 	}
 	if run.CompletedAt == nil {
