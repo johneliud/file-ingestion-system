@@ -44,6 +44,12 @@ cp .env.example .env
 | `API_IDLE_TIMEOUT`          | API            | `2m`                    | Positive Go duration.                                                   |
 | `API_SHUTDOWN_TIMEOUT`      | API            | `30s`                   | Positive Go duration.                                                   |
 | `WORKER_CONCURRENCY`        | Worker         | `1`                     | Integer greater than zero.                                              |
+| `OPENROUTER_API_KEY`        | Worker         | -                       | Required. OpenRouter API key; a secret that never reaches logs.         |
+| `OPENROUTER_MODEL`          | Worker         | -                       | Required. Model name the summarization provider is called with.          |
+| `OPENROUTER_BASE_URL`       | Worker         | `https://openrouter.ai/api/v1` | Absolute `http`/`https` URL with a host.                     |
+| `OPENROUTER_TIMEOUT`        | Worker         | `2m`                    | Positive Go duration; the deadline of one provider call.               |
+| `OPENROUTER_MAX_INPUT_TOKENS` | Worker       | `100000`                | Integer greater than zero; input budget of one provider call.          |
+| `OPENROUTER_MAX_OUTPUT_TOKENS` | Worker      | `2048`                  | Integer greater than zero; output budget of the final answer.          |
 | `EXTRACTION_TIMEOUT`        | Worker         | `90s`                   | Positive Go duration; the deadline of one extraction.                   |
 | `EXTRACTION_MAX_PDF_BYTES`  | Worker         | `26214400`              | Positive number of bytes (25 MiB); largest PDF the extractor reads.     |
 | `EXTRACTION_MAX_PAGES`      | Worker         | `1000`                  | Integer greater than zero; most pages the extractor reads.              |
@@ -97,7 +103,9 @@ STORAGE_USE_SSL=false
 Both processes require all four `STORAGE_*` values above and fail startup with a
 clear "is required" error when any is missing, so a half-configured deployment is
 never accepted silently. The worker process requires them because extraction
-reads the stored object and cannot run without it.
+reads the stored object and cannot run without it. The worker process also
+requires `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`, because summarization
+completes the documents it extracts and cannot run without a provider.
 
 ### Storage adapter
 
@@ -182,6 +190,19 @@ parameters, so no query is built from user input:
   `ObjectStorage` interface, deletes any object that is still there, and marks
   the row `failed` through the same guarded transition. Concurrent passes
   therefore cannot abandon the same upload twice.
+- `MarkSummarizing` moves a document from `extracting` into `summarizing` under
+  the same guarded form the upload transitions use, so a retry cannot
+  double-apply it.
+- `CompleteProcessing` marks a document `completed` and stamps `completed_at`
+  inside the caller's transaction, guarded by the upload and deletion status so
+  a document another user owns, or one that left the processing lifecycle, keeps
+  its status columns untouched.
+- `EnforceRetention` runs in that same transaction: it moves the user's
+  completed documents past `MaxRetainedDocuments`, the five-document limit the
+  specification sets per account, into the deletion lifecycle and records one
+  cleanup job for each, answering how many documents it moved.
+- `MaxRetainedDocuments` is that five-document retention limit, the value the
+  completion writer enforces it with.
 
 `CompleteUpload` settles the upload inside one transaction: it applies the
 guarded transition and then runs the companion write the caller passes, which
@@ -283,8 +304,18 @@ One claimed job runs the same pipeline:
    `EXTRACTION_MAX_PAGES`. An extension no extractor is registered for fails the
    job instead of the process.
 4. The result is stored for the owning user through `contents.Repository.Save`,
-   which replaces any previous result transactionally.
-5. The job is marked completed under the lease that claimed it.
+   which replaces any previous result transactionally, and the document moves to
+   `processing_status = 'summarizing'`.
+5. The ordered chunks are read back and summarized outside any transaction: the
+   engine loads the run of the job, or records one, computes the content
+   fingerprint from the ordered chunks, and calls the provider section by
+   section, storing each section before the next one begins so a stopped attempt
+   leaves its finished sections behind.
+6. The validated result is committed in one transaction: the document is locked
+   and confirmed `active`, the lease token is verified, the summary row is
+   upserted, the document is marked `completed` with `completed_at`, the job and
+   the run are marked completed, and the five-document retention limit is
+   enforced with one cleanup job per document that exceeds it.
 
 The lease is renewed every `JOB_LEASE_RENEWAL_INTERVAL` while the job runs. A
 renewal that no longer applies means the lease moved on, so the pipeline stops
@@ -294,8 +325,15 @@ A failed attempt is recorded through `jobs.Repository.Fail`, which requeues the
 job while attempts remain and, once they are exhausted, marks the job and its
 document `failed`. A cancellation, a lost lease, or a document that entered
 deletion leaves the job running and unsettled instead, so no partial result and
-no completed job is written for it. A document whose extraction succeeded stays
-in `extracting`, because summarisation is not implemented yet; `completed` and
+no completed job is written for it.
+
+A retryable summarization failure leaves the run running and its sections
+stored, so the next attempt resumes them instead of repeating their provider
+calls. A permanent failure (the provider classified it as such, or the content
+carries no text, exceeds the input budget, needs more sections than the
+configured maximum, or the provider answered outside the structured summary
+contract) settles the run failed and records the cause on it, while the extracted
+content and any existing successful summary stay untouched. `completed` and
 `completed_at` keep their documented meaning and are set only after both
 extraction and summarisation succeed.
 
