@@ -5,20 +5,22 @@ import (
 	"fmt"
 )
 
-// pdfSignature is the header ISO 32000 requires every PDF to open with.
-const pdfSignature = "%PDF-"
+const (
+	// pdfSignature is the header ISO 32000 requires every PDF to open with.
+	pdfSignature = "%PDF-"
 
-// pdfStartxrefKeyword is the trailer keyword a reader follows to the cross-reference table.
-const pdfStartxrefKeyword = "startxref"
+	// pdfStartxrefKeyword is the trailer keyword a reader follows to the cross-reference table.
+	pdfStartxrefKeyword = "startxref"
 
-// pdfEOFMarker is the line every PDF trailer must end with.
-const pdfEOFMarker = "%%EOF"
+	// pdfEOFMarker is the line every PDF trailer must end with.
+	pdfEOFMarker = "%%EOF"
 
-// pdfTailBytes bounds the stream tail kept for the EOF check.
-const pdfTailBytes = 64
+	// pdfTailBytes bounds the stream tail kept for the EOF check.
+	pdfTailBytes = 64
 
-// pdfPadding is the trailing whitespace a conforming writer may leave after the EOF marker.
-const pdfPadding = "\r\n\t\f\v "
+	// pdfPadding is the trailing whitespace a conforming writer may leave after the EOF marker.
+	pdfPadding = "\r\n\t\f\v "
+)
 
 // pdfTrailer holds the streaming facts a PDF structure check needs: the header signature, the trailer keyword, and a bounded tail of the stream.
 type pdfTrailer struct {
