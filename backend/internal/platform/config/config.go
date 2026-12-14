@@ -107,10 +107,11 @@ func (c APIConfig) Address() string {
 
 // WorkerConfig is the fully validated configuration the worker process loads at startup.
 type WorkerConfig struct {
-	Shared      SharedConfig
-	Storage     StorageConfig
-	Extraction  ExtractionConfig
-	Concurrency int
+	Shared        SharedConfig
+	Storage       StorageConfig
+	Extraction    ExtractionConfig
+	Summarization OpenRouterConfig
+	Concurrency   int
 }
 
 // LoadAPI loads the API configuration; a .env file is read when present, but existing process environment variables take precedence.
@@ -404,11 +405,18 @@ func loadWorker(envFile string) (WorkerConfig, error) {
 		return WorkerConfig{}, err
 	}
 
+	// Summarization reads no stored object, but a worker without a provider cannot complete the documents it extracts.
+	summarizationConfig, err := LoadOpenRouterConfig()
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+
 	return WorkerConfig{
-		Shared:      shared,
-		Storage:     storageConfig,
-		Extraction:  extraction,
-		Concurrency: concurrency,
+		Shared:        shared,
+		Storage:       storageConfig,
+		Extraction:    extraction,
+		Summarization: summarizationConfig,
+		Concurrency:   concurrency,
 	}, nil
 }
 
