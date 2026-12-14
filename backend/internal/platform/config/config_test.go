@@ -17,6 +17,9 @@ const (
 	testStorageAccessKey = "minioadmin"
 	testStorageSecretKey = "minioadmin"
 	testStorageBucket    = "documents"
+
+	testOpenRouterAPIKey = "test-openrouter-api-key"
+	testOpenRouterModel  = "test-openrouter-model"
 )
 
 func TestLoadAPI(t *testing.T) {
@@ -325,6 +328,7 @@ func TestLoadExtractionConfig(t *testing.T) {
 
 	t.Run("uses specification defaults", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
+		setRequiredSummarization(t)
 
 		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
 		if err != nil {
@@ -343,6 +347,7 @@ func TestLoadExtractionConfig(t *testing.T) {
 
 	t.Run("loads supplied values", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
+		setRequiredSummarization(t)
 		t.Setenv(extractionTimeoutVariable, "30s")
 		t.Setenv(extractionMaxPDFBytesVariable, "1048576")
 		t.Setenv(extractionMaxPagesVariable, "250")
@@ -397,6 +402,7 @@ func TestLoadJobsConfig(t *testing.T) {
 
 	t.Run("uses specification defaults", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
+		setRequiredSummarization(t)
 
 		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
 		if err != nil {
@@ -488,6 +494,7 @@ func TestLoadWorker(t *testing.T) {
 		t.Setenv(environmentVariable, "test")
 		t.Setenv(databaseURLVariable, testDatabaseURL)
 		setRequiredStorage(t)
+		setRequiredSummarization(t)
 		if err := os.Unsetenv(authSecretVariable); err != nil {
 			t.Fatalf("os.Unsetenv(%q) error = %v", authSecretVariable, err)
 		}
@@ -536,6 +543,7 @@ func TestLoadWorker(t *testing.T) {
 		t.Setenv(environmentVariable, "test")
 		t.Setenv(databaseURLVariable, testDatabaseURL)
 		setRequiredStorage(t)
+		setRequiredSummarization(t)
 		t.Setenv(storageUseSSLVariable, "true")
 		t.Setenv(storageMaxUploadBytesVariable, "1048576")
 		t.Setenv(storageUploadStaleAfterVariable, "30m")
@@ -609,6 +617,7 @@ func TestLoadWorker(t *testing.T) {
 
 	t.Run("uses default concurrency", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
+		setRequiredSummarization(t)
 
 		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
 		if err != nil {
@@ -630,6 +639,7 @@ func TestLoadWorker(t *testing.T) {
 
 	t.Run("loads supplied concurrency", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
+		setRequiredSummarization(t)
 		t.Setenv(workerConcurrencyVariable, "4")
 
 		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
@@ -671,6 +681,7 @@ func TestLoadLoggingConfig(t *testing.T) {
 
 	t.Run("loads supplied values", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
+		setRequiredSummarization(t)
 		t.Setenv(logLevelVariable, "debug")
 		t.Setenv(logFormatVariable, "JSON")
 
@@ -886,6 +897,13 @@ func setRequiredStorage(t *testing.T) {
 	t.Setenv(storageAccessKeyVariable, testStorageAccessKey)
 	t.Setenv(storageSecretKeyVariable, testStorageSecretKey)
 	t.Setenv(storageBucketVariable, testStorageBucket)
+}
+
+// setRequiredSummarization supplies the provider credentials the worker process cannot start without.
+func setRequiredSummarization(t *testing.T) {
+	t.Helper()
+	t.Setenv(openRouterAPIKeyVariable, testOpenRouterAPIKey)
+	t.Setenv(openRouterModelVariable, testOpenRouterModel)
 }
 
 func clearStorageEnvironment(t *testing.T) {

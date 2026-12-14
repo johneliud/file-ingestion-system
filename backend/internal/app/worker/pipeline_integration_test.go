@@ -1,0 +1,961 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/contents"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/extraction"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
+	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarization"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarizer"
+)
+
+// These tests follow the TEST_DATABASE_URL convention: they run only when it is exported, and every case gets its own database, so a pass only ever sees the rows it reserved.
+
+const (
+	// integrationMigrationsDir is the repository migrations directory, relative to this package.
+	integrationMigrationsDir = "../../../migrations"
+
+	// integrationLeaseDuration and integrationRenewalInterval hold the claimed job of one case for the length of the pass.
+	integrationLeaseDuration    = 2 * time.Minute
+	integrationRenewalInterval  = time.Minute
+	integrationMaxAttempts      = 3
+	integrationFirstRetryDelay  = 30 * time.Second
+	integrationSecondRetryDelay = 2 * time.Minute
+
+	// providerModel is the model the fake provider answers with.
+	providerModel = "fake-provider-model"
+)
+
+// integrationAnswer is the structured summary the fake provider answers with, already inside the contract the engine decodes.
+const integrationAnswer = `{"overview":"one overview","key_points":["first point","second point"],` +
+	`"important_findings":["first finding"],"conclusions":["first conclusion"],"notable_details":["first detail"]}`
+
+// integrationChunks are the ordered chunks one extraction result holds, each small enough to form a section of its own under the engine bounds below.
+var integrationChunks = []string{"alpha-one", "bravo-two", "charlie-3", "delta-four"}
+
+// providerInputTokens, providerOutputTokens, and providerTotalTokens are the usage the fake provider reports for every call.
+var (
+	providerInputTokens  = int32(11)
+	providerOutputTokens = int32(7)
+	providerTotalTokens  = int32(18)
+)
+
+// integrationEngineBounds divide the content into one section per chunk, so the sections of a run resume one provider call at a time.
+func integrationEngineBounds() summarizer.Config {
+	return summarizer.Config{
+		MaxInputTokens:      20,
+		MaxOutputTokens:     64,
+		CharactersPerToken:  1,
+		SystemPromptTokens:  1,
+		OutputReserveTokens: 1,
+		SafetyMarginTokens:  1,
+		SectionOutputTokens: 32,
+	}
+}
+
+// fakeProvider stands in for the summarization provider, answering the engine until the case fails it.
+type fakeProvider struct {
+	mu sync.Mutex
+
+	// failAt fails every call from that number on, so a case can stop an attempt part way through its sections.
+	failAt int
+	err    error
+
+	calls int
+}
+
+func (p *fakeProvider) Summarize(context.Context, summarization.Request) (summarization.Result, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.calls++
+	if p.err != nil && p.calls >= p.failAt {
+		return summarization.Result{}, p.err
+	}
+
+	return summarization.Result{
+		Text:         integrationAnswer,
+		Model:        providerModel,
+		InputTokens:  &providerInputTokens,
+		OutputTokens: &providerOutputTokens,
+		TotalTokens:  &providerTotalTokens,
+	}, nil
+}
+
+func (p *fakeProvider) recordedCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.calls
+}
+
+// integration is one worker pass over a reserved database: the real repositories, a fake provider and the pipeline under test.
+type integration struct {
+	pool       *pgxpool.Pool
+	jobs       *jobs.Repository
+	summaries  *summaries.Repository
+	provider   *fakeProvider
+	engine     *fakeEngine
+	pipeline   *pipeline
+	userID     uuid.UUID
+	documentID uuid.UUID
+}
+
+// newIntegration reserves a database, a user, a document and its processing job, and builds the pipeline over them; the pipeline itself extracts the stored document and stores the result.
+func newIntegration(t *testing.T) *integration {
+	t.Helper()
+
+	pool := newIntegrationPool(t)
+	ctx := context.Background()
+	userID := seedIntegrationUser(t, pool)
+	documentID := seedIntegrationDocument(t, pool, userID)
+
+	jobRepository, err := jobs.NewRepository(pool, jobs.Options{
+		MaxAttempts:      integrationMaxAttempts,
+		LeaseDuration:    integrationLeaseDuration,
+		FirstRetryDelay:  integrationFirstRetryDelay,
+		SecondRetryDelay: integrationSecondRetryDelay,
+	})
+	if err != nil {
+		t.Fatalf("jobs.NewRepository() error = %v", err)
+	}
+
+	documentRepository, err := documents.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("documents.NewRepository() error = %v", err)
+	}
+
+	contentRepository, err := contents.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("contents.NewRepository() error = %v", err)
+	}
+
+	summaryRepository, err := summaries.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("summaries.NewRepository() error = %v", err)
+	}
+
+	runRepository, err := summaries.NewRunRepository(pool)
+	if err != nil {
+		t.Fatalf("summaries.NewRunRepository() error = %v", err)
+	}
+
+	logs := &lockedBuffer{}
+	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, logs)
+	if err != nil {
+		t.Fatalf("platformlogger.New() error = %v", err)
+	}
+
+	provider := &fakeProvider{}
+	engine, err := summarizer.NewEngine(provider, runRepository, integrationEngineBounds())
+	if err != nil {
+		t.Fatalf("summarizer.NewEngine() error = %v", err)
+	}
+
+	completion, err := newSummaryCompletion(
+		logger,
+		pool,
+		jobRepository,
+		documentRepository,
+		summaryRepository,
+		runRepository,
+		documents.MaxRetainedDocuments,
+	)
+	if err != nil {
+		t.Fatalf("newSummaryCompletion() error = %v", err)
+	}
+
+	extraction := &fakeEngine{result: extractionResult()}
+	processingPipeline, err := newPipeline(logger, jobRepository, documentRepository, contentRepository,
+		&fakeObjectStore{content: []byte(testStoredDocument)}, extraction,
+		summarizationStage{engine: engine, runs: runRepository, completions: completion},
+		testLimits(), testExtractionTimeout, integrationRenewalInterval)
+	if err != nil {
+		t.Fatalf("newPipeline() error = %v", err)
+	}
+
+	subject := &integration{
+		pool:       pool,
+		jobs:       jobRepository,
+		summaries:  summaryRepository,
+		provider:   provider,
+		engine:     extraction,
+		pipeline:   processingPipeline,
+		userID:     userID,
+		documentID: documentID,
+	}
+
+	if err := subject.seedJob(ctx); err != nil {
+		t.Fatalf("seed the processing job error = %v", err)
+	}
+
+	return subject
+}
+
+// seedJob records the queued processing job of the document.
+func (i *integration) seedJob(ctx context.Context) error {
+	const query = `INSERT INTO processing_jobs (id, document_id, max_attempts, status, attempts, available_at)
+		VALUES ($1, $2, $3, 'queued', 0, now())`
+
+	if _, err := i.pool.Exec(ctx, query, uuid.New(), i.documentID, integrationMaxAttempts); err != nil {
+		return fmt.Errorf("insert the processing job of document %s: %w", i.documentID, err)
+	}
+
+	return nil
+}
+
+// claim claims the queued job and runs the pipeline over it, the way the worker run loop does.
+func (i *integration) claim(t *testing.T) *jobs.Job {
+	t.Helper()
+
+	job, err := i.jobs.Claim(context.Background())
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+
+	return job
+}
+
+// run claims the queued job and runs the pipeline over it.
+func (i *integration) run(t *testing.T) *jobs.Job {
+	t.Helper()
+
+	job := i.claim(t)
+	i.pipeline.run(context.Background(), job)
+
+	return job
+}
+
+// release moves a requeued job to the head of the queue, so a case does not wait out the retry delay.
+func (i *integration) release(t *testing.T) {
+	t.Helper()
+
+	if _, err := i.pool.Exec(context.Background(),
+		"UPDATE processing_jobs SET available_at = now() WHERE document_id = $1", i.documentID); err != nil {
+		t.Fatalf("release the processing job of document %s error = %v", i.documentID, err)
+	}
+}
+
+// extractionResult is what the extractor reports for the seeded document, one chunk per section the engine packs.
+func extractionResult() extraction.Result {
+	chunks := make([]extraction.Chunk, 0, len(integrationChunks))
+	for _, text := range integrationChunks {
+		chunks = append(chunks, extraction.Chunk{Index: len(chunks) + 1, Text: text, CharacterCount: len(text)})
+	}
+
+	return extraction.Result{Chunks: chunks}
+}
+
+// newIntegrationPool creates a dedicated database on the test server, applies the repository migrations to it, and drops it afterwards.
+func newIntegrationPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	baseURL := os.Getenv("TEST_DATABASE_URL")
+	if baseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set: skipping PostgreSQL integration test")
+	}
+
+	ctx := context.Background()
+
+	adminPool, err := pgxpool.New(ctx, baseURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New() for database creation error = %v", err)
+	}
+	defer adminPool.Close()
+
+	name := "worker_summarization_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
+	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatalf("create the worker summarization test database %s error = %v", name, err)
+	}
+
+	poolConfig, err := pgxpool.ParseConfig(baseURL)
+	if err != nil {
+		t.Fatalf("parse the test database configuration error = %v", err)
+	}
+	poolConfig.ConnConfig.Database = name
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		t.Fatalf("create the pool for %s error = %v", name, err)
+	}
+
+	t.Cleanup(func() {
+		pool.Close()
+		dropIntegrationDatabase(t, baseURL, name)
+	})
+
+	applyIntegrationMigrations(t, pool)
+
+	return pool
+}
+
+// dropIntegrationDatabase removes the scratch database a test created, terminating any connection still attached to it.
+func dropIntegrationDatabase(t *testing.T, baseURL, name string) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	pool, err := pgxpool.New(ctx, baseURL)
+	if err != nil {
+		t.Errorf("reconnect to drop the test database %s error = %v", name, err)
+
+		return
+	}
+	defer pool.Close()
+
+	if _, err := pool.Exec(ctx,
+		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+		name); err != nil {
+		t.Errorf("terminate the connections to %s error = %v", name, err)
+	}
+	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
+	if _, err := pool.Exec(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
+		t.Errorf("drop the test database %s error = %v", name, err)
+	}
+}
+
+// applyIntegrationMigrations brings the scratch database to the latest repository migration.
+func applyIntegrationMigrations(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	db := stdlib.OpenDBFromPool(pool)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close the migration database handle error = %v", err)
+		}
+	})
+
+	provider, err := goose.NewProvider(
+		goose.DialectPostgres,
+		db,
+		os.DirFS(integrationMigrationsDir),
+		goose.WithLogger(goose.NopLogger()),
+	)
+	if err != nil {
+		t.Fatalf("goose.NewProvider() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := provider.Close(); err != nil {
+			t.Errorf("close the migration provider error = %v", err)
+		}
+	})
+
+	if _, err := provider.Up(context.Background()); err != nil {
+		t.Fatalf("apply migrations error = %v", err)
+	}
+}
+
+// seedIntegrationUser inserts the user the document and its rows reference.
+func seedIntegrationUser(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	t.Helper()
+
+	id := uuid.New()
+	if _, err := pool.Exec(context.Background(),
+		"INSERT INTO users (id, email, password_hash) VALUES ($1, $2, $3)",
+		id, "worker-summarization-"+id.String()+"@example.com", "argon2id-placeholder-hash"); err != nil {
+		t.Fatalf("insert user error = %v", err)
+	}
+
+	return id
+}
+
+// seedIntegrationDocument inserts the uploaded document of a user, returning its id.
+func seedIntegrationDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) uuid.UUID {
+	t.Helper()
+
+	id := uuid.New()
+	const query = `INSERT INTO documents (id, user_id, original_filename, storage_key, mime_type, file_extension,
+			file_size_bytes, sha256, upload_status, processing_status, deletion_status)
+		VALUES ($1, $2, $3, $4, 'application/pdf', '.pdf', 2048, $5, 'uploaded', 'pending', 'active')`
+	if _, err := pool.Exec(context.Background(), query, id, userID, "report.pdf",
+		"users/"+userID.String()+"/"+id.String(), strings.Repeat("a", 64)); err != nil {
+		t.Fatalf("insert document error = %v", err)
+	}
+
+	return id
+}
+
+// documentStatus reads the processing lifecycle columns of a document straight from the table.
+func (i *integration) documentStatus(t *testing.T) (processing string, deletion string, completedAt *time.Time) {
+	t.Helper()
+
+	if err := i.pool.QueryRow(context.Background(),
+		"SELECT processing_status, deletion_status, completed_at FROM documents WHERE id = $1", i.documentID,
+	).Scan(&processing, &deletion, &completedAt); err != nil {
+		t.Fatalf("read the lifecycle of document %s error = %v", i.documentID, err)
+	}
+
+	return processing, deletion, completedAt
+}
+
+// jobRow is one processing_jobs row, read straight from the table.
+type jobRow struct {
+	status     string
+	attempts   int
+	leaseToken *uuid.UUID
+	lastError  *string
+}
+
+// storedJob reads the processing job row of the document under test.
+func (i *integration) storedJob(t *testing.T) jobRow {
+	t.Helper()
+
+	var row jobRow
+	if err := i.pool.QueryRow(context.Background(),
+		"SELECT status, attempts, lease_token, last_error FROM processing_jobs WHERE document_id = $1", i.documentID,
+	).Scan(&row.status, &row.attempts, &row.leaseToken, &row.lastError); err != nil {
+		t.Fatalf("read the processing job of document %s error = %v", i.documentID, err)
+	}
+
+	return row
+}
+
+// storedRun reads the summarization run of the document under test.
+func (i *integration) storedRun(t *testing.T) (status string, completedAt *time.Time, errorMessage *string) {
+	t.Helper()
+
+	if err := i.pool.QueryRow(context.Background(),
+		"SELECT status, completed_at, error_message FROM summarization_runs WHERE document_id = $1", i.documentID,
+	).Scan(&status, &completedAt, &errorMessage); err != nil {
+		t.Fatalf("read the summarization run of document %s error = %v", i.documentID, err)
+	}
+
+	return status, completedAt, errorMessage
+}
+
+// storedSections reads the section indices of the run of the document under test.
+func (i *integration) storedSections(t *testing.T) []int {
+	t.Helper()
+
+	rows, err := i.pool.Query(context.Background(), `SELECT s.section_index FROM section_summaries s
+		JOIN summarization_runs r ON r.id = s.summarization_run_id
+		WHERE r.document_id = $1 ORDER BY s.section_index`, i.documentID)
+	if err != nil {
+		t.Fatalf("read the sections of document %s error = %v", i.documentID, err)
+	}
+	defer rows.Close()
+
+	var indices []int
+	for rows.Next() {
+		var index int
+		if err := rows.Scan(&index); err != nil {
+			t.Fatalf("scan a section of document %s error = %v", i.documentID, err)
+		}
+		indices = append(indices, index)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the sections of document %s error = %v", i.documentID, err)
+	}
+
+	return indices
+}
+
+// summaryRow is one document_summaries row, read straight from the table.
+type summaryRow struct {
+	provider             string
+	model                string
+	status               string
+	inputTokens          *int32
+	outputTokens         *int32
+	totalTokens          *int32
+	generationDurationMs int64
+}
+
+// storedSummary reads the summary row of the document under test, answering nil when it holds none.
+func (i *integration) storedSummary(t *testing.T) *summaryRow {
+	t.Helper()
+
+	row := &summaryRow{}
+	err := i.pool.QueryRow(context.Background(), `SELECT provider, model, status, input_tokens, output_tokens,
+			total_tokens, generation_duration_ms FROM document_summaries WHERE document_id = $1`, i.documentID,
+	).Scan(&row.provider, &row.model, &row.status, &row.inputTokens, &row.outputTokens, &row.totalTokens,
+		&row.generationDurationMs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read the summary of document %s error = %v", i.documentID, err)
+	}
+
+	return row
+}
+
+// storedChunkCount reads the chunks the stored extraction result holds.
+func (i *integration) storedChunkCount(t *testing.T) int {
+	t.Helper()
+
+	var chunks int
+	if err := i.pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM document_content_chunks WHERE document_id = $1", i.documentID).Scan(&chunks); err != nil {
+		t.Fatalf("count the chunks of document %s error = %v", i.documentID, err)
+	}
+
+	return chunks
+}
+
+// markDeleting moves the document under test into the deletion lifecycle, the way a deletion request does.
+func (i *integration) markDeleting(t *testing.T) {
+	t.Helper()
+
+	if _, err := i.pool.Exec(context.Background(),
+		"UPDATE documents SET deletion_status = 'deleting' WHERE id = $1", i.documentID); err != nil {
+		t.Fatalf("mark document %s deleting error = %v", i.documentID, err)
+	}
+}
+
+// moveTheLeaseOn hands the job of the document under test to another worker, the way a recovery pass or a second claim does.
+func (i *integration) moveTheLeaseOn(t *testing.T) {
+	t.Helper()
+
+	if _, err := i.pool.Exec(context.Background(),
+		"UPDATE processing_jobs SET lease_token = $1 WHERE document_id = $2", uuid.New(), i.documentID); err != nil {
+		t.Fatalf("move the lease of document %s on error = %v", i.documentID, err)
+	}
+}
+
+// seedCompletedDocument records an already completed document of the same user, so the retention order holds older ones behind it.
+func (i *integration) seedCompletedDocument(t *testing.T, completedAt time.Time) uuid.UUID {
+	t.Helper()
+
+	id := uuid.New()
+	const query = `INSERT INTO documents (id, user_id, original_filename, storage_key, mime_type, file_extension,
+			file_size_bytes, sha256, upload_status, processing_status, deletion_status, completed_at)
+		VALUES ($1, $2, $3, $4, 'text/plain', '.txt', 2048, $5, 'uploaded', 'completed', 'active', $6)`
+	if _, err := i.pool.Exec(context.Background(), query, id, i.userID, "older.txt",
+		"users/"+i.userID.String()+"/"+id.String(), strings.Repeat("a", 64), completedAt); err != nil {
+		t.Fatalf("insert a completed document error = %v", err)
+	}
+
+	return id
+}
+
+// assertCompleted checks the document, its job, its summary and its run as the specification requires a completed document to look.
+func (i *integration) assertCompleted(t *testing.T, providerCalls int) summaryRow {
+	t.Helper()
+
+	processing, deletion, completedAt := i.documentStatus(t)
+	if processing != "completed" {
+		t.Errorf("processing status = %q, want completed", processing)
+	}
+	if deletion != "active" {
+		t.Errorf("deletion status = %q, want active", deletion)
+	}
+	if completedAt == nil {
+		t.Error("completed_at = nil, want the completion stamped once summarization succeeded")
+	}
+
+	if job := i.storedJob(t); job.status != "completed" {
+		t.Errorf("job status = %q, want completed", job.status)
+	}
+
+	status, runCompletedAt, errorMessage := i.storedRun(t)
+	if status != "completed" {
+		t.Errorf("summarization run status = %q, want completed", status)
+	}
+	if runCompletedAt == nil {
+		t.Error("summarization run completed_at = nil, want the completion stamped")
+	}
+	if errorMessage != nil {
+		t.Errorf("summarization run error message = %q, want it cleared", *errorMessage)
+	}
+
+	row := i.storedSummary(t)
+	if row == nil {
+		t.Fatal("no summary row was stored, want the validated summary of the document")
+	}
+	if row.provider != summarization.ProviderName {
+		t.Errorf("summary provider = %q, want %q", row.provider, summarization.ProviderName)
+	}
+	if row.model != providerModel {
+		t.Errorf("summary model = %q, want the model the provider reported", row.model)
+	}
+	if row.status != summaries.StatusCompleted {
+		t.Errorf("summary status = %q, want %q", row.status, summaries.StatusCompleted)
+	}
+	if row.inputTokens == nil || *row.inputTokens != providerInputTokens*int32(providerCalls) {
+		t.Errorf("summary input tokens = %v, want the usage the %d calls the engine aggregated", row.inputTokens, providerCalls)
+	}
+	if row.outputTokens == nil || *row.outputTokens != providerOutputTokens*int32(providerCalls) {
+		t.Errorf("summary output tokens = %v, want the usage the %d calls the engine aggregated", row.outputTokens, providerCalls)
+	}
+	if row.generationDurationMs < 0 {
+		t.Errorf("summary generation duration = %d, want a non-negative duration", row.generationDurationMs)
+	}
+
+	return *row
+}
+
+// cleanupJobs reads the cleanup jobs recorded for the user under test.
+func (i *integration) cleanupJobs(t *testing.T) []uuid.UUID {
+	t.Helper()
+
+	rows, err := i.pool.Query(context.Background(),
+		"SELECT document_id FROM document_cleanup_jobs WHERE document_id IN (SELECT id FROM documents WHERE user_id = $1)",
+		i.userID)
+	if err != nil {
+		t.Fatalf("read the cleanup jobs of user %s error = %v", i.userID, err)
+	}
+	defer rows.Close()
+
+	var documents []uuid.UUID
+	for rows.Next() {
+		var documentID uuid.UUID
+		if err := rows.Scan(&documentID); err != nil {
+			t.Fatalf("scan a cleanup job of user %s error = %v", i.userID, err)
+		}
+		documents = append(documents, documentID)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the cleanup jobs of user %s error = %v", i.userID, err)
+	}
+
+	return documents
+}
+
+func TestWorkerPassSummarizesTheExtractedDocumentAndCompletesIt(t *testing.T) {
+	subject := newIntegration(t)
+	subject.run(t)
+
+	subject.assertCompleted(t, 5)
+
+	if want := []int{1, 2, 3, 4}; !sameSections(subject.storedSections(t), want) {
+		t.Errorf("stored sections = %v, want the contiguous prefix %v", subject.storedSections(t), want)
+	}
+	if calls := subject.provider.recordedCalls(); calls != 5 {
+		t.Errorf("provider calls = %d, want one call per section and one combination", calls)
+	}
+	// The single completed document of the account stays inside the retention limit, so no cleanup job is recorded.
+	if jobs := subject.cleanupJobs(t); len(jobs) != 0 {
+		t.Errorf("cleanup jobs = %v, want none inside the retention limit", jobs)
+	}
+}
+
+func TestWorkerPassKeepsFiveCompletedDocumentsAndCleansUpTheSixth(t *testing.T) {
+	subject := newIntegration(t)
+	// Five completed documents already fill the retention limit, oldest first.
+	now := time.Now()
+	seeded := make([]uuid.UUID, 0, documents.MaxRetainedDocuments)
+	for offset := documents.MaxRetainedDocuments; offset > 0; offset-- {
+		seeded = append(seeded, subject.seedCompletedDocument(t, now.Add(-time.Duration(offset)*time.Hour)))
+	}
+
+	subject.run(t)
+	subject.assertCompleted(t, 5)
+
+	// The oldest completed document falls out of the retention limit and is cleaned up, while the five newest stay active.
+	if jobs := subject.cleanupJobs(t); len(jobs) != 1 || jobs[0] != seeded[0] {
+		t.Errorf("cleanup jobs = %v, want one for the oldest completed document %s", jobs, seeded[0])
+	}
+
+	var deletion string
+	if err := subject.pool.QueryRow(context.Background(),
+		"SELECT deletion_status FROM documents WHERE id = $1", seeded[0]).Scan(&deletion); err != nil {
+		t.Fatalf("read the oldest completed document error = %v", err)
+	}
+	if deletion != "deleting" {
+		t.Errorf("deletion status = %q, want deleting", deletion)
+	}
+	for _, documentID := range seeded[1:] {
+		if err := subject.pool.QueryRow(context.Background(),
+			"SELECT deletion_status FROM documents WHERE id = $1", documentID).Scan(&deletion); err != nil {
+			t.Fatalf("read a retained document error = %v", err)
+		}
+		if deletion != "active" {
+			t.Errorf("deletion status of a retained document = %q, want active", deletion)
+		}
+	}
+}
+
+func TestWorkerPassResumesTheRunAfterARetryableFailure(t *testing.T) {
+	subject := newIntegration(t)
+	// The provider refuses the second call, so the attempt stops after the section it stored.
+	subject.provider.failAt = 2
+	subject.provider.err = fmt.Errorf("openrouter returned status 429: provider rate limit reached: %w (%w)",
+		summarization.ErrRateLimited, summarization.ErrRetryable)
+
+	subject.run(t)
+
+	// The failed attempt is recorded on the job, which is requeued for the next one.
+	job := subject.storedJob(t)
+	if job.status != "queued" {
+		t.Errorf("job status = %q, want queued for the next attempt", job.status)
+	}
+	if job.attempts != 1 {
+		t.Errorf("job attempts = %d, want the failed attempt kept", job.attempts)
+	}
+	if job.lastError == nil || !strings.Contains(*job.lastError, "rate limit") {
+		t.Errorf("job last error = %v, want the provider failure recorded", job.lastError)
+	}
+	// The run and its section stay, because the next attempt resumes them.
+	status, completedAt, _ := subject.storedRun(t)
+	if status != "running" {
+		t.Errorf("summarization run status = %q, want running for a resume", status)
+	}
+	if completedAt != nil {
+		t.Error("summarization run completed_at is set, want it kept NULL until a successful completion")
+	}
+	if want := []int{1}; !sameSections(subject.storedSections(t), want) {
+		t.Errorf("stored sections = %v, want the one finished section kept", subject.storedSections(t))
+	}
+	if summary := subject.storedSummary(t); summary != nil {
+		t.Errorf("summary row = %+v, want none for a failed attempt", summary)
+	}
+
+	// The next attempt resumes the run, reusing the stored section instead of repeating its provider call.
+	subject.release(t)
+	subject.provider.mu.Lock()
+	subject.provider.err = nil
+	subject.provider.failAt = 0
+	subject.provider.mu.Unlock()
+	subject.run(t)
+
+	subject.assertCompleted(t, 4)
+	if want := []int{1, 2, 3, 4}; !sameSections(subject.storedSections(t), want) {
+		t.Errorf("stored sections after the resume = %v, want the contiguous prefix %v", subject.storedSections(t), want)
+	}
+	// The first attempt spent one call on the stored section and one on the failure; the resume spends four more.
+	if calls := subject.provider.recordedCalls(); calls != 6 {
+		t.Errorf("provider calls = %d, want the resumed attempt to reuse the stored section", calls)
+	}
+}
+
+func TestWorkerPassSettlesTheRunFailedOnAPermanentFailure(t *testing.T) {
+	permanentCauses := []struct {
+		name   string
+		wrap   func(error) error
+		seeded func(t *testing.T, subject *integration)
+		// runRows is how many run rows the settled attempts leave, and chunks how many chunks the extraction content keeps.
+		runRows int
+		chunks  int
+	}{
+		{name: "provider rejected the credentials", wrap: permanentCause(summarization.ErrInvalidCredentials, summarization.ErrPermanent), runRows: 1, chunks: len(integrationChunks)},
+		{name: "input over budget", wrap: summarizerCause(summarizer.ErrInputOverBudget), runRows: 1, chunks: len(integrationChunks)},
+		{name: "too many sections", wrap: summarizerCause(summarizer.ErrTooManySections), runRows: 1, chunks: len(integrationChunks)},
+		{name: "invalid output", wrap: summarizerCause(summarizer.ErrInvalidOutput), runRows: 1, chunks: len(integrationChunks)},
+		{name: "content changed", wrap: summarizerCause(summarizer.ErrContentChanged), runRows: 1, chunks: len(integrationChunks)},
+		{name: "stale sections", wrap: summarizerCause(summarizer.ErrStaleSections), runRows: 1, chunks: len(integrationChunks)},
+		{
+			name:    "empty content",
+			wrap:    summarizerCause(summarizer.ErrEmptyContent),
+			runRows: 0,
+			chunks:  0,
+			// The engine refuses content that carries no text before it records a run.
+			seeded: func(t *testing.T, subject *integration) {
+				t.Helper()
+
+				subject.engine.result = extraction.Result{}
+			},
+		},
+	}
+
+	for _, testCase := range permanentCauses {
+		t.Run(testCase.name, func(t *testing.T) {
+			subject := newIntegration(t)
+			// A prior successful summary stays untouched while the regeneration fails.
+			prior := seedPriorSummary(t, subject)
+			if testCase.seeded != nil {
+				testCase.seeded(t, subject)
+			}
+			subject.provider.failAt = 1
+			subject.provider.err = testCase.wrap(errors.New("the provider refused the call"))
+
+			for attempt := 1; attempt <= integrationMaxAttempts; attempt++ {
+				subject.run(t)
+
+				stored := subject.storedSummary(t)
+				if stored == nil {
+					t.Fatalf("summary row on attempt %d = nil, want the prior summary kept", attempt)
+				}
+				if stored.provider != prior.provider || stored.model != prior.model {
+					t.Errorf("summary row on attempt %d = (%s, %s), want the prior summary (%s, %s) kept",
+						attempt, stored.provider, stored.model, prior.provider, prior.model)
+				}
+				if chunks := subject.storedChunkCount(t); chunks != testCase.chunks {
+					t.Errorf("stored chunks on attempt %d = %d, want %d kept", attempt, chunks, testCase.chunks)
+				}
+				if attempt < integrationMaxAttempts {
+					subject.release(t)
+				}
+			}
+
+			// The attempts ran out, so the job and the document are failed.
+			job := subject.storedJob(t)
+			if job.status != "failed" {
+				t.Errorf("job status = %q, want failed once the attempts ran out", job.status)
+			}
+			processing, _, _ := subject.documentStatus(t)
+			if processing != "failed" {
+				t.Errorf("processing status = %q, want failed once the attempts ran out", processing)
+			}
+			if runs := countRows(t, subject.pool, "summarization_runs", subject.documentID); runs != testCase.runRows {
+				t.Errorf("summarization run rows = %d, want %d once the attempts settled", runs, testCase.runRows)
+			}
+		})
+	}
+}
+
+func TestWorkerPassSettlesTheRunOfTheFirstAttemptFailed(t *testing.T) {
+	subject := newIntegration(t)
+	subject.provider.failAt = 1
+	subject.provider.err = summarizerCause(summarizer.ErrInvalidOutput)(errors.New("the provider answered outside the contract"))
+
+	subject.run(t)
+
+	status, _, errorMessage := subject.storedRun(t)
+	if status != "failed" {
+		t.Errorf("summarization run status = %q, want failed", status)
+	}
+	if errorMessage == nil || !strings.Contains(*errorMessage, summarizer.ErrInvalidOutput.Error()) {
+		t.Errorf("summarization run error message = %v, want the permanent cause recorded", errorMessage)
+	}
+	if job := subject.storedJob(t); job.status != "queued" {
+		t.Errorf("job status = %q, want the attempt requeued while attempts remain", job.status)
+	}
+}
+
+func TestWorkerPassCommitsNothingForAWorkerThatLostItsLease(t *testing.T) {
+	subject := newIntegration(t)
+	job := subject.claim(t)
+	subject.moveTheLeaseOn(t)
+
+	subject.pipeline.run(context.Background(), job)
+
+	if summary := subject.storedSummary(t); summary != nil {
+		t.Errorf("summary row = %+v, want nothing committed for a stale worker", summary)
+	}
+	processing, _, completedAt := subject.documentStatus(t)
+	if processing == "completed" {
+		t.Error("processing status = completed, want the stale worker to complete nothing")
+	}
+	if completedAt != nil {
+		t.Error("completed_at is set, want the stale worker to stamp nothing")
+	}
+	// The job keeps the lease the other worker holds, so the recovery pass settles it.
+	if stored := subject.storedJob(t); stored.status != "running" {
+		t.Errorf("job status = %q, want it left to the worker that holds the lease", stored.status)
+	}
+	// The attempt stored its sections, and the run stays running for the attempt that resumes them.
+	if status, _, _ := subject.storedRun(t); status != "running" {
+		t.Errorf("summarization run status = %q, want running", status)
+	}
+}
+
+func TestWorkerPassLeavesADocumentUnderDeletionUnprocessed(t *testing.T) {
+	subject := newIntegration(t)
+	job := subject.claim(t)
+	subject.markDeleting(t)
+
+	subject.pipeline.run(context.Background(), job)
+
+	if chunks := subject.storedChunkCount(t); chunks != 0 {
+		t.Errorf("stored chunks = %d, want no extraction content stored for a document under deletion", chunks)
+	}
+	if summaries := countRows(t, subject.pool, "document_summaries", subject.documentID); summaries != 0 {
+		t.Errorf("summary rows = %d, want none for a document under deletion", summaries)
+	}
+	if runs := countRows(t, subject.pool, "summarization_runs", subject.documentID); runs != 0 {
+		t.Errorf("run rows = %d, want none for a document under deletion", runs)
+	}
+	// The document keeps its status columns and its job stays leased, untouched by the abandoned attempt.
+	processing, deletion, _ := subject.documentStatus(t)
+	if processing != "pending" || deletion != "deleting" {
+		t.Errorf("lifecycles = (%q, %q), want the status columns of a deleting document untouched", processing, deletion)
+	}
+	if stored := subject.storedJob(t); stored.status != "running" {
+		t.Errorf("job status = %q, want the job left for the recovery pass", stored.status)
+	}
+	if calls := subject.provider.recordedCalls(); calls != 0 {
+		t.Errorf("provider calls = %d, want no summarization attempt for a document under deletion", calls)
+	}
+}
+
+// seedPriorSummary stores a successful summary the regeneration that fails must not overwrite.
+func seedPriorSummary(t *testing.T, subject *integration) summaryRow {
+	t.Helper()
+
+	prior := summaryRow{provider: "prior-provider", model: "prior-model"}
+	if err := subject.summaries.Save(context.Background(), subject.userID, subject.documentID, summaries.SaveParams{
+		Summary: summaries.StructuredSummary{
+			Overview:          "prior overview",
+			KeyPoints:         []string{"prior point"},
+			ImportantFindings: []string{"prior finding"},
+			Conclusions:       []string{"prior conclusion"},
+			NotableDetails:    []string{"prior detail"},
+		},
+		Provider:             prior.provider,
+		Model:                prior.model,
+		GenerationDurationMs: 1,
+		Status:               summaries.StatusCompleted,
+	}); err != nil {
+		t.Fatalf("Save() prior summary error = %v", err)
+	}
+
+	return prior
+}
+
+// permanentCause wraps one provider sentinel into the error a provider reports, classified the way the provider classifies it.
+func permanentCause(sentinels ...error) func(error) error {
+	return func(cause error) error {
+		wrapped := cause
+		for _, sentinel := range sentinels {
+			wrapped = fmt.Errorf("%w: %w", wrapped, sentinel)
+		}
+
+		return wrapped
+	}
+}
+
+// summarizerCause wraps one summarizer sentinel into the error a provider reports.
+func summarizerCause(sentinel error) func(error) error {
+	return func(cause error) error {
+		return fmt.Errorf("summarize the document: %w: %w", cause, sentinel)
+	}
+}
+
+// sameSections reports whether the stored section indices are exactly the wanted prefix.
+func sameSections(got, want []int) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			return false
+		}
+	}
+
+	return true
+}
+
+// countRows counts the rows of one table that belong to a document.
+func countRows(t *testing.T, pool *pgxpool.Pool, table string, documentID uuid.UUID) int {
+	t.Helper()
+
+	var rows int
+	if err := pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM "+table+" WHERE document_id = $1", documentID).Scan(&rows); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0
+		}
+		t.Fatalf("count the %s rows of document %s error = %v", table, documentID, err)
+	}
+
+	return rows
+}

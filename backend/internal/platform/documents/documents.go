@@ -182,11 +182,12 @@ func (r *Repository) MarkExtracting(ctx context.Context, userID, documentID uuid
 		return false, errors.New("mark extracting: document id is required")
 	}
 
-	// An attempt that already reached the extraction stage re-enters it, because summarisation has not run yet; an upload that has not settled stays on the pending placeholder.
+	// An attempt that already reached the extraction stage re-enters it, because summarisation has not run yet; an attempt whose document already reached summarisation stays in that stage, because its extraction result is stored and the run resumes. An upload that has not settled stays on the pending placeholder.
 	const query = `UPDATE documents
-	   SET processing_status = 'extracting', updated_at = now()
+	   SET processing_status = CASE WHEN processing_status = 'summarizing' THEN processing_status ELSE 'extracting' END,
+	       updated_at = now()
 	 WHERE id = $1 AND user_id = $2 AND deletion_status = 'active'
-	   AND upload_status = 'uploaded' AND processing_status IN ('pending', 'extracting')`
+	   AND upload_status = 'uploaded' AND processing_status IN ('pending', 'extracting', 'summarizing')`
 
 	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, userID))
 	if err != nil {

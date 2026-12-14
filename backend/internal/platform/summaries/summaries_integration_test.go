@@ -78,7 +78,7 @@ func TestSaveStoresTheFirstSummaryAndReadsItBack(t *testing.T) {
 	if summary.GenerationDurationMs != 1500 {
 		t.Errorf("Read() generation duration = %d, want 1500", summary.GenerationDurationMs)
 	}
-	if summary.Status != statusCompleted {
+	if summary.Status != StatusCompleted {
 		t.Errorf("Read() status = %q, want completed", summary.Status)
 	}
 	if summary.ErrorMessage != nil {
@@ -118,7 +118,7 @@ func TestSaveOverwritesTheCurrentSummaryOnSuccess(t *testing.T) {
 		Provider:             "other-provider",
 		Model:                "other-model",
 		GenerationDurationMs: 42,
-		Status:               statusCompleted,
+		Status:               StatusCompleted,
 	}
 	if err := repository.Save(ctx, userID, documentID, replacement); err != nil {
 		t.Fatalf("Save() overwrite error = %v", err)
@@ -181,7 +181,7 @@ func TestSaveRejectsANonCompletedStatusAndPreservesTheCurrentSummary(t *testing.
 	if err != nil {
 		t.Fatalf("Read() after the rejected saves error = %v", err)
 	}
-	if summary.Summary.Overview != "overview" || summary.Status != statusCompleted {
+	if summary.Summary.Overview != "overview" || summary.Status != StatusCompleted {
 		t.Errorf("Read() after the rejected saves = overview %q, status %q, want the stored completed summary unchanged",
 			summary.Summary.Overview, summary.Status)
 	}

@@ -17,6 +17,9 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/extraction"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarization"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarizer"
 )
 
 // idleClaimInterval is the pause between two claims of an empty queue, because PostgreSQL LISTEN/NOTIFY is not wired yet and the jobs table stays the source of truth.
@@ -78,6 +81,43 @@ func buildApplication(dependencies *platformapp.Dependencies, cfg config.WorkerC
 		return nil, err
 	}
 
+	runRepository, err := summaries.NewRunRepository(dependencies.Pool)
+	if err != nil {
+		return nil, err
+	}
+
+	summaryRepository, err := summaries.NewRepository(dependencies.Pool)
+	if err != nil {
+		return nil, err
+	}
+
+	provider, err := summarization.NewOpenRouterProvider(cfg.Summarization)
+	if err != nil {
+		return nil, err
+	}
+
+	// The token budgets come from the provider configuration; every other engine bound falls back to its documented default.
+	summarizationEngine, err := summarizer.NewEngine(provider, runRepository, summarizer.Config{
+		MaxInputTokens:  cfg.Summarization.MaxInputTokens,
+		MaxOutputTokens: cfg.Summarization.MaxOutputTokens,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	completion, err := newSummaryCompletion(
+		dependencies.Logger,
+		dependencies.Pool,
+		jobRepository,
+		documentRepository,
+		summaryRepository,
+		runRepository,
+		documents.MaxRetainedDocuments,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	extractionPipeline, err := newPipeline(
 		dependencies.Logger,
 		jobRepository,
@@ -85,6 +125,11 @@ func buildApplication(dependencies *platformapp.Dependencies, cfg config.WorkerC
 		contentRepository,
 		store,
 		engine,
+		summarizationStage{
+			engine:      summarizationEngine,
+			runs:        runRepository,
+			completions: completion,
+		},
 		extraction.Limits{
 			MaxBytes: cfg.Extraction.MaxPDFBytes,
 			MaxPages: cfg.Extraction.MaxPages,

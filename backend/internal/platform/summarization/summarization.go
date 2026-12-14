@@ -54,6 +54,9 @@ type Result struct {
 	TotalTokens  *int32
 }
 
+// ProviderName is the identifier a stored summary records for the OpenRouter provider this package adapts.
+const ProviderName = "openrouter"
+
 // Provider summarizes content behind a provider-neutral contract, keeping callers independent of provider-specific response formats.
 type Provider interface {
 	// Summarize sends the request to the provider and returns the normalized result, or an error classified with IsRetryable or IsPermanent.

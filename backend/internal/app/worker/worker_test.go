@@ -85,8 +85,8 @@ func TestRunProcessesEveryJobBeforeItStops(t *testing.T) {
 	if granted := f.jobs.grantedCount(); granted != queuedJobs {
 		t.Errorf("jobs handed out = %d, want every queued job handed out exactly once", granted)
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != queuedJobs {
-		t.Errorf("Complete() calls = %d, want every claimed job settled", len(completes))
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != queuedJobs {
+		t.Errorf("Complete() calls = %d, want every claimed job settled", len(completions))
 	}
 }
 
@@ -130,8 +130,8 @@ func TestRunKeepsWorkingAfterAClaimFailure(t *testing.T) {
 		t.Fatal("application did not stop after a claim failure")
 	}
 
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %d, want no job settled while every claim fails", len(completes))
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %d, want no job settled while every claim fails", len(completions))
 	}
 }
 
@@ -162,8 +162,8 @@ func TestRunOnceRunsOneClaimedJobAndStopsThere(t *testing.T) {
 	if saves := f.contents.saved(); len(saves) != 1 {
 		t.Errorf("Save() calls = %d, want exactly one result stored for the one pass", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 1 {
-		t.Errorf("Complete() calls = %d, want the one claimed job settled", len(completes))
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 1 {
+		t.Errorf("Complete() calls = %d, want the one claimed job settled", len(completions))
 	}
 }
 

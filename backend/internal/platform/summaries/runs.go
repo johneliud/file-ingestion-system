@@ -23,7 +23,7 @@ var (
 	ErrSectionOutOfOrder = errors.New("section index is not the next contiguous index for the run")
 )
 
-// statusRunning and statusFailed are the remaining run statuses; statusCompleted is shared with the summary row.
+// statusRunning and statusFailed are the remaining run statuses, and StatusCompleted is shared with the summary row.
 const (
 	statusRunning = "running"
 	statusFailed  = "failed"
@@ -285,8 +285,20 @@ func (r *RunRepository) Sections(ctx context.Context, runID uuid.UUID) ([]Sectio
 
 // Complete marks a running run completed, recording when it finished; a run that already settled is rejected.
 func (r *RunRepository) Complete(ctx context.Context, runID uuid.UUID) error {
-	if runID == uuid.Nil {
-		return errors.New("complete summarization run: run id is required")
+	// The guard answers before the transaction opens, so a rejected call never reaches a nil or unreachable pool.
+	if err := validateRunID("complete", runID); err != nil {
+		return err
+	}
+
+	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return r.CompleteInTx(ctx, tx, runID)
+	})
+}
+
+// CompleteInTx marks a running run completed inside the caller's transaction, so a worker that completes a document settles its run in the same transaction.
+func (r *RunRepository) CompleteInTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) error {
+	if err := validateRunID("complete", runID); err != nil {
+		return err
 	}
 
 	// Spec 4.8 reserves completed_at for a successful completion, so only this transition sets it.
@@ -294,13 +306,13 @@ func (r *RunRepository) Complete(ctx context.Context, runID uuid.UUID) error {
 	   SET status = 'completed', completed_at = now(), error_message = NULL, updated_at = now()
 	 WHERE id = $1 AND status = 'running'`
 
-	return r.settleRun(ctx, "complete", runID, query, runID)
+	return r.settleRunInTx(ctx, tx, "complete", runID, query, runID)
 }
 
 // Fail marks a running run failed, recording the cause while completed_at stays NULL because spec 4.8 reserves that column for a successful completion.
 func (r *RunRepository) Fail(ctx context.Context, runID uuid.UUID, cause error) error {
-	if runID == uuid.Nil {
-		return errors.New("fail summarization run: run id is required")
+	if err := validateRunID("fail", runID); err != nil {
+		return err
 	}
 
 	const query = `UPDATE summarization_runs
@@ -310,9 +322,16 @@ func (r *RunRepository) Fail(ctx context.Context, runID uuid.UUID, cause error) 
 	return r.settleRun(ctx, "fail", runID, query, runID, recordedError(cause))
 }
 
-// settleRun applies a guarded transition and reports why it reached no row: an unknown run, or one that already settled.
+// settleRun applies a guarded transition on its own connection and reports why it reached no row: an unknown run, or one that already settled.
 func (r *RunRepository) settleRun(ctx context.Context, action string, runID uuid.UUID, query string, args ...any) error {
-	tag, err := r.pool.Exec(ctx, query, args...)
+	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return r.settleRunInTx(ctx, tx, action, runID, query, args...)
+	})
+}
+
+// settleRunInTx applies a guarded transition inside the caller's transaction and reports why it reached no row: an unknown run, or one that already settled.
+func (r *RunRepository) settleRunInTx(ctx context.Context, tx pgx.Tx, action string, runID uuid.UUID, query string, args ...any) error {
+	tag, err := tx.Exec(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("%s summarization run %s: %w", action, runID, err)
 	}
@@ -361,6 +380,15 @@ func sectionScanTargets(section *SectionSummary) []any {
 		&section.ID, &section.RunID, &section.SectionIndex, &section.SourceChunkIndices, &section.SummaryText,
 		&section.InputTokens, &section.OutputTokens, &section.CreatedAt,
 	}
+}
+
+// validateRunID refuses the run identifier a settle needs, so a bad call fails before any statement runs.
+func validateRunID(action string, runID uuid.UUID) error {
+	if runID == uuid.Nil {
+		return fmt.Errorf("%s summarization run: run id is required", action)
+	}
+
+	return nil
 }
 
 // validateCreateRunParams rejects the values the summarization_runs columns cannot hold, so a bad run fails before any statement runs.
