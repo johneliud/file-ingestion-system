@@ -181,14 +181,15 @@ func (p pipeline) run(ctx context.Context, job *jobs.Job) {
 	p.settleFailure(jobContext, job, cause, &leaseLost, started)
 }
 
-// persistExtraction reads the stored document, extracts its text and stores the result, committing nothing for a document that stopped being eligible while the work ran.
+// persistExtraction moves the document into the extraction stage, reads the stored document, extracts its text and stores the result, committing nothing for a document that stopped being eligible while the work ran.
 func (p pipeline) persistExtraction(ctx context.Context, job *jobs.Job) error {
-	content, err := p.readDocument(ctx, job)
-	if err != nil {
+	// The stage is entered before the stored object is read, so every failure the attempt reports starts from the extraction stage the specification reserves it for.
+	if err := p.startExtraction(ctx, job); err != nil {
 		return err
 	}
 
-	if err := p.startExtraction(ctx, job); err != nil {
+	content, err := p.readDocument(ctx, job)
+	if err != nil {
 		return err
 	}
 

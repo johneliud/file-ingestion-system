@@ -114,6 +114,7 @@ type integration struct {
 	summaries  *summaries.Repository
 	provider   *fakeProvider
 	engine     *fakeEngine
+	store      *fakeObjectStore
 	pipeline   *pipeline
 	userID     uuid.UUID
 	documentID uuid.UUID
@@ -184,8 +185,9 @@ func newIntegration(t *testing.T) *integration {
 	}
 
 	extraction := &fakeEngine{result: extractionResult()}
+	store := &fakeObjectStore{content: []byte(testStoredDocument)}
 	processingPipeline, err := newPipeline(logger, jobRepository, documentRepository, contentRepository,
-		&fakeObjectStore{content: []byte(testStoredDocument)}, extraction,
+		store, extraction,
 		summarizationStage{engine: engine, runs: runRepository, completions: completion},
 		testLimits(), testExtractionTimeout, integrationRenewalInterval)
 	if err != nil {
@@ -198,6 +200,7 @@ func newIntegration(t *testing.T) *integration {
 		summaries:  summaryRepository,
 		provider:   provider,
 		engine:     extraction,
+		store:      store,
 		pipeline:   processingPipeline,
 		userID:     userID,
 		documentID: documentID,
@@ -393,17 +396,17 @@ func seedIntegrationDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID)
 	return id
 }
 
-// documentStatus reads the processing lifecycle columns of a document straight from the table.
-func (i *integration) documentStatus(t *testing.T) (processing string, deletion string, completedAt *time.Time) {
+// documentStatus reads the lifecycle columns of a document straight from the table, so the upload and deletion lifecycles are checked beside the processing one.
+func (i *integration) documentStatus(t *testing.T) (upload, processing, deletion string, completedAt *time.Time) {
 	t.Helper()
 
 	if err := i.pool.QueryRow(context.Background(),
-		"SELECT processing_status, deletion_status, completed_at FROM documents WHERE id = $1", i.documentID,
-	).Scan(&processing, &deletion, &completedAt); err != nil {
+		"SELECT upload_status, processing_status, deletion_status, completed_at FROM documents WHERE id = $1", i.documentID,
+	).Scan(&upload, &processing, &deletion, &completedAt); err != nil {
 		t.Fatalf("read the lifecycle of document %s error = %v", i.documentID, err)
 	}
 
-	return processing, deletion, completedAt
+	return upload, processing, deletion, completedAt
 }
 
 // jobRow is one processing_jobs row, read straight from the table.
@@ -551,7 +554,10 @@ func (i *integration) seedCompletedDocument(t *testing.T, completedAt time.Time)
 func (i *integration) assertCompleted(t *testing.T, providerCalls int) summaryRow {
 	t.Helper()
 
-	processing, deletion, completedAt := i.documentStatus(t)
+	upload, processing, deletion, completedAt := i.documentStatus(t)
+	if upload != "uploaded" {
+		t.Errorf("upload status = %q, want the upload lifecycle left uploaded by the processing transitions", upload)
+	}
 	if processing != "completed" {
 		t.Errorf("processing status = %q, want completed", processing)
 	}
@@ -693,6 +699,19 @@ func TestWorkerPassResumesTheRunAfterARetryableFailure(t *testing.T) {
 
 	subject.run(t)
 
+	// The requeued attempt keeps the document in the summarization stage its extraction result earned, so a retry never returns it to pending.
+	upload, processing, deletion, completedAt := subject.documentStatus(t)
+	if upload != "uploaded" || processing != "summarizing" || deletion != "active" {
+		t.Errorf("lifecycles = (%q, %q, %q), want (uploaded, summarizing, active) while attempts remain", upload, processing, deletion)
+	}
+	if completedAt != nil {
+		t.Error("completed_at is set, want the document kept uncompleted while no summary is stored")
+	}
+	// The stored extraction content is kept, and the document is never reported completed on it alone.
+	if chunks := subject.storedChunkCount(t); chunks != len(integrationChunks) {
+		t.Errorf("stored chunks = %d, want the extraction content kept while the attempt is requeued", chunks)
+	}
+
 	// The failed attempt is recorded on the job, which is requeued for the next one.
 	job := subject.storedJob(t)
 	if job.status != "queued" {
@@ -792,6 +811,16 @@ func TestWorkerPassSettlesTheRunFailedOnAPermanentFailure(t *testing.T) {
 					t.Errorf("stored chunks on attempt %d = %d, want %d kept", attempt, chunks, testCase.chunks)
 				}
 				if attempt < integrationMaxAttempts {
+					// Every attempt but the last leaves the document in the summarization stage, never without its completion time cleared.
+					upload, processing, deletion, completedAt := subject.documentStatus(t)
+					if upload != "uploaded" || processing != "summarizing" || deletion != "active" {
+						t.Errorf("lifecycles on attempt %d = (%q, %q, %q), want (uploaded, summarizing, active)",
+							attempt, upload, processing, deletion)
+					}
+					if completedAt != nil {
+						t.Errorf("completed_at on attempt %d is set, want no completion without a stored summary", attempt)
+					}
+
 					subject.release(t)
 				}
 			}
@@ -801,9 +830,16 @@ func TestWorkerPassSettlesTheRunFailedOnAPermanentFailure(t *testing.T) {
 			if job.status != "failed" {
 				t.Errorf("job status = %q, want failed once the attempts ran out", job.status)
 			}
-			processing, _, _ := subject.documentStatus(t)
+			// The failed document keeps the upload and deletion lifecycles it had, and it never carries a completion time.
+			upload, processing, deletion, completedAt := subject.documentStatus(t)
+			if upload != "uploaded" || deletion != "active" {
+				t.Errorf("lifecycles = (%q, %q), want (uploaded, active)", upload, deletion)
+			}
 			if processing != "failed" {
 				t.Errorf("processing status = %q, want failed once the attempts ran out", processing)
+			}
+			if completedAt != nil {
+				t.Error("completed_at is set, want a failed document left without a completion time")
 			}
 			if runs := countRows(t, subject.pool, "summarization_runs", subject.documentID); runs != testCase.runRows {
 				t.Errorf("summarization run rows = %d, want %d once the attempts settled", runs, testCase.runRows)
@@ -831,6 +867,134 @@ func TestWorkerPassSettlesTheRunOfTheFirstAttemptFailed(t *testing.T) {
 	}
 }
 
+func TestWorkerPassFailsTheDocumentFromExtractionWhenEveryExtractionFails(t *testing.T) {
+	subject := newIntegration(t)
+	// The extraction engine refuses the document, so no attempt ever stores content for it.
+	subject.engine.err = extraction.ErrMalformed
+
+	subject.run(t)
+
+	// The attempt entered the extraction stage, so the failure it reports starts from there.
+	if upload, processing, deletion, completedAt := subject.documentStatus(t); upload != "uploaded" ||
+		processing != "extracting" || deletion != "active" || completedAt != nil {
+		t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, extracting, active, NULL)", upload, processing, deletion, completedAt)
+	}
+
+	for attempt := 2; attempt <= integrationMaxAttempts; attempt++ {
+		subject.release(t)
+		subject.run(t)
+
+		if chunks := subject.storedChunkCount(t); chunks != 0 {
+			t.Errorf("stored chunks on attempt %d = %d, want none while every extraction fails", attempt, chunks)
+		}
+	}
+
+	job := subject.storedJob(t)
+	if job.status != "failed" {
+		t.Errorf("job status = %q, want failed once the attempts ran out", job.status)
+	}
+	// The exhausted attempts fail the document from the extraction stage, and no other lifecycle column moves with them.
+	if upload, processing, deletion, completedAt := subject.documentStatus(t); upload != "uploaded" ||
+		processing != "failed" || deletion != "active" || completedAt != nil {
+		t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, failed, active, NULL)", upload, processing, deletion, completedAt)
+	}
+	if summary := subject.storedSummary(t); summary != nil {
+		t.Errorf("summary row = %+v, want none for a document that was never extracted", summary)
+	}
+	if runs := countRows(t, subject.pool, "summarization_runs", subject.documentID); runs != 0 {
+		t.Errorf("summarization run rows = %d, want none for a document that was never extracted", runs)
+	}
+}
+
+func TestWorkerPassFailsTheDocumentFromExtractionWhenTheStoredObjectCannotBeRead(t *testing.T) {
+	subject := newIntegration(t)
+	// The stored object cannot be read, so no attempt ever reaches the extraction engine.
+	subject.store.err = errors.New("the object store refused the read")
+
+	subject.run(t)
+
+	// The attempt entered the extraction stage before it read the object, so a document is never failed from the pending placeholder.
+	if upload, processing, deletion, completedAt := subject.documentStatus(t); upload != "uploaded" ||
+		processing != "extracting" || deletion != "active" || completedAt != nil {
+		t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, extracting, active, NULL)", upload, processing, deletion, completedAt)
+	}
+
+	for attempt := 2; attempt <= integrationMaxAttempts; attempt++ {
+		subject.release(t)
+		subject.run(t)
+
+		if attempt == integrationMaxAttempts {
+			continue
+		}
+
+		// Every retry enters the extraction stage before it reads the object, so no attempt but the last falls back to the pending placeholder.
+		if upload, processing, deletion, completedAt := subject.documentStatus(t); upload != "uploaded" ||
+			processing != "extracting" || deletion != "active" || completedAt != nil {
+			t.Errorf("lifecycles on attempt %d = (%q, %q, %q, %v), want (uploaded, extracting, active, NULL)",
+				attempt, upload, processing, deletion, completedAt)
+		}
+	}
+
+	if job := subject.storedJob(t); job.status != "failed" {
+		t.Errorf("job status = %q, want failed once the attempts ran out", job.status)
+	}
+	if upload, processing, deletion, completedAt := subject.documentStatus(t); upload != "uploaded" ||
+		processing != "failed" || deletion != "active" || completedAt != nil {
+		t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, failed, active, NULL)", upload, processing, deletion, completedAt)
+	}
+}
+
+func TestWorkerPassSummarizesADocumentLeftExtractingWithStoredContent(t *testing.T) {
+	subject := newIntegration(t)
+	// A document whose extraction succeeded before summarization existed stays extracting with its content stored, without a run or a summary.
+	subject.seedLeftoverExtraction(t)
+
+	if upload, processing, _, completedAt := subject.documentStatus(t); upload != "uploaded" ||
+		processing != "extracting" || completedAt != nil {
+		t.Fatalf("lifecycles = (%q, %q, %v), want (uploaded, extracting, NULL) for the leftover document", upload, processing, completedAt)
+	}
+	if chunks := subject.storedChunkCount(t); chunks != len(integrationChunks) {
+		t.Fatalf("stored chunks = %d, want the %d the earlier extraction stored", chunks, len(integrationChunks))
+	}
+	if summary := subject.storedSummary(t); summary != nil {
+		t.Fatalf("summary row = %+v, want none for a document that never summarized", summary)
+	}
+
+	// The leftover document proceeds into summarization through the normal job processing, and only the stored summary completes it.
+	subject.run(t)
+	subject.assertCompleted(t, 5)
+	if chunks := subject.storedChunkCount(t); chunks != len(integrationChunks) {
+		t.Errorf("stored chunks = %d, want the extraction result replaced in place", chunks)
+	}
+}
+
+// seedLeftoverExtraction records the state a document kept from before summarization existed: the stored extraction result and the extracting stage, without a run or a summary.
+func (i *integration) seedLeftoverExtraction(t *testing.T) {
+	t.Helper()
+
+	ctx := context.Background()
+	if _, err := i.pool.Exec(ctx,
+		"UPDATE documents SET processing_status = 'extracting' WHERE id = $1", i.documentID); err != nil {
+		t.Fatalf("move document %s into the extracting stage error = %v", i.documentID, err)
+	}
+
+	characters := 0
+	for _, text := range integrationChunks {
+		characters += len(text)
+	}
+	if _, err := i.pool.Exec(ctx, `INSERT INTO document_contents (document_id, extractor, page_count, chunk_count, character_count)
+		VALUES ($1, 'pdf', $2, $3, $4)`, i.documentID, len(integrationChunks), len(integrationChunks), characters); err != nil {
+		t.Fatalf("insert the stored extraction result of document %s error = %v", i.documentID, err)
+	}
+
+	for index, text := range integrationChunks {
+		if _, err := i.pool.Exec(ctx, `INSERT INTO document_content_chunks (document_id, chunk_index, page_number, text, character_count)
+			VALUES ($1, $2, NULL, $3, $4)`, i.documentID, index+1, text, len(text)); err != nil {
+			t.Fatalf("insert chunk %d of document %s error = %v", index+1, i.documentID, err)
+		}
+	}
+}
+
 func TestWorkerPassCommitsNothingForAWorkerThatLostItsLease(t *testing.T) {
 	subject := newIntegration(t)
 	job := subject.claim(t)
@@ -841,7 +1005,10 @@ func TestWorkerPassCommitsNothingForAWorkerThatLostItsLease(t *testing.T) {
 	if summary := subject.storedSummary(t); summary != nil {
 		t.Errorf("summary row = %+v, want nothing committed for a stale worker", summary)
 	}
-	processing, _, completedAt := subject.documentStatus(t)
+	upload, processing, _, completedAt := subject.documentStatus(t)
+	if upload != "uploaded" {
+		t.Errorf("upload status = %q, want the upload lifecycle left uploaded", upload)
+	}
 	if processing == "completed" {
 		t.Error("processing status = completed, want the stale worker to complete nothing")
 	}
@@ -875,9 +1042,9 @@ func TestWorkerPassLeavesADocumentUnderDeletionUnprocessed(t *testing.T) {
 		t.Errorf("run rows = %d, want none for a document under deletion", runs)
 	}
 	// The document keeps its status columns and its job stays leased, untouched by the abandoned attempt.
-	processing, deletion, _ := subject.documentStatus(t)
-	if processing != "pending" || deletion != "deleting" {
-		t.Errorf("lifecycles = (%q, %q), want the status columns of a deleting document untouched", processing, deletion)
+	upload, processing, deletion, _ := subject.documentStatus(t)
+	if upload != "uploaded" || processing != "pending" || deletion != "deleting" {
+		t.Errorf("lifecycles = (%q, %q, %q), want the status columns of a deleting document untouched", upload, processing, deletion)
 	}
 	if stored := subject.storedJob(t); stored.status != "running" {
 		t.Errorf("job status = %q, want the job left for the recovery pass", stored.status)
