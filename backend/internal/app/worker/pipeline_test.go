@@ -83,6 +83,7 @@ type fixture struct {
 	logs          *lockedBuffer
 	logger        *slog.Logger
 	pipeline      *pipeline
+	order         *callOrder
 }
 
 // fakeSummarization holds the three summarization fakes one case configures together.
@@ -96,18 +97,20 @@ type fakeSummarization struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
+	order := &callOrder{}
 	f := &fixture{
 		jobs:      &fakeJobQueue{renewApplied: true},
-		documents: &fakeDocumentRepository{markExtractingApplied: true, markSummarizingApplied: true, document: activeDocument()},
+		documents: &fakeDocumentRepository{markExtractingApplied: true, markSummarizingApplied: true, document: activeDocument(), order: order},
 		contents:  &fakeContentRepository{result: extractedContent()},
-		store:     &fakeObjectStore{content: []byte(testStoredDocument)},
+		store:     &fakeObjectStore{content: []byte(testStoredDocument), order: order},
 		engine:    &fakeEngine{result: twoPageResult()},
 		summarization: &fakeSummarization{
 			engine:      &fakeSummarizationEngine{result: summarizedDocument()},
 			runs:        &fakeRunStore{run: storedRun()},
 			completions: &fakeCompletionStore{applied: true},
 		},
-		logs: &lockedBuffer{},
+		logs:  &lockedBuffer{},
+		order: order,
 	}
 
 	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, f.logs)
@@ -399,6 +402,29 @@ func TestRunRecordsAStorageFailureAsAJobError(t *testing.T) {
 	}
 	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
 		t.Error("Complete() was called, want no summary committed when the object cannot be read")
+	}
+}
+
+func TestRunEntersTheExtractionStageBeforeItReadsTheStoredObject(t *testing.T) {
+	f := newFixture(t)
+	f.store.err = errors.New("the object store refused the read")
+	f.run(context.Background())
+
+	// The attempt enters the extraction stage first, so a failure the read reports starts from extracting rather than from the pending placeholder.
+	if order := f.order.recorded(); len(order) != 2 || order[0] != callMarkExtracting || order[1] != callGetObject {
+		t.Errorf("call order = %v, want (MarkExtracting, Get) so the extraction stage opens before the stored object is read", order)
+	}
+	if marks := f.documents.markedExtracting(); len(marks) != 1 {
+		t.Errorf("MarkExtracting() calls = %d, want the extraction stage entered once before the object is read", len(marks))
+	}
+	if keys := f.store.requestedKeys(); len(keys) != 1 {
+		t.Errorf("Get() keys = %v, want the stored document read once", keys)
+	}
+	if saves := f.contents.saved(); len(saves) != 0 {
+		t.Errorf("Save() calls = %d, want no result for an unread document", len(saves))
+	}
+	if marks := f.documents.markedSummarizing(); len(marks) != 0 {
+		t.Errorf("MarkSummarizing() calls = %d, want the summarization stage left unreached", len(marks))
 	}
 }
 
@@ -878,6 +904,38 @@ func TestExtractorNameDropsTheLeadingDot(t *testing.T) {
 	}
 }
 
+// These are the calls the shared order of a fixture records.
+const (
+	callMarkExtracting = "MarkExtracting"
+	callGetObject      = "Get"
+)
+
+// callOrder records the interleaving of the calls the fakes of a fixture receive, so a case can tell which collaborator the pipeline reached first.
+type callOrder struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+// record appends one call to the order, and does nothing for a fake that shares no order.
+func (o *callOrder) record(call string) {
+	if o == nil {
+		return
+	}
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.calls = append(o.calls, call)
+}
+
+// recorded answers the recorded calls in the order they happened.
+func (o *callOrder) recorded() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return append([]string(nil), o.calls...)
+}
+
 // fakeJobQueue stands in for the processing job repository, recording the calls the pipeline makes.
 type fakeJobQueue struct {
 	mu sync.Mutex
@@ -974,6 +1032,7 @@ type fakeDocumentRepository struct {
 	summarizing []uuid.UUID
 	reads       int
 	document    *documents.Document
+	order       *callOrder
 
 	markExtractingApplied  bool
 	markExtractingErr      error
@@ -1004,6 +1063,7 @@ func (f *fakeDocumentRepository) MarkExtracting(ctx context.Context, _, _ uuid.U
 		return false, err
 	}
 	f.marks = append(f.marks, testDocumentID)
+	f.order.record(callMarkExtracting)
 
 	return f.markExtractingApplied, f.markExtractingErr
 }
@@ -1100,6 +1160,7 @@ type fakeObjectStore struct {
 	content  []byte
 	keyCalls []string
 	err      error
+	order    *callOrder
 }
 
 func (f *fakeObjectStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -1109,6 +1170,7 @@ func (f *fakeObjectStore) Get(ctx context.Context, key string) (io.ReadCloser, e
 
 	f.mu.Lock()
 	f.keyCalls = append(f.keyCalls, key)
+	f.order.record(callGetObject)
 	content := f.content
 	f.mu.Unlock()
 
