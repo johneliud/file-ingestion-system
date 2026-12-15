@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -473,17 +474,311 @@ func TestMarkExtractingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
 	}
 }
 
-// failProcessingStatus moves a row into the terminal processing state, the way an exhausted job does.
-func failProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
+func TestMarkExtractingKeepsADocumentThatAlreadySummarizes(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "retry-summarizing@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "retry-summarizing.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+	if _, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil {
+		t.Fatalf("MarkSummarizing() error = %v", err)
+	}
+
+	// An attempt whose extraction result is already stored re-enters the attempt where it left off, so a retry never regresses the document onto an earlier stage.
+	applied, err := repository.MarkExtracting(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("MarkExtracting() repeated error = %v", err)
+	}
+	if !applied {
+		t.Error("MarkExtracting() repeated = false, want the retry of a summarizing document to apply")
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "summarizing" {
+		t.Errorf("processing status = %q, want the retry left summarizing", processing)
+	}
+}
+
+func TestMarkSummarizingMovesTheDocumentIntoTheSummarizationStage(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "summarizing@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "summarizing.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+
+	applied, err := repository.MarkSummarizing(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("MarkSummarizing() error = %v", err)
+	}
+	if !applied {
+		t.Fatal("MarkSummarizing() = false, want the transition to apply")
+	}
+	if upload, processing, _ := documentStatuses(t, pool, document.ID); upload != "uploaded" || processing != "summarizing" {
+		t.Errorf("stored lifecycles = (%q, %q), want (uploaded, summarizing)", upload, processing)
+	}
+	read, err := repository.GetByID(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("GetByID() after MarkSummarizing() error = %v", err)
+	}
+	if read.CompletedAt != nil {
+		t.Errorf("completed_at = %v, want it kept NULL until the summary succeeds", read.CompletedAt)
+	}
+
+	// An attempt that already reached the summarization stage stays in it, because its extraction result is stored.
+	applied, err = repository.MarkSummarizing(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("MarkSummarizing() repeated error = %v", err)
+	}
+	if !applied {
+		t.Error("MarkSummarizing() repeated = false, want the summarization stage re-entered")
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "summarizing" {
+		t.Errorf("processing status = %q, want summarizing", processing)
+	}
+}
+
+func TestMarkSummarizingLeavesATerminalDocument(t *testing.T) {
+	for _, status := range []string{"completed", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			pool := newDocumentTestPool(t)
+			repository := newTestRepository(t, pool)
+			userID := seedUser(t, pool, "summarizing-terminal-"+status+"@example.com")
+			ctx := context.Background()
+			document := reserveTestDocument(t, repository, userID, "summarizing-terminal.pdf")
+			if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+				t.Fatalf("MarkUploaded() error = %v", err)
+			}
+			setProcessingStatus(t, pool, document.ID, status)
+
+			if applied, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil || applied {
+				t.Errorf("MarkSummarizing() on a %s document = (%v, %v), want (false, no error)", status, applied, err)
+			}
+			if _, processing, _ := documentStatuses(t, pool, document.ID); processing != status {
+				t.Errorf("processing status = %q, want it left %s", processing, status)
+			}
+		})
+	}
+}
+
+func TestMarkSummarizingLeavesAnUploadThatHasNotSettled(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "summarizing-uploading@example.com")
+	ctx := context.Background()
+	// A reserved upload has no stored object yet, so it stays on the pending placeholder.
+	document := reserveTestDocument(t, repository, userID, "summarizing-uploading.pdf")
+
+	if applied, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil || applied {
+		t.Errorf("MarkSummarizing() on an uploading document = (%v, %v), want (false, no error)", applied, err)
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
+		t.Errorf("processing status = %q, want it left pending", processing)
+	}
+}
+
+func TestMarkSummarizingLeavesADocumentUnderDeletion(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "summarizing-deleting@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "summarizing-deleting.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+	markDeleting(t, pool, document.ID)
+
+	if applied, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil || applied {
+		t.Errorf("MarkSummarizing() on a document under deletion = (%v, %v), want (false, no error)", applied, err)
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
+		t.Errorf("processing status = %q, want the status columns of a deleting document untouched", processing)
+	}
+}
+
+func TestMarkSummarizingScopesTheTransitionToTheOwner(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	ownerID := seedUser(t, pool, "summarizing-owner@example.com")
+	otherID := seedUser(t, pool, "summarizing-other@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, ownerID, "summarizing-owned.pdf")
+	if _, err := repository.MarkUploaded(ctx, ownerID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := repository.MarkExtracting(ctx, ownerID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+
+	if applied, err := repository.MarkSummarizing(ctx, otherID, document.ID); err != nil || applied {
+		t.Errorf("MarkSummarizing() for another user = (%v, %v), want (false, no error)", applied, err)
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
+		t.Errorf("processing status = %q, want it left extracting for another user", processing)
+	}
+}
+
+func TestMarkSummarizingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
+	// The empty pool field proves the guard answers before any statement is issued.
+	repository := &Repository{}
+
+	if _, err := repository.MarkSummarizing(context.Background(), uuid.Nil, uuid.New()); err == nil {
+		t.Error("MarkSummarizing() without a user id error = nil, want a rejection")
+	}
+	if _, err := repository.MarkSummarizing(context.Background(), uuid.New(), uuid.Nil); err == nil {
+		t.Error("MarkSummarizing() without a document id error = nil, want a rejection")
+	}
+}
+
+func TestCompleteProcessingCompletesASummarizingDocumentAndStampsItsTime(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "completing@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "completing.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+	if _, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil {
+		t.Fatalf("MarkSummarizing() error = %v", err)
+	}
+
+	if !completeProcessing(t, pool, repository, userID, document.ID) {
+		t.Fatal("CompleteProcessing() = false, want the transition to apply")
+	}
+	upload, processing, _ := documentStatuses(t, pool, document.ID)
+	if upload != "uploaded" || processing != "completed" {
+		t.Errorf("stored lifecycles = (%q, %q), want (uploaded, completed)", upload, processing)
+	}
+	read, err := repository.GetByID(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("GetByID() after CompleteProcessing() error = %v", err)
+	}
+	if read.CompletedAt == nil {
+		t.Error("completed_at = nil, want the completion stamped with the transition")
+	}
+
+	// The completed state is terminal, so a second write of the same transaction changes nothing.
+	if completeProcessing(t, pool, repository, userID, document.ID) {
+		t.Error("CompleteProcessing() repeated = true, want a completed document left terminal")
+	}
+}
+
+func TestCompleteProcessingLeavesADocumentThatNeverSummarized(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "completing-extracting@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "completing-extracting.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+
+	// Extraction content alone never completes a document, because the specification requires the summarization stage to have run.
+	if completeProcessing(t, pool, repository, userID, document.ID) {
+		t.Error("CompleteProcessing() = true, want a document still extracting refused")
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
+		t.Errorf("processing status = %q, want it left extracting", processing)
+	}
+	read, err := repository.GetByID(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("GetByID() after the refused CompleteProcessing() error = %v", err)
+	}
+	if read.CompletedAt != nil {
+		t.Errorf("completed_at = %v, want it kept NULL", read.CompletedAt)
+	}
+}
+
+func TestCompleteProcessingRefusesADocumentUnderDeletion(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "completing-deleting@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "completing-deleting.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+	markDeleting(t, pool, document.ID)
+
+	if completeProcessing(t, pool, repository, userID, document.ID) {
+		t.Error("CompleteProcessing() = true, want a document under deletion left untouched")
+	}
+	if _, processing, deletion := documentStatuses(t, pool, document.ID); processing != "extracting" || deletion != "deleting" {
+		t.Errorf("stored lifecycles = (%q, %q), want (extracting, deleting)", processing, deletion)
+	}
+}
+
+func TestCompleteProcessingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
+	// The empty pool field proves the guard answers before any statement is issued.
+	repository := &Repository{}
+
+	if _, err := repository.CompleteProcessing(context.Background(), nil, uuid.Nil, uuid.New()); err == nil {
+		t.Error("CompleteProcessing() without a user id error = nil, want a rejection")
+	}
+	if _, err := repository.CompleteProcessing(context.Background(), nil, uuid.New(), uuid.Nil); err == nil {
+		t.Error("CompleteProcessing() without a document id error = nil, want a rejection")
+	}
+}
+
+// completeProcessing runs the guarded completion write inside one transaction, the way the success transaction does.
+func completeProcessing(t *testing.T, pool *pgxpool.Pool, repository *Repository, userID, documentID uuid.UUID) bool {
+	t.Helper()
+
+	var applied bool
+	err := pgx.BeginTxFunc(context.Background(), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var err error
+		applied, err = repository.CompleteProcessing(context.Background(), tx, userID, documentID)
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("CompleteProcessing() error = %v", err)
+	}
+
+	return applied
+}
+
+// setProcessingStatus moves a row onto the processing state a case names.
+func setProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, status string) {
 	t.Helper()
 
 	if _, err := pool.Exec(
 		context.Background(),
-		"UPDATE documents SET processing_status = 'failed' WHERE id = $1",
+		"UPDATE documents SET processing_status = $2 WHERE id = $1",
 		documentID,
+		status,
 	); err != nil {
-		t.Fatalf("fail the processing status of document %s error = %v", documentID, err)
+		t.Fatalf("set the processing status of document %s to %s error = %v", documentID, status, err)
 	}
+}
+
+// failProcessingStatus moves a row into the terminal processing state, the way an exhausted job does.
+func failProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
+	t.Helper()
+
+	setProcessingStatus(t, pool, documentID, "failed")
 }
 
 // newTestRepository builds the repository under test over an established pool.
