@@ -34,7 +34,7 @@ func (r *Repository) MarkSummarizing(ctx context.Context, userID, documentID uui
 	return applied, nil
 }
 
-// CompleteProcessing marks a document completed and stamps its completion time inside the caller's transaction, reporting whether the guarded write applied; a document another user owns, under deletion, or past the processing lifecycle keeps its status.
+// CompleteProcessing marks a summarizing document completed and stamps its completion time inside the caller's transaction, reporting whether the guarded write applied; a document another user owns, under deletion, still extracting, or past the processing lifecycle keeps its status.
 func (r *Repository) CompleteProcessing(ctx context.Context, tx pgx.Tx, userID, documentID uuid.UUID) (bool, error) {
 	switch {
 	case userID == uuid.Nil:
@@ -44,10 +44,11 @@ func (r *Repository) CompleteProcessing(ctx context.Context, tx pgx.Tx, userID, 
 	}
 
 	// The write locks the document row, so the retention pass that follows it and a concurrent completion of the same document serialize onto one row order.
+	// The summarization gate keeps the completion on the forward path the specification draws, so a document that never reached summarization is never completed without a validated summary.
 	const query = `UPDATE documents
 	   SET processing_status = 'completed', completed_at = now(), updated_at = now()
 	 WHERE id = $1 AND user_id = $2 AND deletion_status = 'active'
-	   AND upload_status = 'uploaded' AND processing_status IN ('extracting', 'summarizing')`
+	   AND upload_status = 'uploaded' AND processing_status = 'summarizing'`
 
 	applied, err := affectedOne(tx.Exec(ctx, query, documentID, userID))
 	if err != nil {
