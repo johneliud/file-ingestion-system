@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func buildApplicationDependencies(t *testing.T) *platformapp.Dependencies {
 	}
 	t.Cleanup(pool.Close)
 
-	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, &lockedBuffer{})
+	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, io.Discard)
 	if err != nil {
 		t.Fatalf("platformlogger.New() error = %v", err)
 	}
@@ -152,7 +153,8 @@ func TestRunStopsAfterCancellation(t *testing.T) {
 		done <- app.Run(ctx)
 	}()
 
-	waitForLog(t, f, "worker application started")
+	// The first pass reached the queue and got its answer, so the run loop is under way before the case shuts it down.
+	waitForClaims(t, f, 1)
 	cancel()
 
 	select {
@@ -183,6 +185,8 @@ func TestRunProcessesEveryJobBeforeItStops(t *testing.T) {
 	}()
 
 	waitForClaims(t, f, queuedJobs)
+	// Every queued job settles before the cancellation, so the case cannot shut a job in flight down.
+	waitForCompletions(t, f, queuedJobs)
 	cancel()
 
 	select {
@@ -221,7 +225,8 @@ func TestRunStopsClaimingOnceTheContextIsCancelled(t *testing.T) {
 func TestRunKeepsWorkingAfterAClaimFailure(t *testing.T) {
 	f := newFixture(t)
 	f.jobs.claimsGranted = 1
-	f.jobs.claimErr = errors.New("the database refused the claim")
+	claimErr := errors.New("the database refused the claim")
+	f.jobs.claimErr = claimErr
 	app := f.application(t, 1)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -230,7 +235,8 @@ func TestRunKeepsWorkingAfterAClaimFailure(t *testing.T) {
 		done <- app.Run(ctx)
 	}()
 
-	waitForLog(t, f, "run one worker pass failed")
+	// The wait returns only once a pass observed the claim failure, so the case never shuts the worker down before the failure happened.
+	waitForClaimFailure(t, f, claimErr)
 	cancel()
 
 	select {
@@ -316,30 +322,47 @@ func (f *fixture) application(t *testing.T, concurrency int) *Application {
 	}
 }
 
-// waitForLog waits until the application logged the line the case expects.
-func waitForLog(t *testing.T, f *fixture, line string) {
-	t.Helper()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(f.logs.String(), line) {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("logs never reported %q", line)
-}
-
-// waitForClaims waits until the queue handed out the number of jobs the case expects.
+// waitForClaims waits until the queue answered the number of claims the case expects, so a wait cannot return before a pass received the answer a claim gave.
 func waitForClaims(t *testing.T, f *fixture, want int) {
 	t.Helper()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if f.jobs.claimCount() >= want {
+		if len(f.jobs.answeredClaims()) >= want {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("the queue claimed %d jobs, want at least %d", f.jobs.claimCount(), want)
+	t.Fatalf("the queue answered %d claims, want at least %d", len(f.jobs.answeredClaims()), want)
+}
+
+// waitForCompletions waits until the pipeline settled the number of jobs the case expects, so a wait cannot return while a job is still in flight.
+func waitForCompletions(t *testing.T, f *fixture, want int) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(f.summarization.completions.recordedCompletions()) >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the pipeline settled %d jobs, want at least %d",
+		len(f.summarization.completions.recordedCompletions()), want)
+}
+
+// waitForClaimFailure waits until the queue answered a claim with the error the case configured, so a wait cannot return before a pass observed the claim failure.
+func waitForClaimFailure(t *testing.T, f *fixture, cause error) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, err := range f.jobs.answeredClaims() {
+			if errors.Is(err, cause) {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the queue answered %v, want a claim reporting %v", f.jobs.answeredClaims(), cause)
 }
