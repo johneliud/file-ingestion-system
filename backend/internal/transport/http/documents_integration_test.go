@@ -26,6 +26,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
@@ -378,10 +379,15 @@ func newDocumentTestEngine(t *testing.T, store storage.ObjectStorage) (*gin.Engi
 		t.Fatalf("jobs.NewRepository() error = %v", err)
 	}
 
+	summaryRepository, err := summaries.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("summaries.NewRepository() error = %v", err)
+	}
+
 	cfg := testConfig(t)
 	cfg.Storage = config.StorageConfig{MaxUploadBytes: integrationMaxUploadBytes}
 
-	return newEngine(cfg, testLogger(t), func(ctx context.Context) error { return nil }, authenticator, repository, jobRepository, store), pool, configured
+	return newEngine(cfg, testLogger(t), func(ctx context.Context) error { return nil }, authenticator, repository, jobRepository, store, summaryRepository), pool, configured
 }
 
 // integrationJobOptions carries the specification defaults the enqueue writes onto a job, so the rows a test reads back name the attempt bound production uses.
