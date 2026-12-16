@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
@@ -546,8 +548,22 @@ func TestOpenRouterProviderClassifiesMidBodyTransportFailures(t *testing.T) {
 	})
 }
 
+// providerExcerpt pulls the sanitized provider message out of the wrapped status error.
+func providerExcerpt(t *testing.T, message string) string {
+	t.Helper()
+
+	prefix := fmt.Sprintf("openrouter returned status %d: ", http.StatusTooManyRequests)
+	suffix := ": " + ErrRateLimited.Error() + " (" + ErrRetryable.Error() + ")"
+	if !strings.HasPrefix(message, prefix) || !strings.HasSuffix(message, suffix) {
+		t.Fatalf("error = %q, want the status wrapper around the provider excerpt", message)
+	}
+
+	return strings.TrimSuffix(strings.TrimPrefix(message, prefix), suffix)
+}
+
 func TestOpenRouterProviderSanitizesTheProviderErrorMessage(t *testing.T) {
-	noisy := "\x1b[31mrate limited\nsecond\tline\x00 " + strings.Repeat("x", 200)
+	// The message runs past maxErrorMessageChars, so the length assertion below can fail when truncation stops.
+	noisy := "\x1b[31mrate limited\nsecond\tline\x00 " + strings.Repeat("x", 400)
 	encoded, err := json.Marshal(noisy)
 	if err != nil {
 		t.Fatalf("marshal provider error message: %v", err)
@@ -573,8 +589,10 @@ func TestOpenRouterProviderSanitizesTheProviderErrorMessage(t *testing.T) {
 	if strings.ContainsAny(message, "\x1b\n\t\r\x00") {
 		t.Errorf("error = %q, want provider control characters stripped", message)
 	}
-	if strings.Contains(message, strings.Repeat("x", maxErrorMessageChars+1)) {
-		t.Errorf("error = %q, want the provider excerpt bounded to %d characters", message, maxErrorMessageChars)
+	// The cap is spelled out instead of read from maxErrorMessageChars, so raising the provider bound must fail this test.
+	excerpt := providerExcerpt(t, message)
+	if got := utf8.RuneCountInString(excerpt); got > 200+len("...") {
+		t.Errorf("provider excerpt = %d characters (%q), want at most 200 plus the ellipsis", got, excerpt)
 	}
 	if !strings.Contains(message, "rate limited") {
 		t.Errorf("error = %q, want the provider explanation kept for operators", message)
