@@ -16,6 +16,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
 // Server is the HTTP server contract required by the API application; the implementation lives in the transport layer to keep this package HTTP-framework independent.
@@ -25,7 +26,7 @@ type Server interface {
 }
 
 // ServerFactory builds the HTTP server of the API application; the authenticator may be nil, leaving auth routes unmounted, and the document collaborators may be nil, leaving the document routes unmounted.
-type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage) Server
+type ServerFactory func(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage, summaryRepository *summaries.Repository) Server
 
 type Application struct {
 	logger          *slog.Logger
@@ -79,9 +80,15 @@ func New(ctx context.Context, cfg config.APIConfig, newServer ServerFactory) (*A
 			abandonInitialization(authenticator.Close, poolCloser(pool)))
 	}
 
+	summaryRepository, err := summaries.NewRepository(pool)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize API application: %w", err),
+			abandonInitialization(authenticator.Close, poolCloser(pool)))
+	}
+
 	server := newServer(cfg, dependencies.Logger, func(ctx context.Context) error {
 		return database.VerifyConnection(ctx, pool)
-	}, authenticator, repository, jobRepository, store)
+	}, authenticator, repository, jobRepository, store, summaryRepository)
 
 	return &Application{
 		logger:          dependencies.Logger,
