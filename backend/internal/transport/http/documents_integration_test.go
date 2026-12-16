@@ -770,3 +770,269 @@ func documentJobRows(t *testing.T, pool *pgxpool.Pool) []documentJob {
 
 	return stored
 }
+
+func TestListDocumentsEndpointReturnsActiveDocumentsOrderedNewestFirst(t *testing.T) {
+	engine, pool, store := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+
+	first := serveDocumentUpload(t, engine, cookie, token, "first.pdf", pdfUpload())
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first upload status = %d, want %d, body = %s", first.Code, http.StatusCreated, first.Body.String())
+	}
+	var firstDocument documentView
+	decodeRegistrationResponse(t, first.Body, &firstDocument)
+	firstRow := documentRowByID(t, pool, mustParseUUID(t, firstDocument.ID))
+	cleanupDocumentObject(t, store, firstRow.storageKey)
+
+	second := serveDocumentUpload(t, engine, cookie, token, "second.pdf", pdfUpload())
+	if second.Code != http.StatusCreated {
+		t.Fatalf("second upload status = %d, want %d, body = %s", second.Code, http.StatusCreated, second.Body.String())
+	}
+	var secondDocument documentView
+	decodeRegistrationResponse(t, second.Body, &secondDocument)
+	secondRow := documentRowByID(t, pool, mustParseUUID(t, secondDocument.ID))
+	cleanupDocumentObject(t, store, secondRow.storageKey)
+
+	third := serveDocumentUpload(t, engine, cookie, token, "third.pdf", pdfUpload())
+	if third.Code != http.StatusCreated {
+		t.Fatalf("third upload status = %d, want %d, body = %s", third.Code, http.StatusCreated, third.Body.String())
+	}
+	var thirdDocument documentView
+	decodeRegistrationResponse(t, third.Body, &thirdDocument)
+	thirdRow := documentRowByID(t, pool, mustParseUUID(t, thirdDocument.ID))
+	cleanupDocumentObject(t, store, thirdRow.storageKey)
+
+	markDocumentDeleting(t, pool, thirdRow.id)
+
+	otherCookie, otherToken := documentTestSession(t, engine)
+	otherUpload := serveDocumentUpload(t, engine, otherCookie, otherToken, "other.pdf", pdfUpload())
+	if otherUpload.Code != http.StatusCreated {
+		t.Fatalf("other upload status = %d, want %d, body = %s", otherUpload.Code, http.StatusCreated, otherUpload.Body.String())
+	}
+	var otherDocument documentView
+	decodeRegistrationResponse(t, otherUpload.Body, &otherDocument)
+	cleanupDocumentObject(t, store, documentRowByID(t, pool, mustParseUUID(t, otherDocument.ID)).storageKey)
+
+	listReq := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	listReq.AddCookie(cookie)
+	listReq.Header.Set(apiVersionHeader, supportedAPIVersion)
+	listRecorder := serveRequest(engine, listReq)
+
+	if listRecorder.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want %d, body = %s", listRecorder.Code, http.StatusOK, listRecorder.Body.String())
+	}
+
+	body := listRecorder.Body.String()
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+
+	if len(response.Documents) != 2 {
+		t.Fatalf("documents = %d, want 2", len(response.Documents))
+	}
+	if response.Documents[0].ID != secondDocument.ID || response.Documents[1].ID != firstDocument.ID {
+		t.Errorf("order = [%s, %s], want [%s, %s] (newest first)",
+			response.Documents[0].ID, response.Documents[1].ID, secondDocument.ID, firstDocument.ID)
+	}
+	for _, document := range response.Documents {
+		if document.DeletionStatus != "active" {
+			t.Errorf("deletion status = %q, want active", document.DeletionStatus)
+		}
+		if document.CompletedAt != nil {
+			t.Errorf("completed_at = %v, want it NULL while summarization has not finished", document.CompletedAt)
+		}
+		if strings.Contains(body, "users/") {
+			t.Errorf("body = %s, must not carry the storage key", body)
+		}
+	}
+}
+
+func TestListDocumentsEndpointCarriesTheCompletionTime(t *testing.T) {
+	engine, pool, store := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+
+	uploaded := serveDocumentUpload(t, engine, cookie, token, "report.pdf", pdfUpload())
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+	row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
+	cleanupDocumentObject(t, store, row.storageKey)
+
+	markDocumentCompleted(t, pool, row.id)
+	_, storedCompletedAt := documentLifecycle(t, pool, row.id)
+	if storedCompletedAt == nil {
+		t.Fatal("completed_at = nil, want the completion stamped")
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	listReq.AddCookie(cookie)
+	listReq.Header.Set(apiVersionHeader, supportedAPIVersion)
+	listRecorder := serveRequest(engine, listReq)
+
+	if listRecorder.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want %d, body = %s", listRecorder.Code, http.StatusOK, listRecorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, listRecorder.Body, &response)
+
+	if len(response.Documents) != 1 {
+		t.Fatalf("documents = %d, want 1", len(response.Documents))
+	}
+	if response.Documents[0].CompletedAt == nil || !response.Documents[0].CompletedAt.Equal(*storedCompletedAt) {
+		t.Errorf("completed_at = %v, want %v", response.Documents[0].CompletedAt, storedCompletedAt)
+	}
+	if response.Documents[0].ProcessingStatus != "completed" {
+		t.Errorf("processing status = %q, want completed", response.Documents[0].ProcessingStatus)
+	}
+}
+
+func TestListDocumentsEndpointReturnsEmptyForNoDocuments(t *testing.T) {
+	engine, _, _ := newDocumentTestEngine(t, nil)
+
+	cookie, _ := documentTestSession(t, engine)
+
+	listReq := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	listReq.AddCookie(cookie)
+	listReq.Header.Set(apiVersionHeader, supportedAPIVersion)
+	listRecorder := serveRequest(engine, listReq)
+
+	if listRecorder.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want %d, body = %s", listRecorder.Code, http.StatusOK, listRecorder.Body.String())
+	}
+
+	body := listRecorder.Body.String()
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+
+	if len(response.Documents) != 0 {
+		t.Errorf("documents = %d, want 0", len(response.Documents))
+	}
+	if got, want := body, `{"documents":[]}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+func TestListDocumentsEndpointRequiresAuthentication(t *testing.T) {
+	engine, _, _ := newDocumentTestEngine(t, nil)
+
+	listReq := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	listReq.Header.Set(apiVersionHeader, supportedAPIVersion)
+	listRecorder := serveRequest(engine, listReq)
+
+	if listRecorder.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want %d, body = %s", listRecorder.Code, http.StatusUnauthorized, listRecorder.Body.String())
+	}
+	if got, want := listRecorder.Body.String(), `{"error":"authentication required"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+func TestListDocumentsEndpointExcludesDeletingDocuments(t *testing.T) {
+	engine, pool, store := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+
+	uploaded := serveDocumentUpload(t, engine, cookie, token, "report.pdf", pdfUpload())
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+	row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
+	cleanupDocumentObject(t, store, row.storageKey)
+
+	markDocumentDeleting(t, pool, row.id)
+
+	listReq := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	listReq.AddCookie(cookie)
+	listReq.Header.Set(apiVersionHeader, supportedAPIVersion)
+	listRecorder := serveRequest(engine, listReq)
+
+	if listRecorder.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want %d, body = %s", listRecorder.Code, http.StatusOK, listRecorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, listRecorder.Body, &response)
+
+	if len(response.Documents) != 0 {
+		t.Errorf("documents = %d, want 0 for a document under deletion", len(response.Documents))
+	}
+}
+
+func TestListDocumentsEndpointScopesToOwner(t *testing.T) {
+	engine, pool, store := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+	uploaded := serveDocumentUpload(t, engine, cookie, token, "owner.pdf", pdfUpload())
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("owner upload status = %d, want %d, body = %s", uploaded.Code, http.StatusCreated, uploaded.Body.String())
+	}
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+	cleanupDocumentObject(t, store, documentRowByID(t, pool, mustParseUUID(t, created.ID)).storageKey)
+
+	otherCookie, otherToken := documentTestSession(t, engine)
+	otherUpload := serveDocumentUpload(t, engine, otherCookie, otherToken, "other.pdf", pdfUpload())
+	if otherUpload.Code != http.StatusCreated {
+		t.Fatalf("other upload status = %d, want %d, body = %s", otherUpload.Code, http.StatusCreated, otherUpload.Body.String())
+	}
+	var otherDocument documentView
+	decodeRegistrationResponse(t, otherUpload.Body, &otherDocument)
+	cleanupDocumentObject(t, store, documentRowByID(t, pool, mustParseUUID(t, otherDocument.ID)).storageKey)
+
+	listReq := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	listReq.AddCookie(cookie)
+	listReq.Header.Set(apiVersionHeader, supportedAPIVersion)
+	listRecorder := serveRequest(engine, listReq)
+
+	if listRecorder.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want %d, body = %s", listRecorder.Code, http.StatusOK, listRecorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, listRecorder.Body, &response)
+
+	if len(response.Documents) != 1 || response.Documents[0].ID != created.ID {
+		t.Errorf("owner list = %+v, want only the owner's document", response.Documents)
+	}
+
+	otherListReq := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	otherListReq.AddCookie(otherCookie)
+	otherListReq.Header.Set(apiVersionHeader, supportedAPIVersion)
+	otherListRecorder := serveRequest(engine, otherListReq)
+
+	if otherListRecorder.Code != http.StatusOK {
+		t.Fatalf("other list status = %d, want %d, body = %s", otherListRecorder.Code, http.StatusOK, otherListRecorder.Body.String())
+	}
+
+	var otherResponse struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, otherListRecorder.Body, &otherResponse)
+
+	if len(otherResponse.Documents) != 1 || otherResponse.Documents[0].ID != otherDocument.ID {
+		t.Errorf("other user list = %+v, want only the other user's document", otherResponse.Documents)
+	}
+}
+
+// markDocumentCompleted moves a row into the completed lifecycle the way a successful summarization does.
+func markDocumentCompleted(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
+	t.Helper()
+
+	if _, err := pool.Exec(
+		context.Background(),
+		"UPDATE documents SET processing_status = 'completed', completed_at = now() WHERE id = $1",
+		documentID,
+	); err != nil {
+		t.Fatalf("mark document %s completed error = %v", documentID, err)
+	}
+}
