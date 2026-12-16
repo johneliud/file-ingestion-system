@@ -41,25 +41,30 @@ const (
 // errMultipleParts reports a request that carried more than the one file part the upload rules allow.
 var errMultipleParts = errors.New("the request must carry exactly one file part")
 
-// documentDependencies are the collaborators the document routes need: the document repository, the object store, the processing job queue, and the limit the upload enforces.
+// documentDependencies are the collaborators the document routes need: the document repository, the object store, the processing job queue, the stored summaries, and the limit the upload enforces.
 type documentDependencies struct {
 	repository     documentRepository
 	jobs           jobQueue
 	store          storage.ObjectStorage
+	summaries      summaryRepository
 	maxUploadBytes int64
 }
 
 // mountDocumentRoutes registers the document routes on the versioned group, where the version and CSRF guards already run and requireAuth guards every route.
 func (d documentDependencies) mountDocumentRoutes(routes *gin.RouterGroup, authenticator *auth.Authenticator, logger *slog.Logger) {
+	service := newDocumentService(d.repository, d.store, d.jobs, d.maxUploadBytes)
 	handlers := documentHandlers{
-		service: newDocumentService(d.repository, d.store, d.jobs, d.maxUploadBytes),
-		logger:  logger,
+		service:   service,
+		summaries: newSummaryService(service, d.summaries),
+		logger:    logger,
 	}
 
 	documentRoutes := routes.Group("/documents", requireAuth(authenticator))
 	documentRoutes.POST("", handlers.create)
 	documentRoutes.GET("", handlers.list)
 	documentRoutes.GET("/:id", handlers.read)
+	documentRoutes.GET("/:id/summary", handlers.readSummary)
+	documentRoutes.GET("/:id/summary/download", handlers.downloadSummary)
 }
 
 // documentRepository is the slice of the documents repository the upload flow needs, so the flow can be exercised without a database.
@@ -250,10 +255,11 @@ func openFilePart(c *gin.Context) (filePart, error) {
 	return filePart{filename: filename, content: part, parts: parts}, nil
 }
 
-// documentHandlers serve the document routes and delegate the upload flow to the service.
+// documentHandlers serve the document routes and delegate the upload flow and the summary reads to the services.
 type documentHandlers struct {
-	service documentService
-	logger  *slog.Logger
+	service   documentService
+	summaries summaryService
+	logger    *slog.Logger
 }
 
 // create stores the file part of an authenticated upload request.
