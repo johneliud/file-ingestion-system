@@ -435,7 +435,7 @@ func TestCreateDocumentStopsRetryingTheDeleteWhenTheRequestEnds(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	engine, repository, _ := newUploadTestEngineOver(t, disconnectingStore{fakeStore: store, disconnect: cancel})
+	engine, repository, _, _ := newUploadTestEngineOver(t, disconnectingStore{fakeStore: store, disconnect: cancel})
 	request := uploadRequest(t, "broken.docx", notAPackage(t)).WithContext(ctx)
 
 	recorder := serveRequest(engine, request)
@@ -886,13 +886,13 @@ func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeJobQu
 	t.Helper()
 
 	store := newFakeStore(unitMaxUploadBytes)
-	engine, repository, queue := newUploadTestEngineOver(t, store)
+	engine, repository, queue, _ := newUploadTestEngineOver(t, store)
 
 	return engine, repository, queue, store
 }
 
 // newUploadTestEngineOver serves the document routes over the store the case supplies, which a case can wrap in one that fails its deletes.
-func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository, *fakeJobQueue) {
+func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeSummaryRepository) {
 	t.Helper()
 
 	// Production mode keeps Gin quiet so the tests do not depend on global debug output.
@@ -902,9 +902,12 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 
 	repository := newFakeRepository()
 	queue := newFakeJobQueue()
+	summaries := newFakeSummaryRepository()
+	service := newDocumentService(repository, store, queue, unitMaxUploadBytes)
 	handlers := documentHandlers{
-		service: newDocumentService(repository, store, queue, unitMaxUploadBytes),
-		logger:  testLogger(t),
+		service:   service,
+		summaries: newSummaryService(service, summaries),
+		logger:    testLogger(t),
 	}
 
 	engine := gin.New()
@@ -920,8 +923,10 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 	engine.POST("/documents", handlers.create)
 	engine.GET("/documents", handlers.list)
 	engine.GET("/documents/:id", handlers.read)
+	engine.GET("/documents/:id/summary", handlers.readSummary)
+	engine.GET("/documents/:id/summary/download", handlers.downloadSummary)
 
-	return engine, repository, queue
+	return engine, repository, queue, summaries
 }
 
 // assertNoStoredObject reports a run that left neither a row implying a stored file nor an object behind.
