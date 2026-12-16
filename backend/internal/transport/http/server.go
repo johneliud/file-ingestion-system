@@ -18,6 +18,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
 // readinessTimeout bounds a single readiness check so a slow database cannot hold the request open indefinitely.
@@ -34,8 +35,8 @@ type Server struct {
 }
 
 // New builds the HTTP server for the API process; auth routes are mounted only when an authenticator is provided, and the document routes only when every document collaborator is.
-func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage) *Server {
-	engine := newEngine(cfg, logger, check, authenticator, repository, jobs, store)
+func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage, summaryRepository *summaries.Repository) *Server {
+	engine := newEngine(cfg, logger, check, authenticator, repository, jobs, store, summaryRepository)
 
 	return &Server{
 		server: &http.Server{
@@ -87,7 +88,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage) *gin.Engine {
+func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage, summaryRepository *summaries.Repository) *gin.Engine {
 	setMode(cfg.Shared.Environment)
 
 	engine := gin.New()
@@ -108,11 +109,12 @@ func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, 
 		api.GET("/csrf", requireAuth(authenticator), csrfTokenHandler(logger, authenticator))
 
 		// The document routes need every collaborator, so an engine built without them keeps its routes unmounted.
-		if repository != nil && jobs != nil && store != nil {
+		if repository != nil && jobs != nil && store != nil && summaryRepository != nil {
 			dependencies := documentDependencies{
 				repository:     repository,
 				jobs:           jobs,
 				store:          store,
+				summaries:      summaryRepository,
 				maxUploadBytes: cfg.Storage.MaxUploadBytes,
 			}
 			dependencies.mountDocumentRoutes(versioned, authenticator, logger)
