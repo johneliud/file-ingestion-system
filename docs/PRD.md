@@ -3,7 +3,7 @@
 
 **Version:** 1.0
 **Product:** File Ingestion System  
-**Date:** 2026-12-10  
+**Date:** 2026-12-16\
 **Companion documents:** `docs/phase-one-roadmap.md` (v1.0), `docs/database-design-specification.md` (v1.0)
 
 ---
@@ -82,7 +82,7 @@ The primary purpose of this project is to build practical mastery of backend, st
 - **Explicitly deferred from Phase 1:** `tus` protocol, direct S3 presigned multipart uploads, OCR for scanned PDFs, images, audio, video, FFmpeg, and multi-file batch uploads.
 
 #### Phase 1 Exit Criteria
-- Users can register, log in, upload valid `PDF`, `DOCX`, `XLSX`, `PPTX`, and `TXT` files up to 25 MB, and receive accurate summaries downloadable as `.txt`.
+- Users can register, log in, and upload valid `PDF`, `DOCX`, `XLSX`, `PPTX`, and `TXT` files up to 25 MB. In Phase 1, extraction and AI summarization are implemented for PDF, and users can view and download those summaries as `.txt` files.
 - Cross-user access attempts (read, download, status, delete) are rejected.
 - Oversized or spoofed file types are rejected cleanly without leaving orphaned database records.
 - Worker restarts safely resume or fail incomplete jobs cleanly without corrupting stored files.

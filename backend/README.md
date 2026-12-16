@@ -230,7 +230,7 @@ specification:
   and a document under deletion keeps its status columns untouched.
 - `Renew` extends `lease_expires_at` of a running job by `JOB_LEASE_DURATION`
   under the same lease guard, and reports whether the guarded write applied. The
-  extraction pipeline calls it while a job runs, and a renewal that no longer
+  processing pipeline calls it while a job runs, and a renewal that no longer
   applies tells the pipeline to stop without committing anything.
 - `Fail` records the cause and either requeues the job with
   `available_at = now() +` the retry delay of the attempt that failed (30
@@ -250,8 +250,9 @@ The upload flow only enqueues a job for a stored `.pdf`, because it is the only
 format with an implemented extractor: a `.docx`, `.xlsx`, `.pptx` or `.txt`
 upload stays `pending` and never becomes a processing failure.
 
-The recovery scan over expired leases, deletion endpoints and retention
-enforcement are not implemented here; they belong to later milestones.
+The expired-lease recovery scan, deletion endpoints and cleanup-job execution
+for documents marked for deletion by retention enforcement are not implemented
+here; they belong to M7.
 
 ## Extraction content repository
 
@@ -275,13 +276,12 @@ enforcement are not implemented here; they belong to later milestones.
   extractor or a page number the columns cannot hold before the transaction
   opens.
 
-Summaries and source references arrive with M5 summarisation and are not
-stored here.
+Summaries are stored in `document_summaries` and are not stored here.
 
-## Extraction pipeline
+## Processing pipeline
 
 `internal/app/worker` is the worker process. It claims processing jobs and runs
-the extraction pipeline over them until the process is asked to stop:
+the processing pipeline over them until the process is asked to stop:
 
 - `Run` starts `WORKER_CONCURRENCY` goroutines, each claiming and running jobs
   in a loop. An empty queue makes a goroutine pause for a bounded interval
