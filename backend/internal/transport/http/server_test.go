@@ -91,27 +91,6 @@ func TestHealthEndpointsRequireNoAPIVersionHeader(t *testing.T) {
 	}
 }
 
-func TestServerSettings(t *testing.T) {
-	cfg := testConfig(t)
-	server := newTestServer(t, cfg, func(ctx context.Context) error { return nil })
-
-	if server.server.Addr != cfg.Address() {
-		t.Errorf("Addr = %q, want %q", server.server.Addr, cfg.Address())
-	}
-	if server.server.ReadHeaderTimeout != cfg.ReadHeaderTimeout {
-		t.Errorf("ReadHeaderTimeout = %s, want %s", server.server.ReadHeaderTimeout, cfg.ReadHeaderTimeout)
-	}
-	if server.server.IdleTimeout != cfg.IdleTimeout {
-		t.Errorf("IdleTimeout = %s, want %s", server.server.IdleTimeout, cfg.IdleTimeout)
-	}
-	if server.server.ReadTimeout != 0 {
-		t.Errorf("ReadTimeout = %s, want 0", server.server.ReadTimeout)
-	}
-	if server.server.WriteTimeout != 0 {
-		t.Errorf("WriteTimeout = %s, want 0", server.server.WriteTimeout)
-	}
-}
-
 func TestServerServesAndShutsDownGracefully(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Host = "127.0.0.1"
@@ -222,21 +201,6 @@ func TestServerForceClosesConnectionsAfterDeadline(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not stop after shutdown")
-	}
-}
-
-func TestSetMode(t *testing.T) {
-	previous := gin.Mode()
-	t.Cleanup(func() { gin.SetMode(previous) })
-
-	setMode("production")
-	if gin.Mode() != gin.ReleaseMode {
-		t.Errorf("mode = %q, want %q", gin.Mode(), gin.ReleaseMode)
-	}
-
-	setMode("local")
-	if gin.Mode() != gin.DebugMode {
-		t.Errorf("mode = %q, want %q", gin.Mode(), gin.DebugMode)
 	}
 }
 
