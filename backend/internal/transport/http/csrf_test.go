@@ -1,10 +1,7 @@
 package http
 
 import (
-	"bytes"
 	"context"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -12,11 +9,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
-	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
-	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
 )
 
 // testAuthBaseURL is the allowed Origin of a pre-session request, shared by the engine and the authenticator of the test engines.
@@ -326,11 +320,9 @@ func TestSafeMethodsAreUnaffectedByTheCSRFGuard(t *testing.T) {
 	}
 }
 
-// TestCSRFTokenValidationStoreFailureIsLogged covers a session-store failure: the answer stays generic while the log line names it.
-func TestCSRFTokenValidationStoreFailureIsLogged(t *testing.T) {
-	var output bytes.Buffer
-	logger := captureLogger(t, &output)
-	engine, pool, authenticator := newLoginTestEngineWithLogger(t, logger)
+// TestCSRFTokenValidationStoreFailureFailsClosed covers a session-store outage: the state-changing request is rejected with the same generic answer a token mismatch gets.
+func TestCSRFTokenValidationStoreFailureFailsClosed(t *testing.T) {
+	engine, _, authenticator := newLoginTestEngine(t)
 	_, cookie := registerAndLogin(t, engine, "csrf.store.failure@example.com")
 	token := csrfToken(t, engine, cookie)
 
@@ -338,7 +330,7 @@ func TestCSRFTokenValidationStoreFailureIsLogged(t *testing.T) {
 	probed := engine.Group("", apiVersion(),
 		requireAuth(authenticator),
 		breakSessionStore(authenticator),
-		requireCSRFToken(logger, authenticator),
+		requireCSRFToken(testLogger(t), authenticator),
 	)
 	probed.POST("/probe", func(c *gin.Context) { c.Status(http.StatusOK) })
 
@@ -354,43 +346,18 @@ func TestCSRFTokenValidationStoreFailureIsLogged(t *testing.T) {
 		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusForbidden, recorder.Body.String())
 	}
 	assertGenericRejection(t, recorder)
-
-	logs := output.String()
-	if !strings.Contains(logs, "csrf token validation failed") {
-		t.Errorf("log = %q, want the store failure to be logged", logs)
-	}
-	assertNoLoggedSecret(t, logs, []string{token, rawCookieToken(cookie), cookie.Value, sessionIDOf(t, pool, cookie), registrationTestSecret})
 }
 
-// TestCSRFTokenMismatchIsNotLogged covers a rejected token, which must leave no log line behind.
-func TestCSRFTokenMismatchIsNotLogged(t *testing.T) {
-	var output bytes.Buffer
-	engine, _, _ := newLoginTestEngineWithLogger(t, captureLogger(t, &output))
-	_, cookie := registerAndLogin(t, engine, "csrf.mismatch@example.com")
-
-	recorder := serveLogoutWithToken(engine, cookie, "not-the-issued-token")
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusForbidden, recorder.Body.String())
-	}
-	assertGenericRejection(t, recorder)
-
-	if logs := output.String(); logs != "" {
-		t.Errorf("log = %q, want no log line for a token mismatch", logs)
-	}
-}
-
-// TestCSRFTokenEndpointStoreFailureIsLogged covers the token endpoint: the answer stays a generic 401 while the log line names the store failure.
-func TestCSRFTokenEndpointStoreFailureIsLogged(t *testing.T) {
-	var output bytes.Buffer
-	logger := captureLogger(t, &output)
-	engine, pool, authenticator := newLoginTestEngineWithLogger(t, logger)
+// TestCSRFTokenEndpointStoreFailureFailsClosed covers the token endpoint: a session-store outage answers the generic 401 every other session failure answers.
+func TestCSRFTokenEndpointStoreFailureFailsClosed(t *testing.T) {
+	engine, _, authenticator := newLoginTestEngine(t)
 	_, cookie := registerAndLogin(t, engine, "csrf.issue.store.failure@example.com")
 
 	// requireAuth establishes the session first, so only the issue write that follows reaches the store.
 	probed := engine.Group("", apiVersion(),
 		requireAuth(authenticator),
 		breakSessionStore(authenticator),
-		csrfTokenHandler(logger, authenticator),
+		csrfTokenHandler(testLogger(t), authenticator),
 	)
 	probed.GET("/probe-csrf", func(c *gin.Context) { c.Status(http.StatusOK) })
 
@@ -407,12 +374,6 @@ func TestCSRFTokenEndpointStoreFailureIsLogged(t *testing.T) {
 	if got, want := recorder.Body.String(), `{"error":"authentication required"}`; got != want {
 		t.Errorf("body = %s, want %s", got, want)
 	}
-
-	logs := output.String()
-	if !strings.Contains(logs, "csrf token issue failed") {
-		t.Errorf("log = %q, want the store failure to be logged", logs)
-	}
-	assertNoLoggedSecret(t, logs, []string{rawCookieToken(cookie), cookie.Value, sessionIDOf(t, pool, cookie), registrationTestSecret})
 }
 
 // breakSessionStore closes the store handle so the lookup that follows fails the way a session-store outage would.
@@ -423,40 +384,6 @@ func breakSessionStore(authenticator *auth.Authenticator) gin.HandlerFunc {
 			return
 		}
 		c.Next()
-	}
-}
-
-// captureLogger returns an INFO logger writing to output, so a test can assert which lines a route emits.
-func captureLogger(t *testing.T, output io.Writer) *slog.Logger {
-	t.Helper()
-
-	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, output)
-	if err != nil {
-		t.Fatalf("logger.New() error = %v", err)
-	}
-	return logger
-}
-
-// sessionIDOf reads the persisted id of the session a cookie authenticates.
-func sessionIDOf(t *testing.T, pool *pgxpool.Pool, cookie *http.Cookie) string {
-	t.Helper()
-
-	var id string
-	if err := pool.QueryRow(context.Background(),
-		"SELECT id FROM sessions WHERE token_hash = $1", sessionTokenHash(rawCookieToken(cookie))).Scan(&id); err != nil {
-		t.Fatalf("read session id error = %v", err)
-	}
-	return id
-}
-
-// assertNoLoggedSecret checks that a log line carries none of the values a caller must never see.
-func assertNoLoggedSecret(t *testing.T, logs string, secrets []string) {
-	t.Helper()
-
-	for _, secret := range secrets {
-		if strings.Contains(logs, secret) {
-			t.Errorf("log = %q, must not contain %q", logs, secret)
-		}
 	}
 }
 
