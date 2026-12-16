@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -677,6 +678,209 @@ func TestReadDocumentAnswersTheOwnerOnly(t *testing.T) {
 	}
 }
 
+func TestListDocumentsReturnsOnlyActiveDocumentsOrderedNewestFirst(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	first := serveUpload(t, engine, uploadRequest(t, "first.pdf", pdfUpload()))
+	var firstDocument documentView
+	decodeRegistrationResponse(t, first.Body, &firstDocument)
+
+	second := serveUpload(t, engine, uploadRequest(t, "second.pdf", pdfUpload()))
+	var secondDocument documentView
+	decodeRegistrationResponse(t, second.Body, &secondDocument)
+
+	third := serveUpload(t, engine, uploadRequest(t, "third.pdf", pdfUpload()))
+	var thirdDocument documentView
+	decodeRegistrationResponse(t, third.Body, &thirdDocument)
+
+	thirdID, err := uuid.Parse(thirdDocument.ID)
+	if err != nil {
+		t.Fatalf("id = %q, want a server-generated uuid", thirdDocument.ID)
+	}
+	repository.documents[thirdID].DeletionStatus = "deleting"
+
+	otherUser := uuid.New()
+	repository.documents[uuid.New()] = &documents.Document{
+		ID:               uuid.New(),
+		UserID:           otherUser,
+		OriginalFilename: "other.pdf",
+		StorageKey:       "users/" + otherUser.String() + "/other",
+		MIMEType:         "application/pdf",
+		FileExtension:    "pdf",
+		FileSizeBytes:    1024,
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "pending",
+		DeletionStatus:   "active",
+		CreatedAt:        time.Now().UTC(),
+		UpdatedAt:        time.Now().UTC(),
+	}
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	body := recorder.Body.String()
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+
+	if len(response.Documents) != 2 {
+		t.Fatalf("documents = %d, want 2", len(response.Documents))
+	}
+	if response.Documents[0].ID != secondDocument.ID || response.Documents[1].ID != firstDocument.ID {
+		t.Errorf("order = [%s, %s], want [%s, %s] (newest first)",
+			response.Documents[0].ID, response.Documents[1].ID, secondDocument.ID, firstDocument.ID)
+	}
+	for _, document := range response.Documents {
+		if document.DeletionStatus != "active" {
+			t.Errorf("deletion status = %q, want active", document.DeletionStatus)
+		}
+		if strings.Contains(body, "users/") {
+			t.Errorf("body = %s, must not carry the storage key", body)
+		}
+	}
+}
+
+func TestListDocumentsCarriesTheCompletionTime(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	uploaded := serveUpload(t, engine, uploadRequest(t, "report.pdf", pdfUpload()))
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+
+	documentID, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatalf("id = %q, want a server-generated uuid", created.ID)
+	}
+	completedAt := repository.documents[documentID].CreatedAt.Add(time.Minute)
+	repository.documents[documentID].ProcessingStatus = "completed"
+	repository.documents[documentID].CompletedAt = &completedAt
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, recorder.Body, &response)
+
+	if len(response.Documents) != 1 {
+		t.Fatalf("documents = %d, want 1", len(response.Documents))
+	}
+	if response.Documents[0].CompletedAt == nil || !response.Documents[0].CompletedAt.Equal(completedAt) {
+		t.Errorf("completed_at = %v, want %v", response.Documents[0].CompletedAt, completedAt)
+	}
+}
+
+func TestListDocumentsReturnsEmptyForNoDocuments(t *testing.T) {
+	engine, _, _, _ := newUploadTestEngine(t)
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	body := recorder.Body.String()
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+
+	if len(response.Documents) != 0 {
+		t.Errorf("documents = %d, want 0", len(response.Documents))
+	}
+	if got, want := body, `{"documents":[]}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+func TestListDocumentsExcludesDeletingDocuments(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	uploaded := serveUpload(t, engine, uploadRequest(t, "report.pdf", pdfUpload()))
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+
+	documentID, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatalf("id = %q, want a server-generated uuid", created.ID)
+	}
+	repository.documents[documentID].DeletionStatus = "deleting"
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, recorder.Body, &response)
+
+	if len(response.Documents) != 0 {
+		t.Errorf("documents = %d, want 0 for a document under deletion", len(response.Documents))
+	}
+}
+
+func TestListDocumentsScopesToOwner(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	uploaded := serveUpload(t, engine, uploadRequest(t, "owner.pdf", pdfUpload()))
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+
+	otherUser := uuid.New()
+	repository.documents[uuid.New()] = &documents.Document{
+		ID:               uuid.New(),
+		UserID:           otherUser,
+		OriginalFilename: "other.pdf",
+		StorageKey:       "users/" + otherUser.String() + "/other",
+		MIMEType:         "application/pdf",
+		FileExtension:    "pdf",
+		FileSizeBytes:    1024,
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "pending",
+		DeletionStatus:   "active",
+		CreatedAt:        time.Now().UTC(),
+		UpdatedAt:        time.Now().UTC(),
+	}
+
+	ownerRecorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if ownerRecorder.Code != http.StatusOK {
+		t.Fatalf("owner status = %d, want %d, body = %s", ownerRecorder.Code, http.StatusOK, ownerRecorder.Body.String())
+	}
+
+	var ownerResponse struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, ownerRecorder.Body, &ownerResponse)
+
+	if len(ownerResponse.Documents) != 1 || ownerResponse.Documents[0].ID != created.ID {
+		t.Errorf("owner list = %+v, want only the owner's document", ownerResponse.Documents)
+	}
+
+	otherRecorder := serveDocumentListAs(t, engine, otherUser.String())
+	if otherRecorder.Code != http.StatusOK {
+		t.Fatalf("other user status = %d, want %d, body = %s", otherRecorder.Code, http.StatusOK, otherRecorder.Body.String())
+	}
+
+	var otherResponse struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, otherRecorder.Body, &otherResponse)
+
+	if len(otherResponse.Documents) != 1 {
+		t.Fatalf("other user documents = %d, want 1", len(otherResponse.Documents))
+	}
+	if otherResponse.Documents[0].ID == created.ID {
+		t.Error("the other user's list carries the owner's document")
+	}
+}
+
 // newUploadTestEngine serves the document routes with the collaborators a case supplies, so the failure mapping can be exercised without a database.
 func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeStore) {
 	t.Helper()
@@ -714,6 +918,7 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 		c.Next()
 	})
 	engine.POST("/documents", handlers.create)
+	engine.GET("/documents", handlers.list)
 	engine.GET("/documents/:id", handlers.read)
 
 	return engine, repository, queue
@@ -836,6 +1041,19 @@ func serveDocumentReadAs(t *testing.T, engine *gin.Engine, userID, documentID st
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/documents/"+documentID, nil)
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
+	request.Header.Set("X-Test-User", userID)
+	engine.ServeHTTP(recorder, request)
+
+	return recorder
+}
+
+// serveDocumentListAs lists the documents of one user, which is how a cross-user list is served.
+func serveDocumentListAs(t *testing.T, engine *gin.Engine, userID string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/documents", nil)
 	request.Header.Set(apiVersionHeader, supportedAPIVersion)
 	request.Header.Set("X-Test-User", userID)
 	engine.ServeHTTP(recorder, request)
@@ -1010,6 +1228,19 @@ func (f *fakeRepository) GetByID(_ context.Context, userID, documentID uuid.UUID
 	stored := *document
 
 	return &stored, nil
+}
+
+func (f *fakeRepository) ListByUser(_ context.Context, userID uuid.UUID) ([]*documents.Document, error) {
+	var result []*documents.Document
+	for _, doc := range f.documents {
+		if doc.UserID == userID && doc.DeletionStatus == "active" {
+			result = append(result, doc)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].CreatedAt.After(result[j].CreatedAt)
+	})
+	return result, nil
 }
 
 // fakeJobQueue is an in-memory jobQueue that records the jobs an upload enqueued and can be made to refuse one.
