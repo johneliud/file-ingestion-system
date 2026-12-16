@@ -184,6 +184,8 @@ parameters, so no query is built from user input:
 - `GetByID` reads a single document scoped to its owner and reports
   `documents.ErrNotFound` for another user's document, so ownership is not
   disclosed.
+- `ListByUser` reads the caller's documents with `deletion_status = 'active'`,
+  ordered newest first, and is what the document library endpoint serves.
 - `RecoverStaleUploads` is the bounded recovery pass for uploads that stayed
   in `uploading` past `STORAGE_UPLOAD_STALE_AFTER`. It claims a batch of stale
   rows with `FOR UPDATE SKIP LOCKED`, confirms each one against the
@@ -438,14 +440,28 @@ still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
 | Endpoint          | Description                                                                                                   |
 | ----------------- | ------------------------------------------------------------------------------------------------------------- |
 | `POST /documents` | Uploads one supported document, validates it, and stores it privately.                                         |
+| `GET /documents`  | Lists the caller's documents with `deletion_status = 'active'`, ordered newest first.                         |
 | `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata.    |
 
-Both routes carry the `API-Version` header, so they live under the versioned
+All routes carry the `API-Version` header, so they live under the versioned
 group and run its version check first. `POST /documents` changes state, so it
-requires a valid session and the `X-CSRF-Token` header; `GET /documents/{id}`
-requires a valid session and, as a safe method, is unaffected by the CSRF guard.
-A document that belongs to another user is answered the same way as one that
-does not exist, so ownership is not disclosed.
+requires a valid session and the `X-CSRF-Token` header; `GET /documents` and
+`GET /documents/{id}` require a valid session and, as safe methods, are
+unaffected by the CSRF guard. A document that belongs to another user is
+answered the same way as one that does not exist, so ownership is not disclosed.
+
+### List documents
+
+`GET /documents` returns `{"documents": [...]}`
+containing only the authenticated user's documents with `deletion_status = 'active'`,
+ordered by `created_at` descending (newest first).
+
+Each item contains the same metadata as `GET /documents/{id}`:
+`id`, `original_filename`, `mime_type`, `file_extension`, `file_size_bytes`,
+`sha256`, `upload_status`, `processing_status`, `deletion_status`, `completed_at`,
+`created_at`, `updated_at`. The `storage_key` is never exposed.
+
+An empty result returns `{"documents": []}`.
 
 ### Upload behaviour
 
