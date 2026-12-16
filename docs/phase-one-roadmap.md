@@ -3,8 +3,8 @@
 **Version:** 1.0
 **Project:** File Ingestion System  
 **PRD Reference:** [File Ingestion System PRD](PRD.md) (v1.0)  
-**Status:** M0–M4 completed; M5 planned; M6–M8 upcoming  
-**Last Updated:** 2026-12-13
+**Status:** M0-M5 completed; M6 in progress; M7-M8 upcoming\
+**Last Updated:** 2026-12-16
 
 ---
 
@@ -27,8 +27,8 @@ Refer to the authoritative PRD v1.0 (`PRD.md`) for detailed product requirements
 | M2 | Authentication & Account Management | Completed |
 | M3 | Document Uploads & Storage | Completed |
 | M4 | Document Text Extraction | Completed |
-| M5 | AI Summarization | Planned |
-| M6 | Frontend Document Experience | Upcoming |
+| M5 | AI Summarization | Completed |
+| M6 | Frontend Document Experience | In Progress |
 | M7 | Processing Lifecycle & Reliability | Upcoming |
 | M8 | Phase 1 Completion & Production Readiness | Upcoming |
 
@@ -76,7 +76,7 @@ Email verification is currently disabled. Do not introduce it without an approve
 
 **Objective:** Allow authenticated users to upload supported documents and store them securely.
 
-Expected scope:
+Delivered scope:
 - Single-file streaming HTTP multipart uploads.
 - Maximum upload size of 25 MB.
 - Strict file-size enforcement.
@@ -87,7 +87,7 @@ Expected scope:
 - Per-user authorization and isolation.
 - Upload failure handling and cleanup.
 
-**Expected outcome:** Validated documents can be uploaded and stored privately, independently of subsequent processing.
+**Outcome:** Validated documents can be uploaded and stored privately, independently of subsequent processing.
 
 Document lifecycle state follows the approved `upload_status`, `processing_status` and `deletion_status` separation in `docs/database-design-specification.md`.
 
@@ -102,7 +102,7 @@ DOCX, XLSX, PPTX and TXT extraction are deferred to future work; uploads of thos
 
 An uploaded format without an implemented extractor is not a processing failure: it receives no processing job and remains pending.
 
-Expected scope:
+Delivered scope:
 - Format-specific extraction implementations.
 - Background extraction jobs.
 - Extraction timeouts and resource limits.
@@ -110,9 +110,7 @@ Expected scope:
 - Extraction status and error handling.
 - Source references for traceability.
 
-**Expected outcome:** Supported documents can be processed asynchronously into usable, traceable text.
-
-## 4. Upcoming Milestones
+**Outcome:** Supported documents can be processed asynchronously into usable, traceable text.
 
 ### M5 - AI Summarization
 
@@ -121,7 +119,7 @@ Expected scope:
 Supported formats:
 - PDF (uses M4 extraction output)
 
-Expected scope:
+Completed work:
 - Hierarchical summarization: single-pass when content fits the model input budget; otherwise divide ordered chunks into sections, summarize each section, combine section summaries into a final structured summary.
 - OpenRouter integration through a backend provider interface.
 - Configurable AI model, request timeouts, and token budgets.
@@ -141,22 +139,27 @@ Expected scope:
 - Safe handling of untrusted document content in prompts.
 - Job lease and lifecycle invariants respected; retries do not create duplicate or partially completed summaries.
 - Successfully extracted content remains available after summarization failures.
+- Five-document retention enforcement in the completion transaction, marking excess completed documents for deletion and recording cleanup jobs.
 
-**Expected outcome:** Extracted document content can be converted into structured summaries asynchronously, with reliable retry and resume behavior.
+**Outcome:** Extracted document content can be converted into structured summaries asynchronously, with reliable retry and resume behavior.
+
+## 4. Upcoming Milestones
 
 ### M6 - Frontend Document Experience
 
-**Objective:** Provide users with a complete interface for document ingestion and summaries.
+**Objective:** Provide users with a complete responsive interface for document ingestion, library management, processing visibility, and summaries.
+
+Status: In progress.
 
 Expected scope:
-- Document upload interface.
-- Document library and metadata views.
-- Processing status and progress updates.
-- Server-Sent Events (SSE) integration.
-- Processing-state endpoint fallback.
-- Summary preview.
-- Summary download as `.txt`.
-- Responsive desktop and mobile layouts.
+- Dashboard overview of the user's documents and processing information.
+- Document upload interface with upload progress and validation feedback.
+- Document library listing filename, format, size, upload date, and lifecycle statuses.
+- Document details showing metadata, separate upload and processing states, safe failure information, structured summary preview, and `.txt` summary download.
+- Processing stages represented from backend lifecycle state as Uploading, Extracting, Summarizing, Completed, and Failed without synthetic percentages.
+- Authenticated Server-Sent Events (SSE) progress updates with reconnect reconciliation.
+- Bounded polling and document-state retrieval fallback when SSE is unavailable.
+- Responsive desktop and mobile layouts with accessible loading, empty, success, and failure states.
 
 **Expected outcome:** Users can interact with the complete ingestion and summarization workflow through the Angular application.
 
@@ -172,8 +175,9 @@ Expected scope:
 - Bounded retries for transient failures.
 - Storage and database consistency checks.
 - Cross-user isolation tests.
-- Document deletion and storage cleanup.
-- Five-document retention of completed documents per user account.
+- Document deletion and storage cleanup execution for cleanup jobs created by retention enforcement.
+
+Five-document retention selection and cleanup-job creation are delivered in M5; M7 covers cleanup execution.
 
 **Expected outcome:** Processing failures do not corrupt successfully uploaded documents, create duplicate results, or leave the system permanently stuck.
 
@@ -233,7 +237,7 @@ Phase 1 is complete when:
 3. Invalid, unsupported, and oversized files are rejected safely.
 4. Validated files are stored privately.
 5. Documents are processed asynchronously.
-6. Extracted content produces useful AI-generated summaries.
+6. Extracted content produces useful AI-generated summaries for formats with implemented extraction (PDF in Phase 1).
 7. Users can view and download summaries.
 8. Processing progress and failures are communicated accurately.
 9. Cross-user document and processing access is prevented.
