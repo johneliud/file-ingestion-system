@@ -220,6 +220,40 @@ func (r *Repository) GetByID(ctx context.Context, userID, documentID uuid.UUID) 
 	return document, nil
 }
 
+// ListByUser returns all documents belonging to userID with deletion_status = 'active', ordered newest first.
+func (r *Repository) ListByUser(ctx context.Context, userID uuid.UUID) ([]*Document, error) {
+	if userID == uuid.Nil {
+		return nil, errors.New("list documents: user id is required")
+	}
+
+	const query = `SELECT id, user_id, original_filename, storage_key, mime_type, file_extension,
+			file_size_bytes, sha256, upload_status, processing_status, deletion_status,
+			completed_at, created_at, updated_at
+		FROM documents
+		WHERE user_id = $1 AND deletion_status = 'active'
+		ORDER BY created_at DESC`
+
+	rows, err := r.pool.Query(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list documents for user %s: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var documents []*Document
+	for rows.Next() {
+		document, err := scanDocument(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan document: %w", err)
+		}
+		documents = append(documents, document)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate documents: %w", err)
+	}
+
+	return documents, nil
+}
+
 // maxMIMETypeLength and maxFileExtensionLength mirror the VARCHAR widths of mime_type and file_extension.
 const (
 	maxMIMETypeLength      = 127

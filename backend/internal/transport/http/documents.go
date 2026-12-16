@@ -58,6 +58,7 @@ func (d documentDependencies) mountDocumentRoutes(routes *gin.RouterGroup, authe
 
 	documentRoutes := routes.Group("/documents", requireAuth(authenticator))
 	documentRoutes.POST("", handlers.create)
+	documentRoutes.GET("", handlers.list)
 	documentRoutes.GET("/:id", handlers.read)
 }
 
@@ -67,6 +68,7 @@ type documentRepository interface {
 	CompleteUpload(ctx context.Context, userID, documentID uuid.UUID, fileSizeBytes int64, digest string, complete documents.CompleteUploadFunc) (bool, error)
 	MarkFailed(ctx context.Context, userID, documentID uuid.UUID) (bool, error)
 	GetByID(ctx context.Context, userID, documentID uuid.UUID) (*documents.Document, error)
+	ListByUser(ctx context.Context, userID uuid.UUID) ([]*documents.Document, error)
 }
 
 // jobQueue is the slice of the jobs repository the upload flow needs, so the flow can be exercised without a database.
@@ -145,6 +147,11 @@ func (s documentService) enqueueProcessing(document *documents.Document) documen
 // Get returns the stored document with id when it belongs to userID, and documents.ErrNotFound otherwise.
 func (s documentService) Get(ctx context.Context, userID, documentID uuid.UUID) (*documents.Document, error) {
 	return s.repository.GetByID(ctx, userID, documentID)
+}
+
+// List returns all documents belonging to userID with deletion_status = 'active', ordered newest first.
+func (s documentService) List(ctx context.Context, userID uuid.UUID) ([]*documents.Document, error) {
+	return s.repository.ListByUser(ctx, userID)
 }
 
 // stream writes the inspected content straight into the store, hashing every byte as it passes, and returns the digest and the number of bytes stored.
@@ -295,6 +302,28 @@ func (h documentHandlers) read(c *gin.Context) {
 	c.JSON(http.StatusOK, newDocumentView(document))
 }
 
+// list answers the owner's documents with deletion_status = 'active', ordered newest first.
+func (h documentHandlers) list(c *gin.Context) {
+	userID, ok := currentUserID(c)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	listed, err := h.service.List(c.Request.Context(), userID)
+	if err != nil {
+		writeDocumentFailure(c, h.logger, err)
+		return
+	}
+
+	views := make([]documentView, len(listed))
+	for i, document := range listed {
+		views[i] = newDocumentView(document)
+	}
+
+	c.JSON(http.StatusOK, gin.H{"documents": views})
+}
+
 // writeDocumentFailure answers a document failure with its documented status code and no internal detail, and keeps the failure an operator has to see in the log line.
 func writeDocumentFailure(c *gin.Context, logger *slog.Logger, err error) {
 	switch {
@@ -363,17 +392,18 @@ func currentUserID(c *gin.Context) (uuid.UUID, bool) {
 
 // documentView is the document metadata an owner may read; the opaque storage key never leaves the server.
 type documentView struct {
-	ID               string    `json:"id"`
-	OriginalFilename string    `json:"original_filename"`
-	MIMEType         string    `json:"mime_type"`
-	FileExtension    string    `json:"file_extension"`
-	FileSizeBytes    int64     `json:"file_size_bytes"`
-	SHA256           string    `json:"sha256"`
-	UploadStatus     string    `json:"upload_status"`
-	ProcessingStatus string    `json:"processing_status"`
-	DeletionStatus   string    `json:"deletion_status"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID               string     `json:"id"`
+	OriginalFilename string     `json:"original_filename"`
+	MIMEType         string     `json:"mime_type"`
+	FileExtension    string     `json:"file_extension"`
+	FileSizeBytes    int64      `json:"file_size_bytes"`
+	SHA256           string     `json:"sha256"`
+	UploadStatus     string     `json:"upload_status"`
+	ProcessingStatus string     `json:"processing_status"`
+	DeletionStatus   string     `json:"deletion_status"`
+	CompletedAt      *time.Time `json:"completed_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // newDocumentView projects a stored document row onto the metadata its owner may read.
@@ -388,6 +418,7 @@ func newDocumentView(document *documents.Document) documentView {
 		UploadStatus:     document.UploadStatus,
 		ProcessingStatus: document.ProcessingStatus,
 		DeletionStatus:   document.DeletionStatus,
+		CompletedAt:      document.CompletedAt,
 		CreatedAt:        document.CreatedAt,
 		UpdatedAt:        document.UpdatedAt,
 	}
