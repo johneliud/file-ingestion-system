@@ -157,6 +157,22 @@ func (r *Repository) Renew(ctx context.Context, documentID, leaseToken uuid.UUID
 
 // Complete marks a claimed job completed when the caller still holds its lease, reporting whether the guarded write applied.
 func (r *Repository) Complete(ctx context.Context, documentID, leaseToken uuid.UUID) (bool, error) {
+	var applied bool
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		settled, err := r.CompleteInTx(ctx, tx, documentID, leaseToken)
+		applied = settled
+
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+
+	return applied, nil
+}
+
+// CompleteInTx marks a claimed job completed inside the caller's transaction, so a worker that commits a processed document settles its job in the same transaction; it reports whether the guarded write applied.
+func (r *Repository) CompleteInTx(ctx context.Context, tx pgx.Tx, documentID, leaseToken uuid.UUID) (bool, error) {
 	if err := validateLease(documentID, leaseToken); err != nil {
 		return false, err
 	}
@@ -167,7 +183,7 @@ func (r *Repository) Complete(ctx context.Context, documentID, leaseToken uuid.U
 	 WHERE j.document_id = $1 AND j.status = 'running' AND j.lease_token = $2
 	   AND EXISTS (SELECT 1 FROM documents d WHERE d.id = j.document_id AND d.deletion_status = 'active')`
 
-	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, leaseToken))
+	applied, err := affectedOne(tx.Exec(ctx, query, documentID, leaseToken))
 	if err != nil {
 		return false, fmt.Errorf("complete the processing job of document %s: %w", documentID, err)
 	}

@@ -3,8 +3,8 @@
 **Version:** 1.0
 **Project:** File Ingestion System  
 **PRD Reference:** [File Ingestion System PRD](PRD.md) (v1.0)  
-**Status:** M0–M3 completed; M4–M8 upcoming  
-**Last Updated:** 2026-12-12
+**Status:** M0–M4 completed; M5 planned; M6–M8 upcoming  
+**Last Updated:** 2026-12-13
 
 ---
 
@@ -26,8 +26,8 @@ Refer to the authoritative PRD v1.0 (`PRD.md`) for detailed product requirements
 | M1 | Backend Foundation | Completed |
 | M2 | Authentication & Account Management | Completed |
 | M3 | Document Uploads & Storage | Completed |
-| M4 | Document Text Extraction | Upcoming |
-| M5 | AI Summarization | Upcoming |
+| M4 | Document Text Extraction | Completed |
+| M5 | AI Summarization | Planned |
 | M6 | Frontend Document Experience | Upcoming |
 | M7 | Processing Lifecycle & Reliability | Upcoming |
 | M8 | Phase 1 Completion & Production Readiness | Upcoming |
@@ -91,8 +91,6 @@ Expected scope:
 
 Document lifecycle state follows the approved `upload_status`, `processing_status` and `deletion_status` separation in `docs/database-design-specification.md`.
 
-## 4. Upcoming Milestones
-
 ### M4 - Document Text Extraction
 
 **Objective:** Extract usable text from stored documents.
@@ -114,23 +112,37 @@ Expected scope:
 
 **Expected outcome:** Supported documents can be processed asynchronously into usable, traceable text.
 
+## 4. Upcoming Milestones
+
 ### M5 - AI Summarization
 
 **Objective:** Generate useful summaries from extracted document content.
 
-Expected scope:
-- OpenRouter integration through a backend provider interface.
-- Configurable AI model.
-- Structured summary output:
-  - Overview.
-  - Key points.
-  - Important details.
-- Input and output limits.
-- Bounded retries for transient failures.
-- AI usage and processing metadata.
-- Safe handling of untrusted document content in prompts.
+Supported formats:
+- PDF (uses M4 extraction output)
 
-**Expected outcome:** Extracted document content can be converted into structured summaries.
+Expected scope:
+- Hierarchical summarization: single-pass when content fits the model input budget; otherwise divide ordered chunks into sections, summarize each section, combine section summaries into a final structured summary.
+- OpenRouter integration through a backend provider interface.
+- Configurable AI model, request timeouts, and token budgets.
+- Structured summary output with a defined JSON schema:
+  - Document overview.
+  - Key points.
+  - Important findings.
+  - Conclusions.
+  - Notable details.
+- Application-level validation and normalization of AI output.
+- Token usage and provider metadata capture.
+- Bounded retries with backoff for transient failures (rate limits, temporary outages, network timeouts), distinguishing retryable from permanent failures (invalid credentials, unsupported models, invalid configuration).
+- Dedicated `document_summaries` table for final validated summaries (separate from `documents` and `document_contents`).
+- `summarization_runs` and `section_summaries` tables to persist intermediate work per processing job, enabling resume on retry.
+- Resume semantics: one summarization run per processing job; retries reuse the contiguous completed section prefix from the same run; a content fingerprint guards against reusing sections for different extracted content.
+- Failed regeneration never overwrites an existing successful summary.
+- Safe handling of untrusted document content in prompts.
+- Job lease and lifecycle invariants respected; retries do not create duplicate or partially completed summaries.
+- Successfully extracted content remains available after summarization failures.
+
+**Expected outcome:** Extracted document content can be converted into structured summaries asynchronously, with reliable retry and resume behavior.
 
 ### M6 - Frontend Document Experience
 

@@ -7,9 +7,12 @@ import (
 	"testing"
 	"time"
 
+	platformapp "github.com/johneliud/file-ingestion-system/backend/internal/app"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/database"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
+	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarization"
 )
 
 func TestNew(t *testing.T) {
@@ -27,6 +30,115 @@ func TestNew(t *testing.T) {
 	if err == nil {
 		t.Fatal("New() error = nil, want error")
 	}
+}
+
+// buildApplicationDependencies holds the logger and the lazily-connected pool a startup build runs over; no statement ever reaches the pool because a refused build fails before one does.
+func buildApplicationDependencies(t *testing.T) *platformapp.Dependencies {
+	t.Helper()
+
+	pool, err := database.NewPool(context.Background(), config.DatabaseConfig{
+		URL: "postgres://localhost/file_ingestion_test?sslmode=disable",
+	})
+	if err != nil {
+		t.Fatalf("database.NewPool() error = %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, &lockedBuffer{})
+	if err != nil {
+		t.Fatalf("platformlogger.New() error = %v", err)
+	}
+
+	return &platformapp.Dependencies{Logger: logger, Pool: pool}
+}
+
+// startupWorkerConfig is the configuration a valid worker startup carries, with the summarization settings the case replaces.
+func startupWorkerConfig() config.WorkerConfig {
+	return config.WorkerConfig{
+		Storage: config.StorageConfig{
+			Endpoint:       "127.0.0.1:9000",
+			AccessKey:      "minioadmin",
+			SecretKey:      "minioadmin",
+			Bucket:         "documents",
+			MaxUploadBytes: 25 * 1024 * 1024,
+		},
+		Extraction: config.ExtractionConfig{
+			Timeout:     30 * time.Second,
+			MaxPDFBytes: 25 * 1024 * 1024,
+			MaxPages:    1000,
+		},
+		Summarization: config.OpenRouterConfig{
+			APIKey:          "test-openrouter-key",
+			Model:           "test-model",
+			BaseURL:         "https://openrouter.example/api/v1",
+			Timeout:         time.Minute,
+			MaxInputTokens:  100000,
+			MaxOutputTokens: 2048,
+		},
+		Concurrency: 1,
+		Shared: config.SharedConfig{
+			Jobs: config.JobsConfig{
+				MaxAttempts:          3,
+				LeaseDuration:        2 * time.Minute,
+				LeaseRenewalInterval: 30 * time.Second,
+				FirstRetryDelay:      30 * time.Second,
+				SecondRetryDelay:     2 * time.Minute,
+			},
+		},
+	}
+}
+
+func TestBuildApplicationFailsWithoutValidSummarizationConfiguration(t *testing.T) {
+	valid := startupWorkerConfig()
+	missingKey := valid
+	missingKey.Summarization.APIKey = ""
+	blankModel := valid
+	blankModel.Summarization.Model = "   "
+	zeroTimeout := valid
+	zeroTimeout.Summarization.Timeout = 0
+	zeroInputTokens := valid
+	zeroInputTokens.Summarization.MaxInputTokens = 0
+	zeroOutputTokens := valid
+	zeroOutputTokens.Summarization.MaxOutputTokens = 0
+	relativeBaseURL := valid
+	relativeBaseURL.Summarization.BaseURL = "openrouter.example/api/v1"
+
+	cases := []struct {
+		name string
+		cfg  config.WorkerConfig
+	}{
+		{name: "missing api key", cfg: missingKey},
+		{name: "blank model", cfg: blankModel},
+		{name: "zero timeout", cfg: zeroTimeout},
+		{name: "zero input tokens", cfg: zeroInputTokens},
+		{name: "zero output tokens", cfg: zeroOutputTokens},
+		{name: "relative base url", cfg: relativeBaseURL},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := buildApplication(buildApplicationDependencies(t), testCase.cfg)
+			if err == nil {
+				t.Fatalf("buildApplication() error = nil, want the summarization configuration refused")
+			}
+			if !summarization.IsPermanent(err) || summarization.IsRetryable(err) {
+				t.Errorf("buildApplication() error = %v, want a permanent summarization failure", err)
+			}
+			if strings.Contains(err.Error(), valid.Summarization.APIKey) {
+				t.Errorf("error = %q, must not carry the api key", err)
+			}
+		})
+	}
+
+	t.Run("builds over a valid configuration", func(t *testing.T) {
+		application, err := buildApplication(buildApplicationDependencies(t), valid)
+		if err != nil {
+			t.Fatalf("buildApplication() error = %v, want the valid configuration accepted", err)
+		}
+		if application.pipeline == nil {
+			t.Error("pipeline = nil, want the worker assembled over the summarization collaborators")
+		}
+	})
 }
 
 func TestRunStopsAfterCancellation(t *testing.T) {
@@ -85,8 +197,8 @@ func TestRunProcessesEveryJobBeforeItStops(t *testing.T) {
 	if granted := f.jobs.grantedCount(); granted != queuedJobs {
 		t.Errorf("jobs handed out = %d, want every queued job handed out exactly once", granted)
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != queuedJobs {
-		t.Errorf("Complete() calls = %d, want every claimed job settled", len(completes))
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != queuedJobs {
+		t.Errorf("Complete() calls = %d, want every claimed job settled", len(completions))
 	}
 }
 
@@ -130,8 +242,8 @@ func TestRunKeepsWorkingAfterAClaimFailure(t *testing.T) {
 		t.Fatal("application did not stop after a claim failure")
 	}
 
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %d, want no job settled while every claim fails", len(completes))
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %d, want no job settled while every claim fails", len(completions))
 	}
 }
 
@@ -162,8 +274,8 @@ func TestRunOnceRunsOneClaimedJobAndStopsThere(t *testing.T) {
 	if saves := f.contents.saved(); len(saves) != 1 {
 		t.Errorf("Save() calls = %d, want exactly one result stored for the one pass", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 1 {
-		t.Errorf("Complete() calls = %d, want the one claimed job settled", len(completes))
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 1 {
+		t.Errorf("Complete() calls = %d, want the one claimed job settled", len(completions))
 	}
 }
 

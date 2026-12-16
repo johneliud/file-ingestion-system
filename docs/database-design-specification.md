@@ -5,7 +5,7 @@
 **Status:** Approved design baseline  
 **Database:** PostgreSQL  
 **Migration tool:** Goose  
-**Last updated:** 2026-12-12  
+**Last updated:** 2026-12-13  
 **Companion documents:** `PRD.md` (product requirements, v1.0), `phase-one-roadmap.md` (Phase 1 milestone plan, v1.0)
 
 ---
@@ -48,7 +48,7 @@ The API and worker processes maintain their own independently configured connect
 
 ## 3. Database overview
 
-The database initially consisted of six tables; forward migration `00004_extraction_content_chunks.sql` adds `document_content_chunks`.
+The database initially consisted of six tables; forward migration `00004_extraction_content_chunks.sql` adds `document_content_chunks`. M5 adds three tables for summarization.
 
 | Table | Responsibility |
 |---|---|
@@ -59,6 +59,9 @@ The database initially consisted of six tables; forward migration `00004_extract
 | `document_content_chunks` | Ordered extraction text chunks, one row per chunk |
 | `processing_jobs` | Durable asynchronous document-processing jobs |
 | `document_cleanup_jobs` | Durable document-storage cleanup jobs |
+| `document_summaries` | Final validated structured summary per document |
+| `summarization_runs` | One run per processing job; tracks attempt, status, content fingerprint |
+| `section_summaries` | Intermediate section summaries per run, one row per section |
 
 The `documents` table carries three independent lifecycle columns: `upload_status`, `processing_status` and `deletion_status`. Each lifecycle is tracked separately, and deletion is never represented as a value in an upload or processing status column.
 
@@ -72,6 +75,10 @@ The `documents` table carries three independent lifecycle columns: `upload_statu
 | `documents` | `document_content_chunks` | One-to-many |
 | `documents` | `processing_jobs` | One-to-one |
 | `documents` | `document_cleanup_jobs` | One-to-zero-or-one |
+| `documents` | `document_summaries` | One-to-zero-or-one |
+| `documents` | `summarization_runs` | One-to-many |
+| `processing_jobs` | `summarization_runs` | One-to-one |
+| `summarization_runs` | `section_summaries` | One-to-many |
 
 Every foreign key uses `ON DELETE RESTRICT`.
 
@@ -480,14 +487,16 @@ The success transaction must:
 2. Verify that `deletion_status` is `active`.
 3. Verify the worker's lease token.
 4. Save the extraction content at extraction completion: the extraction result and its chunks, as one transactional replacement.
-5. Set `processing_status` to `completed`.
-6. Set `completed_at`.
-7. Mark the job completed.
-8. Enforce five-document retention.
-9. Create cleanup jobs for documents that exceed retention.
-10. Commit atomically.
+5. Save the summarization result: upsert the `document_summaries` row with the validated structured summary, provider, model, token usage, generation duration, and `status = 'completed'`.
+6. Set `processing_status` to `completed`.
+7. Set `completed_at`.
+8. Mark the job completed.
+9. Mark the summarization run `completed`.
+10. Enforce five-document retention.
+11. Create cleanup jobs for documents that exceed retention.
+12. Commit atomically.
 
-Step 4 is implemented in M4. Saving the summary, and the steps that set `processing_status` to `completed` and set `completed_at`, arrive with M5 summarisation. Until then, a document whose extraction succeeds keeps `processing_status = 'extracting'`, because summarisation is not implemented yet. `completed` and `completed_at` keep their documented meaning: they are set only after both extraction and summarisation succeed.
+Step 4 is implemented in M4. Steps 5 and 9 arrive with M5 summarisation. Until then, a document whose extraction succeeds keeps `processing_status = 'extracting'`, because summarisation is not implemented yet. `completed` and `completed_at` keep their documented meaning: they are set only after both extraction and summarisation succeed.
 
 **Failure**
 
@@ -560,16 +569,123 @@ Cleanup jobs have no maximum attempt count.
 3. Delete the original object from MinIO or S3 outside the database transaction.
 4. Start a new database transaction.
 5. Lock the cleanup job and verify the lease token.
-6. Delete `document_content_chunks`.
-7. Delete `document_contents`.
-8. Delete `processing_jobs`.
-9. Delete `document_cleanup_jobs`.
-10. Delete `documents`.
-11. Commit.
+6. Delete `section_summaries` for the document's summarization runs.
+7. Delete `summarization_runs` for the document.
+8. Delete `document_summaries` for the document.
+9. Delete `document_content_chunks`.
+10. Delete `document_contents`.
+11. Delete `processing_jobs`.
+12. Delete `document_cleanup_jobs`.
+13. Delete `documents`.
+14. Commit.
 
 If object deletion fails, the document remains in `deletion_status = 'deleting'` and cleanup is retried. Its `upload_status` and `processing_status` are not modified.
 
 If the database transaction fails after object deletion, the cleanup job remains available for recovery. An already-absent object is treated as successfully deleted.
+
+---
+
+## 4.7 document_summaries
+
+Stores the final validated structured summary for a document, separate from extraction content and processing jobs.
+
+There is at most one summary per document. A failed regeneration never overwrites an existing successful summary.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `document_id` | UUID | No | None | Primary key and FK to `documents.id` |
+| `summary_jsonb` | JSONB | No | None | Validated structured summary: overview, key_points, important_findings, conclusions, notable_details |
+| `provider` | VARCHAR(64) | No | None | Provider identifier, e.g., `openrouter` |
+| `model` | VARCHAR(128) | No | None | Model name used for generation |
+| `input_tokens` | INTEGER | Yes | NULL | Input tokens consumed |
+| `output_tokens` | INTEGER | Yes | NULL | Output tokens generated |
+| `total_tokens` | INTEGER | Yes | NULL | Total tokens (input + output) |
+| `generation_duration_ms` | BIGINT | No | None | Total generation duration in milliseconds |
+| `status` | VARCHAR(20) | No | None | CHECK `status IN ('completed', 'failed')` |
+| `error_message` | TEXT | Yes | NULL | Error if status is failed |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+| `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
+
+**Constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (document_id)` |
+| Document relationship | FK `document_id` references `documents(id)` ON DELETE RESTRICT |
+| Status | CHECK `status IN ('completed', 'failed')` |
+
+**Structured summary JSONB schema (application-validated)**
+
+```json
+{
+  "overview": "string",
+  "key_points": ["string"],
+  "important_findings": ["string"],
+  "conclusions": ["string"],
+  "notable_details": ["string"]
+}
+```
+
+All fields are required. Arrays may be empty but must be present. Application-level validation normalizes whitespace, drops blank entries, and deduplicates entries before persistence, and enforces a maximum of 100 entries per array field, counted after normalization.
+
+## 4.8 summarization_runs
+
+Tracks one summarization attempt per processing job. Retries resume the same run, reusing its contiguous completed section prefix when the content fingerprint matches.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `id` | UUID | No | `gen_random_uuid()` | Primary key |
+| `document_id` | UUID | No | None | FK to `documents.id` |
+| `processing_job_id` | UUID | No | None | Unique FK to `processing_jobs.id`; one run per job |
+| `attempt` | INTEGER | No | None | Processing job attempt number this run belongs to |
+| `status` | VARCHAR(20) | No | `running` | CHECK `status IN ('running', 'completed', 'failed')` |
+| `content_fingerprint` | TEXT | No | None | Hash of ordered chunk texts to detect content changes across retries |
+| `started_at` | TIMESTAMPTZ | No | `now()` | Run start timestamp |
+| `completed_at` | TIMESTAMPTZ | Yes | NULL | Run completion timestamp |
+| `error_message` | TEXT | Yes | NULL | Error if status is failed |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+| `updated_at` | TIMESTAMPTZ | No | `now()` | Updated by application code |
+
+**Indexes and constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (id)` |
+| Document relationship | FK `document_id` references `documents(id)` ON DELETE RESTRICT |
+| Job relationship | FK `processing_job_id` references `processing_jobs(id)` ON DELETE RESTRICT |
+| Job uniqueness | UNIQUE `processing_job_id` |
+| Status | CHECK `status IN ('running', 'completed', 'failed')` |
+| Attempt boundary | CHECK `attempt >= 1` |
+
+**Content fingerprint**
+
+The content fingerprint is a hash (e.g., SHA-256 hex) of the concatenated chunk texts in `chunk_index` order, computed when the run is created. If a retry loads chunks with a different fingerprint, the run's existing sections are discarded and summarization restarts cleanly.
+
+## 4.9 section_summaries
+
+Stores intermediate section summaries for a summarization run, one row per section, in order.
+
+| Column | PostgreSQL type | Nullable | Default | Constraints / notes |
+|---|---|---|---|---|
+| `id` | UUID | No | `gen_random_uuid()` | Primary key |
+| `summarization_run_id` | UUID | No | None | FK to `summarization_runs.id` |
+| `section_index` | INTEGER | No | None | One-based position of the section in processing order |
+| `source_chunk_indices` | INTEGER[] | No | None | Indices of `document_content_chunks.chunk_index` covered by this section |
+| `summary_text` | TEXT | No | None | Summary text for this section |
+| `input_tokens` | INTEGER | Yes | NULL | Input tokens for this section's provider call |
+| `output_tokens` | INTEGER | Yes | NULL | Output tokens for this section's provider call |
+| `created_at` | TIMESTAMPTZ | No | `now()` | Creation timestamp |
+
+**Indexes and constraints**
+
+| Name / purpose | Definition |
+|---|---|
+| Primary key | `PRIMARY KEY (id)` |
+| Run relationship | FK `summarization_run_id` references `summarization_runs(id)` ON DELETE RESTRICT |
+| Section uniqueness | UNIQUE `(summarization_run_id, section_index)` |
+| Section index | CHECK `section_index >= 1` |
+
+Sections are appended only as the next contiguous `section_index` for the run. Out-of-order or duplicate appends are rejected. Sections load ordered by `section_index`.
 
 ---
 
@@ -597,12 +713,13 @@ When a document completes:
 3. Verify that `deletion_status` is `active`.
 4. Verify that the worker holds the valid lease token.
 5. Save the extraction content.
-6. Set the document's `processing_status` and the job status to `completed`.
-7. Set `completed_at`.
-8. Identify completed documents exceeding the retention limit.
-9. Set excess documents' `deletion_status` to `deleting`.
-10. Create cleanup jobs in the same transaction.
-11. Commit.
+6. Save the summarization result (upsert `document_summaries`).
+7. Set the document's `processing_status` and the job status to `completed`.
+8. Set `completed_at`.
+9. Identify completed documents exceeding the retention limit.
+10. Set excess documents' `deletion_status` to `deleting`.
+11. Create cleanup jobs in the same transaction.
+12. Commit.
 
 The user-row lock serialises concurrent completion transactions so the retention limit cannot be exceeded.
 
@@ -708,6 +825,10 @@ Application code, queries and tests that reference `documents.status` must be up
 
 `00004_extraction_content_chunks.sql` reshapes extraction content storage per the approved M4 design: `document_contents` keeps one row per document and carries the extraction metadata, and `document_content_chunks` stores the ordered chunks. The `Down` section restores the previous shape and is intended for development rollback only.
 
+## 7.3 Summarization storage
+
+Forward migration `00005_summarization_tables.sql` adds `document_summaries`, `summarization_runs`, and `section_summaries` per the approved M5 design. The `Down` section drops the three tables and is intended for development rollback only.
+
 ---
 
 # 8. PostgreSQL connection management
@@ -777,7 +898,6 @@ The following details are not fully specified and must not be silently invented.
 | Item | Outstanding detail |
 |---|---|
 | AI acknowledgement columns | Confirm exact SQL types and constraints |
-| Source-reference JSONB | Final versioned JSON structure, decided with the M5 summary storage |
 | Session cleanup | Exact batch size |
 | Database pool sizing | Deployment-specific pool limits |
 | Job notification | Exact `LISTEN/NOTIFY` implementation |
@@ -809,5 +929,7 @@ No agent may silently treat an implementation preference as an approved database
 | 1.0 | December 2026 | Initial approved baseline |
 | 1.0 | 2026-12-10 | Replaced `documents.status` with `upload_status`, `processing_status` and `deletion_status`, keeping deletion independent of both status columns (project-owner approved; aligns the schema with the PRD Phase 1 state separation) |
 | 1.0 | 2026-12-12 | Reshaped extraction content storage: `document_contents` now holds one extraction-only result per document with extraction metadata, and the new `document_content_chunks` table stores the ordered chunks, so extraction results are stored independently of summarisation (project-owner approved for M4) |
+| 1.0 | 2026-12-13 | Added M5 summarization tables: `document_summaries`, `summarization_runs`, `section_summaries`; updated processing completion, cleanup lifecycle, and outstanding decisions (project-owner approved for M5) |
+| 1.0 | 2026-12-13 | Confirmed the maximum of 100 entries per structured summary array field, counted after normalization (project-owner approved for M5) |
 
 **End of specification.**

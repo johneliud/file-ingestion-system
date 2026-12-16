@@ -20,6 +20,9 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/extraction"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarization"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarizer"
 )
 
 // These are the identifiers the claimed job of every case carries.
@@ -28,6 +31,7 @@ var (
 	testUserID     = uuid.MustParse("33333333-3333-3333-3333-333333333333")
 	testJobID      = uuid.MustParse("11111111-1111-1111-1111-111111111111")
 	testLeaseToken = uuid.MustParse("44444444-4444-4444-4444-444444444444")
+	testRunID      = uuid.MustParse("55555555-5555-5555-5555-555555555555")
 )
 
 const (
@@ -70,27 +74,43 @@ func twoPageResult() extraction.Result {
 
 // fixture holds the fakes one case configures, the pipeline under test and the log it wrote.
 type fixture struct {
-	jobs      *fakeJobQueue
-	documents *fakeDocumentRepository
-	contents  *fakeContentRepository
-	store     *fakeObjectStore
-	engine    *fakeEngine
-	logs      *lockedBuffer
-	logger    *slog.Logger
-	pipeline  *pipeline
+	jobs          *fakeJobQueue
+	documents     *fakeDocumentRepository
+	contents      *fakeContentRepository
+	store         *fakeObjectStore
+	engine        *fakeEngine
+	summarization *fakeSummarization
+	logs          *lockedBuffer
+	logger        *slog.Logger
+	pipeline      *pipeline
+	order         *callOrder
+}
+
+// fakeSummarization holds the three summarization fakes one case configures together.
+type fakeSummarization struct {
+	engine      *fakeSummarizationEngine
+	runs        *fakeRunStore
+	completions *fakeCompletionStore
 }
 
 // newFixture builds a pipeline whose collaborators report a successful run until a case reconfigures them.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
+	order := &callOrder{}
 	f := &fixture{
-		jobs:      &fakeJobQueue{renewApplied: true, completeApplied: true},
-		documents: &fakeDocumentRepository{markExtractingApplied: true, document: activeDocument()},
-		contents:  &fakeContentRepository{},
-		store:     &fakeObjectStore{content: []byte(testStoredDocument)},
+		jobs:      &fakeJobQueue{renewApplied: true},
+		documents: &fakeDocumentRepository{markExtractingApplied: true, markSummarizingApplied: true, document: activeDocument(), order: order},
+		contents:  &fakeContentRepository{result: extractedContent()},
+		store:     &fakeObjectStore{content: []byte(testStoredDocument), order: order},
 		engine:    &fakeEngine{result: twoPageResult()},
-		logs:      &lockedBuffer{},
+		summarization: &fakeSummarization{
+			engine:      &fakeSummarizationEngine{result: summarizedDocument()},
+			runs:        &fakeRunStore{run: storedRun()},
+			completions: &fakeCompletionStore{applied: true},
+		},
+		logs:  &lockedBuffer{},
+		order: order,
 	}
 
 	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, f.logs)
@@ -100,6 +120,11 @@ func newFixture(t *testing.T) *fixture {
 	f.logger = logger
 
 	extractionPipeline, err := newPipeline(logger, f.jobs, f.documents, f.contents, f.store, f.engine,
+		summarizationStage{
+			engine:      f.summarization.engine,
+			runs:        f.summarization.runs,
+			completions: f.summarization.completions,
+		},
 		extraction.Limits{MaxBytes: testMaxBytes, MaxPages: testMaxPages}, testExtractionTimeout, testRenewalInterval)
 	if err != nil {
 		t.Fatalf("newPipeline() error = %v", err)
@@ -117,6 +142,59 @@ func (f *fixture) run(ctx context.Context) {
 // activeDocument is the document a claim found in the extraction stage.
 func activeDocument() *documents.Document {
 	return &documents.Document{ID: testDocumentID, UserID: testUserID, DeletionStatus: "active"}
+}
+
+// extractedContent is the stored extraction result the summarization reads back.
+func extractedContent() *contents.Result {
+	firstPage := pageNumber(1)
+	secondPage := pageNumber(2)
+
+	return &contents.Result{
+		DocumentID: testDocumentID,
+		Extractor:  "pdf",
+		PageCount:  2,
+		ChunkCount: 2,
+		Chunks: []contents.Chunk{
+			{Index: 1, PageNumber: firstPage, Text: testExtractedFirstPage, CharacterCount: len(testExtractedFirstPage)},
+			{Index: 2, PageNumber: secondPage, Text: testExtractedSecondPage},
+		},
+	}
+}
+
+// storedRun is the summarization run the engine loads for the job.
+func storedRun() *summaries.Run {
+	return &summaries.Run{
+		ID:                 testRunID,
+		DocumentID:         testDocumentID,
+		ProcessingJobID:    testJobID,
+		Attempt:            1,
+		Status:             "running",
+		ContentFingerprint: "fingerprint",
+	}
+}
+
+// summarizedDocument is the validated result one successful attempt reports.
+func summarizedDocument() summarizer.Result {
+	inputTokens := int32(120)
+	outputTokens := int32(48)
+	totalTokens := int32(168)
+
+	return summarizer.Result{
+		RunID:        testRunID,
+		Model:        "provider-model",
+		InputTokens:  &inputTokens,
+		OutputTokens: &outputTokens,
+		TotalTokens:  &totalTokens,
+		DurationMs:   17,
+		Sections:     1,
+		Summary: summaries.StructuredSummary{
+			Overview:          "overview",
+			KeyPoints:         []string{"point"},
+			ImportantFindings: []string{"finding"},
+			Conclusions:       []string{"conclusion"},
+			NotableDetails:    []string{"detail"},
+		},
+	}
 }
 
 // pageNumber returns the page number a paged format reports.
@@ -163,12 +241,25 @@ func TestRunStoresTheExtractedResultAndCompletesTheJob(t *testing.T) {
 		}
 	}
 
-	completes := f.jobs.recordedCompletes()
-	if len(completes) != 1 || completes[0].leaseToken != testLeaseToken {
-		t.Errorf("Complete() calls = %+v, want one under the lease the claim assigned", completes)
+	completions := f.summarization.completions.recordedCompletions()
+	if len(completions) != 1 {
+		t.Fatalf("Complete() calls = %d, want one under the lease the claim assigned", len(completions))
 	}
-	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
-		t.Errorf("Fail() calls = %d, want none for a successful run", len(failures))
+	completion := completions[0]
+	if completion.job.LeaseToken != testLeaseToken {
+		t.Errorf("Complete() lease token = %s, want the one the claim assigned", completion.job.LeaseToken)
+	}
+	if completion.provider != summarization.ProviderName {
+		t.Errorf("Complete() provider = %q, want %q", completion.provider, summarization.ProviderName)
+	}
+	if completion.result.RunID != testRunID || completion.result.Model != "provider-model" {
+		t.Errorf("Complete() result = (%s, %s), want the run and model the engine reported", completion.result.RunID, completion.result.Model)
+	}
+	if f.jobs.recordedFailures() != nil {
+		t.Error("Fail() was called, want a successful run to settle nothing as failed")
+	}
+	if summaries := f.summarization.engine.recordedRequests(); len(summaries) != 1 {
+		t.Fatalf("Summarize() calls = %d, want one summarization attempt", len(summaries))
 	}
 	if keys := f.store.requestedKeys(); len(keys) != 1 || keys[0] != claimedJob().StorageKey {
 		t.Errorf("Get() keys = %v, want the storage key of the claimed job", keys)
@@ -191,14 +282,21 @@ func TestRunStoresTheExtractedResultAndCompletesTheJob(t *testing.T) {
 	if marks := f.documents.markedExtracting(); len(marks) != 1 {
 		t.Errorf("MarkExtracting() calls = %d, want the extraction stage entered once", len(marks))
 	}
+	if marks := f.documents.markedSummarizing(); len(marks) != 1 {
+		t.Errorf("MarkSummarizing() calls = %d, want the summarization stage entered once", len(marks))
+	}
 	if f.documents.confirmations() < 1 {
 		t.Error("the document was never re-read before its result was stored")
 	}
 }
 
-func TestRunStoresATextFreeResultAsZeroChunks(t *testing.T) {
+func TestRunFailsATextFreeDocumentPermanently(t *testing.T) {
 	f := newFixture(t)
 	f.engine.result = extraction.Result{}
+	// An attempt that never reached the provider records no run, so the failure path settles no run.
+	f.summarization.runs.run = nil
+	// The engine refuses content that carries no text, because no summary can be produced from it and no retry changes that.
+	f.summarization.engine.err = fmt.Errorf("summarize document %s: %w", testDocumentID, summarizer.ErrEmptyContent)
 	f.run(context.Background())
 
 	saves := f.contents.saved()
@@ -208,11 +306,19 @@ func TestRunStoresATextFreeResultAsZeroChunks(t *testing.T) {
 	if len(saves[0].params.Chunks) != 0 {
 		t.Errorf("Save() chunks = %+v, want none for a text-free document", saves[0].params.Chunks)
 	}
-	if len(f.jobs.recordedCompletes()) != 1 {
-		t.Error("Complete() was not called, want a text-free document to complete")
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %d, want no summary committed for a text-free document", len(completions))
 	}
-	if len(f.jobs.recordedFailures()) != 0 {
-		t.Error("Fail() was called, want a text-free document to complete successfully")
+	failures := f.jobs.recordedFailures()
+	if len(failures) != 1 {
+		t.Fatalf("Fail() calls = %d, want the empty content reported once", len(failures))
+	}
+	if !errors.Is(failures[0].cause, summarizer.ErrEmptyContent) {
+		t.Errorf("Fail() cause = %v, want the empty content reported", failures[0].cause)
+	}
+	// No run is recorded for an attempt that never reached the provider, so there is no run to settle.
+	if settled := f.summarization.runs.recordedFailures(); len(settled) != 0 {
+		t.Errorf("run Fail() calls = %d, want no run settled for an attempt that recorded none", len(settled))
 	}
 }
 
@@ -224,8 +330,11 @@ func TestRunRecordsAnExtractionFailureAndLeavesTheResultUnwritten(t *testing.T) 
 	if saves := f.contents.saved(); len(saves) != 0 {
 		t.Errorf("Save() calls = %d, want none for a malformed document", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %+v, want none for a malformed document", completes)
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %+v, want nothing settled for a malformed document", completions)
+	}
+	if attempts := f.summarization.engine.recordedRequests(); len(attempts) != 0 {
+		t.Errorf("Summarize() calls = %d, want no summarization attempt for a malformed document", len(attempts))
 	}
 	failures := f.jobs.recordedFailures()
 	if len(failures) != 1 {
@@ -251,8 +360,8 @@ func TestRunReportsAnUnsupportedFormatAsAJobError(t *testing.T) {
 	if len(failures) != 1 || !errors.Is(failures[0].cause, extraction.ErrUnsupportedFormat) {
 		t.Errorf("Fail() calls = %+v, want the unsupported format recorded once", failures)
 	}
-	if len(f.jobs.recordedCompletes()) != 0 {
-		t.Error("Complete() was called, want no job completed for a format no extractor reads")
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Error("Complete() was called, want no summary committed for a format no extractor reads")
 	}
 }
 
@@ -271,8 +380,8 @@ func TestRunRejectsAnOversizeDocumentBeforeItExtracts(t *testing.T) {
 	if len(failures) != 1 || !errors.Is(failures[0].cause, extraction.ErrSizeExceeded) {
 		t.Errorf("Fail() calls = %+v, want the size limit reported once", failures)
 	}
-	if len(f.jobs.recordedCompletes()) != 0 {
-		t.Error("Complete() was called, want no job completed for an oversize document")
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Error("Complete() was called, want no summary committed for an oversize document")
 	}
 }
 
@@ -291,8 +400,31 @@ func TestRunRecordsAStorageFailureAsAJobError(t *testing.T) {
 	if !strings.Contains(failures[0].cause.Error(), f.store.err.Error()) {
 		t.Errorf("Fail() cause = %v, want the storage failure reported", failures[0].cause)
 	}
-	if len(f.jobs.recordedCompletes()) != 0 {
-		t.Error("Complete() was called, want no job completed when the object cannot be read")
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Error("Complete() was called, want no summary committed when the object cannot be read")
+	}
+}
+
+func TestRunEntersTheExtractionStageBeforeItReadsTheStoredObject(t *testing.T) {
+	f := newFixture(t)
+	f.store.err = errors.New("the object store refused the read")
+	f.run(context.Background())
+
+	// The attempt enters the extraction stage first, so a failure the read reports starts from extracting rather than from the pending placeholder.
+	if order := f.order.recorded(); len(order) != 2 || order[0] != callMarkExtracting || order[1] != callGetObject {
+		t.Errorf("call order = %v, want (MarkExtracting, Get) so the extraction stage opens before the stored object is read", order)
+	}
+	if marks := f.documents.markedExtracting(); len(marks) != 1 {
+		t.Errorf("MarkExtracting() calls = %d, want the extraction stage entered once before the object is read", len(marks))
+	}
+	if keys := f.store.requestedKeys(); len(keys) != 1 {
+		t.Errorf("Get() keys = %v, want the stored document read once", keys)
+	}
+	if saves := f.contents.saved(); len(saves) != 0 {
+		t.Errorf("Save() calls = %d, want no result for an unread document", len(saves))
+	}
+	if marks := f.documents.markedSummarizing(); len(marks) != 0 {
+		t.Errorf("MarkSummarizing() calls = %d, want the summarization stage left unreached", len(marks))
 	}
 }
 
@@ -305,8 +437,8 @@ func TestRunLeavesNoResultWhenTheContextIsAlreadyCancelled(t *testing.T) {
 	if saves := f.contents.saved(); len(saves) != 0 {
 		t.Errorf("Save() calls = %d, want no partial result for a cancelled job", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %+v, want no completed job after a cancellation", completes)
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %+v, want no summary committed after a cancellation", completions)
 	}
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the cancelled job left for the recovery pass", len(failures))
@@ -348,8 +480,8 @@ func TestRunLeavesNoResultWhenTheContextIsCancelledDuringExtraction(t *testing.T
 	if saves := f.contents.saved(); len(saves) != 0 {
 		t.Errorf("Save() calls = %d, want no partial result for a cancelled extraction", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %+v, want no completed job after a cancellation", completes)
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %+v, want no summary committed after a cancellation", completions)
 	}
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the cancelled job left for the recovery pass", len(failures))
@@ -369,8 +501,8 @@ func TestRunRecordsARetryableFailureWhenTheExtractionExceedsItsTimeout(t *testin
 	if saves := f.contents.saved(); len(saves) != 0 {
 		t.Errorf("Save() calls = %d, want no result for a timed-out extraction", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %+v, want no completed job after a timeout", completes)
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %+v, want no summary committed after a timeout", completions)
 	}
 	failures := f.jobs.recordedFailures()
 	if len(failures) != 1 {
@@ -397,8 +529,8 @@ func TestRunAbandonsAJobWhoseLeaseMovedOn(t *testing.T) {
 	if saves := f.contents.saved(); len(saves) != 0 {
 		t.Errorf("Save() calls = %d, want nothing committed after the lease was lost", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %+v, want nothing settled after the lease was lost", completes)
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %+v, want nothing settled after the lease was lost", completions)
 	}
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the unsettlable job abandoned", len(failures))
@@ -416,8 +548,8 @@ func TestRunLeavesADocumentThatStoppedBeingEligible(t *testing.T) {
 	if saves := f.contents.saved(); len(saves) != 0 {
 		t.Errorf("Save() calls = %d, want nothing committed for an ineligible document", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %+v, want nothing settled for an ineligible document", completes)
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %+v, want nothing settled for an ineligible document", completions)
 	}
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want an ineligible document left untroubled", len(failures))
@@ -435,27 +567,203 @@ func TestRunCommitsNothingForADocumentThatEnteredDeletion(t *testing.T) {
 	if saves := f.contents.saved(); len(saves) != 0 {
 		t.Errorf("Save() calls = %d, want no result committed for a document under deletion", len(saves))
 	}
-	if completes := f.jobs.recordedCompletes(); len(completes) != 0 {
-		t.Errorf("Complete() calls = %+v, want no job completed for a document under deletion", completes)
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %+v, want nothing settled for a document under deletion", completions)
 	}
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want a document under deletion left untroubled", len(failures))
 	}
 }
 
-func TestRunAbandonsAJobWhoseResultCannotBeCommitted(t *testing.T) {
+func TestRunAbandonsAJobWhoseSummaryCannotBeCommitted(t *testing.T) {
 	f := newFixture(t)
-	f.jobs.completeApplied = false
+	// The guarded writes of the completion transaction did not apply, the way they do not for a lease that moved on.
+	f.summarization.completions.applied = false
 	f.run(context.Background())
 
 	if saves := f.contents.saved(); len(saves) != 1 {
 		t.Fatalf("Save() calls = %d, want the extraction stored once", len(saves))
+	}
+	if attempts := f.summarization.engine.recordedRequests(); len(attempts) != 1 {
+		t.Errorf("Summarize() calls = %d, want the summarization attempt that could not be committed", len(attempts))
 	}
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the unsettled job left for the recovery pass", len(failures))
 	}
 	if !strings.Contains(f.logs.String(), "abandoned") {
 		t.Errorf("logs = %q, want the unsettled commit reported", f.logs.String())
+	}
+}
+
+func TestRunLeavesTheRunRunningForAResumeAfterARetryableFailure(t *testing.T) {
+	f := newFixture(t)
+	// The provider rate limited the call, so the next attempt resumes the run and its sections.
+	f.summarization.engine.err = fmt.Errorf("summarize section 1 of 1 of document %s: %w (%w)",
+		testDocumentID, summarization.ErrRateLimited, summarization.ErrRetryable)
+	f.run(context.Background())
+
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %d, want nothing committed for a retryable failure", len(completions))
+	}
+	failures := f.jobs.recordedFailures()
+	if len(failures) != 1 {
+		t.Fatalf("Fail() calls = %d, want the retryable failure recorded once", len(failures))
+	}
+	if !summarization.IsRetryable(failures[0].cause) {
+		t.Errorf("Fail() cause = %v, want the retryable failure reported", failures[0].cause)
+	}
+	if !strings.Contains(f.logs.String(), "error_class=retryable") {
+		t.Errorf("logs = %q, want the retryable failure class reported", f.logs.String())
+	}
+	// The run stays running, because its stored sections back the attempt that resumes them.
+	if settled := f.summarization.runs.recordedFailures(); len(settled) != 0 {
+		t.Errorf("run Fail() calls = %d, want the run left running for a resume", len(settled))
+	}
+}
+
+func TestRunSettlesTheRunFailedAfterAPermanentFailure(t *testing.T) {
+	f := newFixture(t)
+	// The provider answered outside the structured summary contract, so no retry of the same answer can succeed.
+	f.summarization.engine.err = fmt.Errorf("combine the sections of document %s: decode the provider answer: %w",
+		testDocumentID, summarizer.ErrInvalidOutput)
+	f.run(context.Background())
+
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %d, want nothing committed for a permanent failure", len(completions))
+	}
+	failures := f.jobs.recordedFailures()
+	if len(failures) != 1 {
+		t.Fatalf("Fail() calls = %d, want the permanent failure recorded once", len(failures))
+	}
+	if !errors.Is(failures[0].cause, summarizer.ErrInvalidOutput) {
+		t.Errorf("Fail() cause = %v, want the permanent failure reported", failures[0].cause)
+	}
+	settled := f.summarization.runs.recordedFailures()
+	if len(settled) != 1 {
+		t.Fatalf("run Fail() calls = %d, want the run settled failed once", len(settled))
+	}
+	if settled[0].runID != testRunID {
+		t.Errorf("run Fail() run id = %s, want the run of the job", settled[0].runID)
+	}
+	if !errors.Is(settled[0].cause, summarizer.ErrInvalidOutput) {
+		t.Errorf("run Fail() cause = %v, want the permanent failure recorded", settled[0].cause)
+	}
+	if !strings.Contains(f.logs.String(), "error_class=permanent") {
+		t.Errorf("logs = %q, want the permanent failure class reported", f.logs.String())
+	}
+}
+
+func TestRunLogsASummarizationRunThatCouldNotBeLoaded(t *testing.T) {
+	f := newFixture(t)
+	// The provider answered outside the structured summary contract, so the run is settled failed before the job.
+	f.summarization.engine.err = fmt.Errorf("combine the sections of document %s: decode the provider answer: %w",
+		testDocumentID, summarizer.ErrInvalidOutput)
+	// The run repository cannot answer the load, so there is no run to settle.
+	f.summarization.runs.loadErr = errors.New("the run repository refused the load")
+	f.run(context.Background())
+
+	if settled := f.summarization.runs.recordedFailures(); len(settled) != 0 {
+		t.Errorf("run Fail() calls = %d, want no run settled for a run that could not be loaded", len(settled))
+	}
+	failures := f.jobs.recordedFailures()
+	if len(failures) != 1 {
+		t.Fatalf("Fail() calls = %d, want the permanent failure recorded once", len(failures))
+	}
+	if !errors.Is(failures[0].cause, summarizer.ErrInvalidOutput) {
+		t.Errorf("Fail() cause = %v, want the permanent failure reported", failures[0].cause)
+	}
+	if !strings.Contains(f.logs.String(), "load the summarization run of the processing job failed") {
+		t.Errorf("logs = %q, want the unreadable run reported", f.logs.String())
+	}
+}
+
+func TestRunLogsASummarizationRunThatCouldNotBeSettled(t *testing.T) {
+	f := newFixture(t)
+	f.summarization.engine.err = fmt.Errorf("combine the sections of document %s: decode the provider answer: %w",
+		testDocumentID, summarizer.ErrInvalidOutput)
+	// The run repository refuses the settle, so the failure stays recorded on the job alone.
+	f.summarization.runs.failErr = errors.New("the run repository refused the settle")
+	f.run(context.Background())
+
+	settled := f.summarization.runs.recordedFailures()
+	if len(settled) != 1 {
+		t.Fatalf("run Fail() calls = %d, want the run settled failed once", len(settled))
+	}
+	if settled[0].runID != testRunID || !errors.Is(settled[0].cause, summarizer.ErrInvalidOutput) {
+		t.Errorf("run Fail() = (%s, %v), want the run and the permanent failure reported", settled[0].runID, settled[0].cause)
+	}
+	failures := f.jobs.recordedFailures()
+	if len(failures) != 1 {
+		t.Fatalf("Fail() calls = %d, want the permanent failure recorded once", len(failures))
+	}
+	if !strings.Contains(f.logs.String(), "settle the summarization run failed") {
+		t.Errorf("logs = %q, want the unsettled run reported", f.logs.String())
+	}
+}
+
+func TestLoadChunksReadsTheStoredResultAndMapsTheContentsSentinelsToAnUnavailableDocument(t *testing.T) {
+	f := newFixture(t)
+	job := claimedJob()
+
+	chunks, err := f.pipeline.loadChunks(context.Background(), job)
+	if err != nil {
+		t.Fatalf("loadChunks() error = %v", err)
+	}
+	if len(chunks) != 2 {
+		t.Fatalf("loadChunks() chunks = %d, want the two stored chunks", len(chunks))
+	}
+	if chunks[0].Index != 1 || chunks[0].Text != testExtractedFirstPage {
+		t.Errorf("loadChunks() first chunk = (%d, %q), want the first stored chunk", chunks[0].Index, chunks[0].Text)
+	}
+
+	// No stored result at all reports the document unavailable, because no retry of the same content can produce chunks from nothing.
+	f.contents.result = nil
+	if _, err := f.pipeline.loadChunks(context.Background(), job); !errors.Is(err, errDocumentUnavailable) {
+		t.Errorf("loadChunks() without a stored result error = %v, want the document reported unavailable", err)
+	}
+
+	// The document-row sentinel maps the same way, so a document that no longer exists stops before the engine runs.
+	f.contents.result = extractedContent()
+	f.contents.err = contents.ErrDocumentNotFound
+	if _, err := f.pipeline.loadChunks(context.Background(), job); !errors.Is(err, errDocumentUnavailable) {
+		t.Errorf("loadChunks() for a document that no longer exists error = %v, want the document reported unavailable", err)
+	}
+}
+
+func TestRunDoesNotSummarizeADocumentThatStoppedBeingEligible(t *testing.T) {
+	f := newFixture(t)
+	f.documents.markSummarizingApplied = false
+	f.run(context.Background())
+
+	if attempts := f.summarization.engine.recordedRequests(); len(attempts) != 0 {
+		t.Errorf("Summarize() calls = %d, want no attempt for a document that left the lifecycle", len(attempts))
+	}
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %d, want nothing settled for an ineligible document", len(completions))
+	}
+	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
+		t.Errorf("Fail() calls = %d, want the ineligible document left untroubled", len(failures))
+	}
+	if !strings.Contains(f.logs.String(), "abandoned") {
+		t.Errorf("logs = %q, want the abandoned job reported", f.logs.String())
+	}
+}
+
+func TestRunCommitsNoSummaryForAWorkerThatLostItsLeaseMidFlight(t *testing.T) {
+	f := newFixture(t)
+	// The renewal that no longer applies abandons the attempt while the engine is still working.
+	f.summarization.engine.delay = 3 * testRenewalInterval
+	f.jobs.renewApplied = false
+	f.run(context.Background())
+
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %d, want nothing committed after the lease was lost", len(completions))
+	}
+	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
+		t.Errorf("Fail() calls = %d, want the unsettlable job abandoned", len(failures))
+	}
+	if !strings.Contains(f.logs.String(), "the processing job lease is no longer held") {
+		t.Errorf("logs = %q, want the lost lease reported", f.logs.String())
 	}
 }
 
@@ -469,6 +777,11 @@ func TestRunLogsJobIdentifiersWithoutDocumentText(t *testing.T) {
 		"job_id=" + testJobID.String(),
 		"attempt=1",
 		"outcome=completed",
+		"run_id=" + testRunID.String(),
+		"model=provider-model",
+		"input_tokens=120",
+		"output_tokens=48",
+		"duration_ms=17",
 	} {
 		if !strings.Contains(logs, attribute) {
 			t.Errorf("logs = %q, want %s reported", logs, attribute)
@@ -496,7 +809,7 @@ func TestNewPipelineRefusesUnboundedConfiguration(t *testing.T) {
 		{name: "no renewal interval", limits: testLimits(), timeout: testExtractionTimeout, renewal: 0},
 	}
 	for _, testCase := range cases {
-		if _, err := newPipeline(f.logger, f.jobs, f.documents, f.contents, f.store, f.engine,
+		if _, err := newPipeline(f.logger, f.jobs, f.documents, f.contents, f.store, f.engine, f.stage(),
 			testCase.limits, testCase.timeout, testCase.renewal); err == nil {
 			t.Errorf("newPipeline() with %s error = nil, want a rejection", testCase.name)
 		}
@@ -509,22 +822,40 @@ func TestNewPipelineRefusesUnboundedConfiguration(t *testing.T) {
 		wantNil bool
 	}{
 		{name: "logger", build: func() (*pipeline, error) {
-			return newPipeline(nil, f.jobs, f.documents, f.contents, f.store, f.engine, testLimits(), testExtractionTimeout, testRenewalInterval)
+			return newPipeline(nil, f.jobs, f.documents, f.contents, f.store, f.engine, f.stage(), testLimits(), testExtractionTimeout, testRenewalInterval)
 		}},
 		{name: "jobs", build: func() (*pipeline, error) {
-			return newPipeline(f.logger, nil, f.documents, f.contents, f.store, f.engine, testLimits(), testExtractionTimeout, testRenewalInterval)
+			return newPipeline(f.logger, nil, f.documents, f.contents, f.store, f.engine, f.stage(), testLimits(), testExtractionTimeout, testRenewalInterval)
 		}},
 		{name: "documents", build: func() (*pipeline, error) {
-			return newPipeline(f.logger, f.jobs, nil, f.contents, f.store, f.engine, testLimits(), testExtractionTimeout, testRenewalInterval)
+			return newPipeline(f.logger, f.jobs, nil, f.contents, f.store, f.engine, f.stage(), testLimits(), testExtractionTimeout, testRenewalInterval)
 		}},
 		{name: "contents", build: func() (*pipeline, error) {
-			return newPipeline(f.logger, f.jobs, f.documents, nil, f.store, f.engine, testLimits(), testExtractionTimeout, testRenewalInterval)
+			return newPipeline(f.logger, f.jobs, f.documents, nil, f.store, f.engine, f.stage(), testLimits(), testExtractionTimeout, testRenewalInterval)
 		}},
 		{name: "store", build: func() (*pipeline, error) {
-			return newPipeline(f.logger, f.jobs, f.documents, f.contents, nil, f.engine, testLimits(), testExtractionTimeout, testRenewalInterval)
+			return newPipeline(f.logger, f.jobs, f.documents, f.contents, nil, f.engine, f.stage(), testLimits(), testExtractionTimeout, testRenewalInterval)
 		}},
 		{name: "extraction", build: func() (*pipeline, error) {
-			return newPipeline(f.logger, f.jobs, f.documents, f.contents, f.store, nil, testLimits(), testExtractionTimeout, testRenewalInterval)
+			return newPipeline(f.logger, f.jobs, f.documents, f.contents, f.store, nil, f.stage(), testLimits(), testExtractionTimeout, testRenewalInterval)
+		}},
+		{name: "summarization engine", build: func() (*pipeline, error) {
+			stage := f.stage()
+			stage.engine = nil
+
+			return newPipeline(f.logger, f.jobs, f.documents, f.contents, f.store, f.engine, stage, testLimits(), testExtractionTimeout, testRenewalInterval)
+		}},
+		{name: "summarization runs", build: func() (*pipeline, error) {
+			stage := f.stage()
+			stage.runs = nil
+
+			return newPipeline(f.logger, f.jobs, f.documents, f.contents, f.store, f.engine, stage, testLimits(), testExtractionTimeout, testRenewalInterval)
+		}},
+		{name: "summary completion", build: func() (*pipeline, error) {
+			stage := f.stage()
+			stage.completions = nil
+
+			return newPipeline(f.logger, f.jobs, f.documents, f.contents, f.store, f.engine, stage, testLimits(), testExtractionTimeout, testRenewalInterval)
 		}},
 	} {
 		_, err := missing.build()
@@ -537,6 +868,15 @@ func TestNewPipelineRefusesUnboundedConfiguration(t *testing.T) {
 // testLimits are the bounds the pipeline under test runs with.
 func testLimits() extraction.Limits {
 	return extraction.Limits{MaxBytes: testMaxBytes, MaxPages: testMaxPages}
+}
+
+// stage answers the summarization collaborators of the fixture.
+func (f *fixture) stage() summarizationStage {
+	return summarizationStage{
+		engine:      f.summarization.engine,
+		runs:        f.summarization.runs,
+		completions: f.summarization.completions,
+	}
 }
 
 func TestReadBoundedReadsADocumentThatFitsAndRefusesOneThatDoesNot(t *testing.T) {
@@ -564,28 +904,52 @@ func TestExtractorNameDropsTheLeadingDot(t *testing.T) {
 	}
 }
 
+// These are the calls the shared order of a fixture records.
+const (
+	callMarkExtracting = "MarkExtracting"
+	callGetObject      = "Get"
+)
+
+// callOrder records the interleaving of the calls the fakes of a fixture receive, so a case can tell which collaborator the pipeline reached first.
+type callOrder struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+// record appends one call to the order, and does nothing for a fake that shares no order.
+func (o *callOrder) record(call string) {
+	if o == nil {
+		return
+	}
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.calls = append(o.calls, call)
+}
+
+// recorded answers the recorded calls in the order they happened.
+func (o *callOrder) recorded() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return append([]string(nil), o.calls...)
+}
+
 // fakeJobQueue stands in for the processing job repository, recording the calls the pipeline makes.
 type fakeJobQueue struct {
 	mu sync.Mutex
 
-	claims    int
-	renews    int
-	completes []completeCall
-	failures  []failCall
+	claims   int
+	renews   int
+	failures []failCall
 
 	// claimsGranted bounds how many jobs the queue hands out before it reports an empty queue, and granted counts the ones it handed out.
-	claimsGranted   int
-	granted         int
-	claimErr        error
-	renewApplied    bool
-	renewErr        error
-	completeApplied bool
-	completeErr     error
-}
-
-type completeCall struct {
-	documentID uuid.UUID
-	leaseToken uuid.UUID
+	claimsGranted int
+	granted       int
+	claimErr      error
+	renewApplied  bool
+	renewErr      error
 }
 
 type failCall struct {
@@ -618,19 +982,6 @@ func (f *fakeJobQueue) Renew(context.Context, uuid.UUID, uuid.UUID) (bool, error
 	f.renews++
 
 	return f.renewApplied, f.renewErr
-}
-
-func (f *fakeJobQueue) Complete(ctx context.Context, documentID, leaseToken uuid.UUID) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	// The real store refuses a write whose context is gone, so a cancellation reaches the pipeline the same way here.
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	f.completes = append(f.completes, completeCall{documentID: documentID, leaseToken: leaseToken})
-
-	return f.completeApplied, f.completeErr
 }
 
 func (f *fakeJobQueue) Fail(ctx context.Context, documentID, leaseToken uuid.UUID, cause error) (bool, error) {
@@ -666,13 +1017,6 @@ func (f *fakeJobQueue) renewalCount() int {
 	return f.renews
 }
 
-func (f *fakeJobQueue) recordedCompletes() []completeCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]completeCall(nil), f.completes...)
-}
-
 func (f *fakeJobQueue) recordedFailures() []failCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -684,12 +1028,16 @@ func (f *fakeJobQueue) recordedFailures() []failCall {
 type fakeDocumentRepository struct {
 	mu sync.Mutex
 
-	marks    []uuid.UUID
-	reads    int
-	document *documents.Document
+	marks       []uuid.UUID
+	summarizing []uuid.UUID
+	reads       int
+	document    *documents.Document
+	order       *callOrder
 
-	markExtractingApplied bool
-	markExtractingErr     error
+	markExtractingApplied  bool
+	markExtractingErr      error
+	markSummarizingApplied bool
+	markSummarizingErr     error
 }
 
 func (f *fakeDocumentRepository) GetByID(ctx context.Context, _, _ uuid.UUID) (*documents.Document, error) {
@@ -715,8 +1063,21 @@ func (f *fakeDocumentRepository) MarkExtracting(ctx context.Context, _, _ uuid.U
 		return false, err
 	}
 	f.marks = append(f.marks, testDocumentID)
+	f.order.record(callMarkExtracting)
 
 	return f.markExtractingApplied, f.markExtractingErr
+}
+
+func (f *fakeDocumentRepository) MarkSummarizing(ctx context.Context, _, _ uuid.UUID) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	f.summarizing = append(f.summarizing, testDocumentID)
+
+	return f.markSummarizingApplied, f.markSummarizingErr
 }
 
 func (f *fakeDocumentRepository) markedExtracting() []uuid.UUID {
@@ -726,6 +1087,13 @@ func (f *fakeDocumentRepository) markedExtracting() []uuid.UUID {
 	return append([]uuid.UUID(nil), f.marks...)
 }
 
+func (f *fakeDocumentRepository) markedSummarizing() []uuid.UUID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]uuid.UUID(nil), f.summarizing...)
+}
+
 func (f *fakeDocumentRepository) confirmations() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -733,11 +1101,12 @@ func (f *fakeDocumentRepository) confirmations() int {
 	return f.reads
 }
 
-// fakeContentRepository stands in for the extraction content repository, recording the results the pipeline stores.
+// fakeContentRepository stands in for the extraction content repository, recording the results the pipeline stores and handing back the stored result it summarizes.
 type fakeContentRepository struct {
-	mu    sync.Mutex
-	saves []savedResult
-	err   error
+	mu     sync.Mutex
+	saves  []savedResult
+	result *contents.Result
+	err    error
 }
 
 type savedResult struct {
@@ -761,6 +1130,23 @@ func (f *fakeContentRepository) Save(ctx context.Context, userID, documentID uui
 	return nil
 }
 
+func (f *fakeContentRepository) Read(ctx context.Context, _, _ uuid.UUID) (*contents.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.result == nil {
+		return nil, fmt.Errorf("read extraction result: %w", contents.ErrNotFound)
+	}
+
+	return f.result, nil
+}
+
 func (f *fakeContentRepository) saved() []savedResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -774,6 +1160,7 @@ type fakeObjectStore struct {
 	content  []byte
 	keyCalls []string
 	err      error
+	order    *callOrder
 }
 
 func (f *fakeObjectStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -783,6 +1170,7 @@ func (f *fakeObjectStore) Get(ctx context.Context, key string) (io.ReadCloser, e
 
 	f.mu.Lock()
 	f.keyCalls = append(f.keyCalls, key)
+	f.order.record(callGetObject)
 	content := f.content
 	f.mu.Unlock()
 
@@ -910,4 +1298,145 @@ type errorReader struct {
 
 func (r errorReader) Read([]byte) (int, error) {
 	return 0, r.err
+}
+
+// fakeSummarizationEngine stands in for the summarization engine, reporting the result one case configured and recording the requests it was given.
+type fakeSummarizationEngine struct {
+	result summarizer.Result
+	err    error
+	// delay holds a running attempt for that long, the way a slow provider call would.
+	delay time.Duration
+	// started, when set, is closed as the attempt begins, so a case can act while the engine is busy.
+	started chan struct{}
+
+	mu       sync.Mutex
+	requests []summarizer.Request
+}
+
+func (f *fakeSummarizationEngine) Summarize(ctx context.Context, request summarizer.Request) (summarizer.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return summarizer.Result{}, err
+	}
+
+	f.mu.Lock()
+	f.requests = append(f.requests, request)
+	delay := f.delay
+	started := f.started
+	// The signal is consumed under the lock, so a later call cannot close it twice.
+	f.started = nil
+	f.mu.Unlock()
+
+	if started != nil {
+		close(started)
+	}
+	if delay > 0 {
+		select {
+		case <-ctx.Done():
+			return summarizer.Result{}, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	if f.err != nil {
+		return summarizer.Result{}, f.err
+	}
+
+	return f.result, nil
+}
+
+func (f *fakeSummarizationEngine) recordedRequests() []summarizer.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]summarizer.Request(nil), f.requests...)
+}
+
+// runFailure is one settled summarization run failure a case recorded.
+type runFailure struct {
+	runID uuid.UUID
+	cause error
+}
+
+// fakeRunStore stands in for the summarization run repository, answering the run of the job and recording the failures the pipeline settled.
+type fakeRunStore struct {
+	run *summaries.Run
+
+	// loadErr answers a load the case configured, and failErr one the case wants reported.
+	loadErr error
+	failErr error
+
+	mu       sync.Mutex
+	loads    int
+	failures []runFailure
+}
+
+func (f *fakeRunStore) CreateOrLoad(context.Context, summaries.CreateRunParams) (*summaries.Run, error) {
+	return f.run, nil
+}
+
+func (f *fakeRunStore) Sections(context.Context, uuid.UUID) ([]summaries.SectionSummary, error) {
+	return nil, nil
+}
+
+func (f *fakeRunStore) AppendSection(context.Context, summaries.AppendSectionParams) (*summaries.SectionSummary, error) {
+	return &summaries.SectionSummary{}, nil
+}
+
+func (f *fakeRunStore) Restart(context.Context, summaries.CreateRunParams) (*summaries.Run, error) {
+	return f.run, nil
+}
+
+func (f *fakeRunStore) Fail(_ context.Context, runID uuid.UUID, cause error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failures = append(f.failures, runFailure{runID: runID, cause: cause})
+
+	return f.failErr
+}
+
+func (f *fakeRunStore) LoadByJob(context.Context, uuid.UUID) (*summaries.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.loads++
+	if f.loadErr != nil {
+		return nil, f.loadErr
+	}
+	if f.run == nil {
+		return nil, fmt.Errorf("load summarization run: %w", summaries.ErrRunNotFound)
+	}
+
+	return f.run, nil
+}
+
+func (f *fakeRunStore) recordedFailures() []runFailure {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]runFailure(nil), f.failures...)
+}
+
+// fakeCompletionStore stands in for the completion transaction, recording the results the pipeline asked it to commit.
+type fakeCompletionStore struct {
+	applied bool
+	err     error
+
+	mu     sync.Mutex
+	params []completionParams
+}
+
+func (f *fakeCompletionStore) Complete(_ context.Context, params completionParams) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.params = append(f.params, params)
+
+	return f.applied, f.err
+}
+
+func (f *fakeCompletionStore) recordedCompletions() []completionParams {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]completionParams(nil), f.params...)
 }

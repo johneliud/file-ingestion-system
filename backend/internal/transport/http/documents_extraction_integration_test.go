@@ -3,9 +3,11 @@ package http
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -25,6 +27,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
 // These tests follow the TEST_DATABASE_URL and STORAGE_* conventions: they run only when both are exported, and skip with a clear message when they are not. Every case gets its own database, so a pass only ever sees the rows it reserved.
@@ -43,7 +46,20 @@ const (
 
 	// extractionMaxAttempts is the attempt bound the upload writes onto a job.
 	extractionMaxAttempts = 3
+
+	// summarizationModel is the model the fake provider answers with, and summarizationStatus the status the stored summary carries.
+	summarizationModel  = "test-summarization-model"
+	summarizationStatus = "completed"
 )
+
+// summarizationAnswer is the structured summary the fake provider answers every call with.
+var summarizationAnswer = map[string]any{
+	"overview":           "The document reports revenue for two quarters.",
+	"key_points":         []string{"Quarter one revenue"},
+	"important_findings": []string{"Quarter two revenue"},
+	"conclusions":        []string{"Revenue is recorded per quarter."},
+	"notable_details":    []string{"Two pages of revenue figures."},
+}
 
 // firstPageLine and secondPageLine are the known text the uploaded document carries on each of its pages.
 const (
@@ -78,13 +94,13 @@ func TestWorkerPassExtractsTheUploadedDocumentAndCompletesTheJob(t *testing.T) {
 	// The stored result is read straight from the tables, so the assertions do not depend on the repository that wrote it.
 	assertStoredExtraction(t, pool, contentRepository, documentID, row.userID)
 
-	// The extraction stage holds the document, because summarisation is not implemented yet.
+	// Both the extraction and the summarization stage ran, so the document is completed and its completion time is stamped.
 	processing, completedAt := documentLifecycle(t, pool, documentID)
-	if processing != "extracting" {
-		t.Errorf("processing status = %q, want extracting", processing)
+	if processing != "completed" {
+		t.Errorf("processing status = %q, want completed", processing)
 	}
-	if completedAt != nil {
-		t.Errorf("completed_at = %v, want NULL until summarisation succeeds", *completedAt)
+	if completedAt == nil {
+		t.Error("completed_at = nil, want the completion stamped once summarization succeeded")
 	}
 
 	job := storedProcessingJob(t, pool, documentID)
@@ -95,14 +111,116 @@ func TestWorkerPassExtractsTheUploadedDocumentAndCompletesTheJob(t *testing.T) {
 		t.Errorf("job lease = %v, want the token it completed under kept for diagnostics", job.leaseToken)
 	}
 
+	// The summary, the run and its sections are read straight from the tables, so the assertions do not depend on the repositories that wrote them.
+	assertStoredSummary(t, pool, documentID, row.userID)
+	if rows := countRows(t, pool, "summarization_runs", documentID); rows != 1 {
+		t.Errorf("stored run rows = %d, want 1", rows)
+	}
+	if rows := countRows(t, pool, "document_summaries", documentID); rows != 1 {
+		t.Errorf("stored summary rows = %d, want 1", rows)
+	}
+
 	// The job already completed, so a second pass claims no job and leaves the stored result unchanged.
 	if err := workerApplication.RunOnce(ctx); !errors.Is(err, jobs.ErrNoEligibleJob) {
 		t.Errorf("RunOnce() second error = %v, want jobs.ErrNoEligibleJob", err)
 	}
 	assertStoredExtraction(t, pool, contentRepository, documentID, row.userID)
+	assertStoredSummary(t, pool, documentID, row.userID)
 	if rows := countRows(t, pool, "document_contents", documentID); rows != 1 {
 		t.Errorf("stored result rows = %d, want 1 after a second pass", rows)
 	}
+	if rows := countRows(t, pool, "document_summaries", documentID); rows != 1 {
+		t.Errorf("stored summary rows = %d, want 1 after a second pass", rows)
+	}
+}
+
+// assertStoredSummary checks the stored summary of a document against the answer the fake provider gave.
+func assertStoredSummary(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, userID string) {
+	t.Helper()
+
+	ctx := context.Background()
+	owner, err := uuid.Parse(userID)
+	if err != nil {
+		t.Fatalf("uuid.Parse(%q) error = %v", userID, err)
+	}
+
+	var (
+		provider             string
+		model                string
+		status               string
+		inputTokens          *int32
+		outputTokens         *int32
+		generationDurationMs int64
+		summaryJSON          []byte
+	)
+	if err := pool.QueryRow(ctx, `SELECT provider, model, status, input_tokens, output_tokens, generation_duration_ms, summary_jsonb
+		FROM document_summaries WHERE document_id = $1`, documentID).Scan(
+		&provider, &model, &status, &inputTokens, &outputTokens, &generationDurationMs, &summaryJSON); err != nil {
+		t.Fatalf("read the stored summary of document %s error = %v", documentID, err)
+	}
+	if provider != "openrouter" {
+		t.Errorf("summary provider = %q, want openrouter", provider)
+	}
+	if model != summarizationModel {
+		t.Errorf("summary model = %q, want %q", model, summarizationModel)
+	}
+	if status != summarizationStatus {
+		t.Errorf("summary status = %q, want %q", status, summarizationStatus)
+	}
+	if inputTokens == nil || *inputTokens <= 0 {
+		t.Errorf("summary input tokens = %v, want the usage the fake provider reported", inputTokens)
+	}
+	if outputTokens == nil || *outputTokens <= 0 {
+		t.Errorf("summary output tokens = %v, want the usage the fake provider reported", outputTokens)
+	}
+	if generationDurationMs < 0 {
+		t.Errorf("summary generation duration = %d, want a non-negative duration", generationDurationMs)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(summaryJSON, &decoded); err != nil {
+		t.Fatalf("decode the stored summary of document %s error = %v", documentID, err)
+	}
+	for _, field := range []string{"overview", "key_points", "important_findings", "conclusions", "notable_details"} {
+		if _, present := decoded[field]; !present {
+			t.Errorf("stored summary field %q is missing, want every field present", field)
+		}
+	}
+
+	var runStatus string
+	var runCompletedAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT status, completed_at FROM summarization_runs WHERE document_id = $1`,
+		documentID).Scan(&runStatus, &runCompletedAt); err != nil {
+		t.Fatalf("read the summarization run of document %s error = %v", documentID, err)
+	}
+	if runStatus != "completed" {
+		t.Errorf("summarization run status = %q, want completed", runStatus)
+	}
+	if runCompletedAt == nil {
+		t.Error("summarization run completed_at = nil, want the completion stamped")
+	}
+
+	// The owner reads the summary back through the repository, so the stored row answers the read path too.
+	repository := newSummaryRepository(t, pool)
+	summary, err := repository.Read(ctx, owner, documentID)
+	if err != nil {
+		t.Fatalf("Read() summary error = %v", err)
+	}
+	if summary.Summary.Overview != summarizationAnswer["overview"] {
+		t.Errorf("Read() overview = %q, want the answer the fake provider gave", summary.Summary.Overview)
+	}
+}
+
+// newSummaryRepository builds the document summary repository the stored summaries are read with.
+func newSummaryRepository(t *testing.T, pool *pgxpool.Pool) *summaries.Repository {
+	t.Helper()
+
+	repository, err := summaries.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("summaries.NewRepository() error = %v", err)
+	}
+
+	return repository
 }
 
 func TestWorkerPassLeavesADocumentUnderDeletionUnclaimed(t *testing.T) {
@@ -255,9 +373,10 @@ func newExtractionWorker(t *testing.T, poolURL string) *worker.Application {
 			},
 			Database: config.DatabaseConfig{URL: poolURL},
 		},
-		Storage:     cfg,
-		Extraction:  config.ExtractionConfig{Timeout: extractionTimeout, MaxPDFBytes: extractionMaxPDFBytes, MaxPages: extractionMaxPages},
-		Concurrency: 1,
+		Storage:       cfg,
+		Extraction:    config.ExtractionConfig{Timeout: extractionTimeout, MaxPDFBytes: extractionMaxPDFBytes, MaxPages: extractionMaxPages},
+		Summarization: summarizationConfiguration(t),
+		Concurrency:   1,
 	})
 	if err != nil {
 		t.Fatalf("worker.New() error = %v", err)
@@ -265,6 +384,55 @@ func newExtractionWorker(t *testing.T, poolURL string) *worker.Application {
 	t.Cleanup(application.Close)
 
 	return application
+}
+
+// summarizationConfiguration answers the provider settings the worker under test summarizes with, pointed at a fake provider that answers with one structured summary.
+func summarizationConfiguration(t *testing.T) config.OpenRouterConfig {
+	t.Helper()
+
+	return config.OpenRouterConfig{
+		APIKey:          "test-openrouter-api-key",
+		BaseURL:         fakeSummarizationProvider(t).URL,
+		Model:           summarizationModel,
+		Timeout:         extractionTimeout,
+		MaxInputTokens:  100000,
+		MaxOutputTokens: 2048,
+	}
+}
+
+// fakeSummarizationProvider serves the OpenRouter chat completions contract the provider adapter reads, so the worker under test never reaches the network.
+func fakeSummarizationProvider(t *testing.T) *httptest.Server {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		answer, err := json.Marshal(summarizationAnswer)
+		if err != nil {
+			t.Errorf("encode the provider answer error = %v", err)
+
+			return
+		}
+
+		body, err := json.Marshal(map[string]any{
+			"model": summarizationModel,
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": string(answer)}},
+			},
+			"usage": map[string]any{"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+		})
+		if err != nil {
+			t.Errorf("encode the provider response error = %v", err)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write(body); err != nil {
+			t.Errorf("write the provider response error = %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	return server
 }
 
 // assertStoredExtraction checks the stored result of a document against the ordered chunks and page numbers its pages carry.

@@ -9,11 +9,13 @@ import (
 // UnknownSize is the size a caller passes to Put when the length of the stream is not known up front.
 const UnknownSize int64 = -1
 
-// ErrObjectNotFound reports that no object is stored under the requested key.
-var ErrObjectNotFound = errors.New("object not found")
+var (
+	// ErrObjectNotFound reports that no object is stored under the requested key.
+	ErrObjectNotFound = errors.New("object not found")
 
-// ErrObjectTooLarge reports that a stream handed to Put held more bytes than the configured limit.
-var ErrObjectTooLarge = errors.New("object exceeds the configured size limit")
+	// ErrObjectTooLarge reports that a stream handed to Put held more bytes than the configured limit.
+	ErrObjectTooLarge = errors.New("object exceeds the configured size limit")
+)
 
 // ObjectStorage is the object-storage contract the backend depends on; every method takes a context so cancellation and deadlines propagate to the storage request.
 type ObjectStorage interface {
