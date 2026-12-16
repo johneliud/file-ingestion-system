@@ -12,5 +12,5 @@ Applies to all work under `backend/` (`github.com/johneliud/file-ingestion-syste
 - Keep HTTP handlers thin (delegate business logic to service/application layers), validate input, and return consistent error responses.
 
 ## Testing & Handoff
-- Run module checks (`go test ./...`, `go vet ./...`, `golangci-lint v2.16.0 via .golangci.yml`) using isolated test resources and proper cleanup; ensure local `.env` or `godotenv` settings never point test runs at shared or production databases.
+- Run module checks (`go test ./...`, `go vet ./...`, `golangci-lint run ./...`) using isolated test resources and proper cleanup; ensure local `.env` or `godotenv` settings never point test runs at shared or production databases.
 - Follow the root handoff format, referencing the GitHub issue and explicitly calling out any database, configuration, or dependency changes.

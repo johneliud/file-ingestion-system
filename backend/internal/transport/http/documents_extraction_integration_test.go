@@ -347,10 +347,15 @@ func newExtractionTestEngine(t *testing.T, pool *pgxpool.Pool, store storage.Obj
 		t.Fatalf("jobs.NewRepository() error = %v", err)
 	}
 
+	summaryRepository, err := summaries.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("summaries.NewRepository() error = %v", err)
+	}
+
 	cfg := testConfig(t)
 	cfg.Storage = config.StorageConfig{MaxUploadBytes: integrationMaxUploadBytes}
 
-	return newEngine(cfg, testLogger(t), func(ctx context.Context) error { return nil }, authenticator, repository, jobRepository, store)
+	return newEngine(cfg, testLogger(t), func(ctx context.Context) error { return nil }, authenticator, repository, jobRepository, store, summaryRepository)
 }
 
 // newExtractionWorker builds the worker application that runs one pass over the same database the upload endpoint wrote to.

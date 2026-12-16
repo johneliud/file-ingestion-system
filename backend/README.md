@@ -442,13 +442,15 @@ still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
 | `POST /documents` | Uploads one supported document, validates it, and stores it privately.                                         |
 | `GET /documents`  | Lists the caller's documents with `deletion_status = 'active'`, ordered newest first.                         |
 | `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata.    |
+| `GET /documents/{id}/summary` | Reads the stored summary of the caller's own document.                                              |
+| `GET /documents/{id}/summary/download` | Downloads the stored summary as a plain-text attachment.                                     |
 
 All routes carry the `API-Version` header, so they live under the versioned
 group and run its version check first. `POST /documents` changes state, so it
-requires a valid session and the `X-CSRF-Token` header; `GET /documents` and
-`GET /documents/{id}` require a valid session and, as safe methods, are
-unaffected by the CSRF guard. A document that belongs to another user is
-answered the same way as one that does not exist, so ownership is not disclosed.
+requires a valid session and the `X-CSRF-Token` header; every `GET` route
+requires a valid session and, as a safe method, is unaffected by the CSRF
+guard. A document that belongs to another user is answered the same way as one
+that does not exist, so ownership is not disclosed.
 
 ### List documents
 
@@ -515,6 +517,52 @@ Response status codes:
 Every failure answers one `{"error": ...}` body that carries none of the
 internal detail, and neither the responses nor the log lines carry the
 filename, the storage key, or a credential.
+
+### Read a summary
+
+`GET /documents/{id}/summary` returns the current summary of the caller's own
+document:
+
+```json
+{
+  "document_id": "9f8c1f2e-2f0a-4c1b-9f1a-2b3c4d5e6f70",
+  "summary": {
+    "overview": "The document reports revenue for two quarters.",
+    "key_points": ["Quarter one revenue"],
+    "important_findings": ["Quarter two revenue"],
+    "conclusions": ["Revenue is recorded per quarter."],
+    "notable_details": ["Two pages of revenue figures."]
+  },
+  "created_at": "2026-01-02T03:04:05Z",
+  "updated_at": "2026-01-02T03:04:06Z"
+}
+```
+
+Every one of the five fields is present, and an array that holds no entry is
+answered as `[]`. The response carries none of the bookkeeping columns of the
+stored row: the provider, the model, the token counts and the generation
+duration stay on the server, and so does any failure a summarization run
+recorded.
+
+### Download a summary
+
+`GET /documents/{id}/summary/download` answers the same summary as plain text,
+one section per field, so a client can hand the text to a reader without
+rendering JSON. The text is deterministic: the same summary always renders the
+same bytes, and a field whose array holds no entry still carries its heading.
+
+The response carries `Content-Type: text/plain; charset=utf-8`,
+`Cache-Control: private, no-store` and a
+`Content-Disposition: attachment; filename="..."` whose name is derived from the
+sanitized display filename the document was stored with, reduced to the
+characters a header value can carry as they are and offered under a `.txt`
+extension.
+
+Both summary routes read the stored summary, so a document whose
+summarization has not completed yet is answered `404` the same way a document
+another user owns is, with `{"error":"summary not found"}`. Ownership is
+verified for both the document and its summary row, and neither response
+discloses whether the document exists.
 
 ## Tests
 
@@ -613,6 +661,7 @@ exported; the multi-part streaming test skips itself when
 ## Related documentation
 
 - Routes, API versioning and cookie behaviour: `internal/transport/http/`.
+- Stored document summaries and their owner-scoped read: `internal/platform/summaries/`.
 - Upload content validation and integrity checks: `internal/validation/`.
 - Document metadata, opaque storage keys and upload recovery: `internal/platform/documents/`.
 - Extraction results and their ordered chunks: `internal/platform/contents/`.

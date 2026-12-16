@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -315,35 +314,6 @@ func TestCreateDocumentRejectsAnArchiveThatIsNoPackage(t *testing.T) {
 	}
 }
 
-func TestWriteDocumentFailureNeverLogsAStorageKey(t *testing.T) {
-	key := "users/" + uploadTestUser.String() + "/" + uuid.NewString()
-	constraint := fmt.Sprintf(`duplicate key value violates unique constraint "documents_storage_key_key"`+
-		` (SQLSTATE 23505) Key (storage_key)=(%s) already exists.`, key)
-
-	recorder := httptest.NewRecorder()
-	ginContext, _ := gin.CreateTestContext(recorder)
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
-
-	writeDocumentFailure(ginContext, logger, fmt.Errorf("reserve document: %w",
-		&pgconn.PgError{Code: "23505", Message: constraint}))
-
-	if recorder.Code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
-	}
-	if got, want := recorder.Body.String(), `{"error":"internal server error"}`; got != want {
-		t.Errorf("body = %s, want %s", got, want)
-	}
-	if !strings.Contains(logs.String(), "SQLSTATE 23505") {
-		t.Errorf("logs = %s, want the SQLSTATE of the failure", logs.String())
-	}
-	for _, secret := range []string{key, "duplicate key value"} {
-		if strings.Contains(logs.String(), secret) {
-			t.Errorf("logs = %s, must not carry %q", logs.String(), secret)
-		}
-	}
-}
-
 func TestLoggableErrorDropsUntrustedSQLState(t *testing.T) {
 	err := loggableError(fmt.Errorf("reserve document: %w", &pgconn.PgError{Code: "X\nY"}))
 
@@ -360,6 +330,36 @@ func TestLoggableErrorLeavesAnErrorWithoutDatabaseDetailAlone(t *testing.T) {
 
 	if logged := loggableError(err); logged != err {
 		t.Errorf("loggableError() = %v, want the error unchanged", logged)
+	}
+}
+
+// TestWriteDocumentFailureMapsAConstraintWithoutItsStorageKey covers the unique-constraint answer a duplicate reserve draws: the response stays generic and the mapped error an operator sees carries the SQLSTATE only.
+func TestWriteDocumentFailureMapsAConstraintWithoutItsStorageKey(t *testing.T) {
+	key := "users/" + uploadTestUser.String() + "/" + uuid.NewString()
+	constraint := fmt.Sprintf(`duplicate key value violates unique constraint "documents_storage_key_key"`+
+		` (SQLSTATE 23505) Key (storage_key)=(%s) already exists.`, key)
+
+	recorder := httptest.NewRecorder()
+	ginContext, _ := gin.CreateTestContext(recorder)
+
+	err := fmt.Errorf("reserve document: %w", &pgconn.PgError{Code: "23505", Message: constraint})
+	writeDocumentFailure(ginContext, testLogger(t), err)
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	if got, want := recorder.Body.String(), `{"error":"internal server error"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+
+	mapped := loggableError(err)
+	if got, want := mapped.Error(), "database error (SQLSTATE 23505)"; got != want {
+		t.Errorf("loggableError() = %q, want %q", got, want)
+	}
+	for _, secret := range []string{key, "documents_storage_key_key", "duplicate key value"} {
+		if strings.Contains(mapped.Error(), secret) {
+			t.Errorf("loggableError() = %q, must not carry %q", mapped.Error(), secret)
+		}
 	}
 }
 
@@ -435,7 +435,7 @@ func TestCreateDocumentStopsRetryingTheDeleteWhenTheRequestEnds(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	engine, repository, _ := newUploadTestEngineOver(t, disconnectingStore{fakeStore: store, disconnect: cancel})
+	engine, repository, _, _ := newUploadTestEngineOver(t, disconnectingStore{fakeStore: store, disconnect: cancel})
 	request := uploadRequest(t, "broken.docx", notAPackage(t)).WithContext(ctx)
 
 	recorder := serveRequest(engine, request)
@@ -886,13 +886,13 @@ func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeJobQu
 	t.Helper()
 
 	store := newFakeStore(unitMaxUploadBytes)
-	engine, repository, queue := newUploadTestEngineOver(t, store)
+	engine, repository, queue, _ := newUploadTestEngineOver(t, store)
 
 	return engine, repository, queue, store
 }
 
 // newUploadTestEngineOver serves the document routes over the store the case supplies, which a case can wrap in one that fails its deletes.
-func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository, *fakeJobQueue) {
+func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeSummaryRepository) {
 	t.Helper()
 
 	// Production mode keeps Gin quiet so the tests do not depend on global debug output.
@@ -902,9 +902,12 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 
 	repository := newFakeRepository()
 	queue := newFakeJobQueue()
+	summaries := newFakeSummaryRepository()
+	service := newDocumentService(repository, store, queue, unitMaxUploadBytes)
 	handlers := documentHandlers{
-		service: newDocumentService(repository, store, queue, unitMaxUploadBytes),
-		logger:  testLogger(t),
+		service:   service,
+		summaries: newSummaryService(service, summaries),
+		logger:    testLogger(t),
 	}
 
 	engine := gin.New()
@@ -920,8 +923,10 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 	engine.POST("/documents", handlers.create)
 	engine.GET("/documents", handlers.list)
 	engine.GET("/documents/:id", handlers.read)
+	engine.GET("/documents/:id/summary", handlers.readSummary)
+	engine.GET("/documents/:id/summary/download", handlers.downloadSummary)
 
-	return engine, repository, queue
+	return engine, repository, queue, summaries
 }
 
 // assertNoStoredObject reports a run that left neither a row implying a stored file nor an object behind.

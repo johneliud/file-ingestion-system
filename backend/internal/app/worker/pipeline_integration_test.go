@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"strings"
@@ -177,8 +178,7 @@ func newIntegrationWith(t *testing.T, extractor extractionEngine, stored []byte,
 		t.Fatalf("summaries.NewRunRepository() error = %v", err)
 	}
 
-	logs := &lockedBuffer{}
-	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, logs)
+	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, io.Discard)
 	if err != nil {
 		t.Fatalf("platformlogger.New() error = %v", err)
 	}

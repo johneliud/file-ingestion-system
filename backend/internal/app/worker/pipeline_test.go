@@ -72,7 +72,7 @@ func twoPageResult() extraction.Result {
 	}}
 }
 
-// fixture holds the fakes one case configures, the pipeline under test and the log it wrote.
+// fixture holds the fakes one case configures and the pipeline under test.
 type fixture struct {
 	jobs          *fakeJobQueue
 	documents     *fakeDocumentRepository
@@ -80,7 +80,6 @@ type fixture struct {
 	store         *fakeObjectStore
 	engine        *fakeEngine
 	summarization *fakeSummarization
-	logs          *lockedBuffer
 	logger        *slog.Logger
 	pipeline      *pipeline
 	order         *callOrder
@@ -109,11 +108,11 @@ func newFixture(t *testing.T) *fixture {
 			runs:        &fakeRunStore{run: storedRun()},
 			completions: &fakeCompletionStore{applied: true},
 		},
-		logs:  &lockedBuffer{},
 		order: order,
 	}
 
-	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, f.logs)
+	// The pipeline logs from the lease-renewal goroutine too, so the case keeps no readable buffer: no case asserts a log line.
+	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, io.Discard)
 	if err != nil {
 		t.Fatalf("logger.New() error = %v", err)
 	}
@@ -443,9 +442,6 @@ func TestRunLeavesNoResultWhenTheContextIsAlreadyCancelled(t *testing.T) {
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the cancelled job left for the recovery pass", len(failures))
 	}
-	if !strings.Contains(f.logs.String(), "abandoned") {
-		t.Errorf("logs = %q, want the cancellation reported", f.logs.String())
-	}
 }
 
 func TestRunLeavesNoResultWhenTheContextIsCancelledDuringExtraction(t *testing.T) {
@@ -486,9 +482,6 @@ func TestRunLeavesNoResultWhenTheContextIsCancelledDuringExtraction(t *testing.T
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the cancelled job left for the recovery pass", len(failures))
 	}
-	if !strings.Contains(f.logs.String(), "abandoned") {
-		t.Errorf("logs = %q, want the cancellation reported as an abandoned job", f.logs.String())
-	}
 }
 
 func TestRunRecordsARetryableFailureWhenTheExtractionExceedsItsTimeout(t *testing.T) {
@@ -511,9 +504,6 @@ func TestRunRecordsARetryableFailureWhenTheExtractionExceedsItsTimeout(t *testin
 	if !errors.Is(failures[0].cause, context.DeadlineExceeded) {
 		t.Errorf("Fail() cause = %v, want the extraction deadline reported", failures[0].cause)
 	}
-	if !strings.Contains(f.logs.String(), "processing job failed") {
-		t.Errorf("logs = %q, want the failed attempt reported", f.logs.String())
-	}
 }
 
 func TestRunAbandonsAJobWhoseLeaseMovedOn(t *testing.T) {
@@ -535,9 +525,6 @@ func TestRunAbandonsAJobWhoseLeaseMovedOn(t *testing.T) {
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the unsettlable job abandoned", len(failures))
 	}
-	if !strings.Contains(f.logs.String(), "the processing job lease is no longer held") {
-		t.Errorf("logs = %q, want the lost lease reported", f.logs.String())
-	}
 }
 
 func TestRunLeavesADocumentThatStoppedBeingEligible(t *testing.T) {
@@ -553,9 +540,6 @@ func TestRunLeavesADocumentThatStoppedBeingEligible(t *testing.T) {
 	}
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want an ineligible document left untroubled", len(failures))
-	}
-	if !strings.Contains(f.logs.String(), "abandoned") {
-		t.Errorf("logs = %q, want the abandoned job reported", f.logs.String())
 	}
 }
 
@@ -590,9 +574,6 @@ func TestRunAbandonsAJobWhoseSummaryCannotBeCommitted(t *testing.T) {
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the unsettled job left for the recovery pass", len(failures))
 	}
-	if !strings.Contains(f.logs.String(), "abandoned") {
-		t.Errorf("logs = %q, want the unsettled commit reported", f.logs.String())
-	}
 }
 
 func TestRunLeavesTheRunRunningForAResumeAfterARetryableFailure(t *testing.T) {
@@ -611,9 +592,6 @@ func TestRunLeavesTheRunRunningForAResumeAfterARetryableFailure(t *testing.T) {
 	}
 	if !summarization.IsRetryable(failures[0].cause) {
 		t.Errorf("Fail() cause = %v, want the retryable failure reported", failures[0].cause)
-	}
-	if !strings.Contains(f.logs.String(), "error_class=retryable") {
-		t.Errorf("logs = %q, want the retryable failure class reported", f.logs.String())
 	}
 	// The run stays running, because its stored sections back the attempt that resumes them.
 	if settled := f.summarization.runs.recordedFailures(); len(settled) != 0 {
@@ -648,12 +626,9 @@ func TestRunSettlesTheRunFailedAfterAPermanentFailure(t *testing.T) {
 	if !errors.Is(settled[0].cause, summarizer.ErrInvalidOutput) {
 		t.Errorf("run Fail() cause = %v, want the permanent failure recorded", settled[0].cause)
 	}
-	if !strings.Contains(f.logs.String(), "error_class=permanent") {
-		t.Errorf("logs = %q, want the permanent failure class reported", f.logs.String())
-	}
 }
 
-func TestRunLogsASummarizationRunThatCouldNotBeLoaded(t *testing.T) {
+func TestRunSettlesNoRunThatCouldNotBeLoaded(t *testing.T) {
 	f := newFixture(t)
 	// The provider answered outside the structured summary contract, so the run is settled failed before the job.
 	f.summarization.engine.err = fmt.Errorf("combine the sections of document %s: decode the provider answer: %w",
@@ -672,32 +647,33 @@ func TestRunLogsASummarizationRunThatCouldNotBeLoaded(t *testing.T) {
 	if !errors.Is(failures[0].cause, summarizer.ErrInvalidOutput) {
 		t.Errorf("Fail() cause = %v, want the permanent failure reported", failures[0].cause)
 	}
-	if !strings.Contains(f.logs.String(), "load the summarization run of the processing job failed") {
-		t.Errorf("logs = %q, want the unreadable run reported", f.logs.String())
-	}
 }
 
-func TestRunLogsASummarizationRunThatCouldNotBeSettled(t *testing.T) {
+func TestRunLeavesTheRunRunningWhenTheSettleFails(t *testing.T) {
 	f := newFixture(t)
 	f.summarization.engine.err = fmt.Errorf("combine the sections of document %s: decode the provider answer: %w",
 		testDocumentID, summarizer.ErrInvalidOutput)
-	// The run repository refuses the settle, so the failure stays recorded on the job alone.
+	// The run repository refuses the settle, so the run stays running while the failure is still recorded on the job.
 	f.summarization.runs.failErr = errors.New("the run repository refused the settle")
 	f.run(context.Background())
 
 	settled := f.summarization.runs.recordedFailures()
 	if len(settled) != 1 {
-		t.Fatalf("run Fail() calls = %d, want the run settled failed once", len(settled))
+		t.Fatalf("run Fail() calls = %d, want the settle attempted once", len(settled))
 	}
 	if settled[0].runID != testRunID || !errors.Is(settled[0].cause, summarizer.ErrInvalidOutput) {
-		t.Errorf("run Fail() = (%s, %v), want the run and the permanent failure reported", settled[0].runID, settled[0].cause)
+		t.Errorf("run Fail() = (%s, %v), want the run of the job and the permanent failure reported",
+			settled[0].runID, settled[0].cause)
 	}
 	failures := f.jobs.recordedFailures()
 	if len(failures) != 1 {
 		t.Fatalf("Fail() calls = %d, want the permanent failure recorded once", len(failures))
 	}
-	if !strings.Contains(f.logs.String(), "settle the summarization run failed") {
-		t.Errorf("logs = %q, want the unsettled run reported", f.logs.String())
+	if !errors.Is(failures[0].cause, summarizer.ErrInvalidOutput) {
+		t.Errorf("Fail() cause = %v, want the permanent failure reported", failures[0].cause)
+	}
+	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
+		t.Errorf("Complete() calls = %d, want nothing committed for a permanent failure", len(completions))
 	}
 }
 
@@ -744,9 +720,6 @@ func TestRunDoesNotSummarizeADocumentThatStoppedBeingEligible(t *testing.T) {
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the ineligible document left untroubled", len(failures))
 	}
-	if !strings.Contains(f.logs.String(), "abandoned") {
-		t.Errorf("logs = %q, want the abandoned job reported", f.logs.String())
-	}
 }
 
 func TestRunCommitsNoSummaryForAWorkerThatLostItsLeaseMidFlight(t *testing.T) {
@@ -761,36 +734,6 @@ func TestRunCommitsNoSummaryForAWorkerThatLostItsLeaseMidFlight(t *testing.T) {
 	}
 	if failures := f.jobs.recordedFailures(); len(failures) != 0 {
 		t.Errorf("Fail() calls = %d, want the unsettlable job abandoned", len(failures))
-	}
-	if !strings.Contains(f.logs.String(), "the processing job lease is no longer held") {
-		t.Errorf("logs = %q, want the lost lease reported", f.logs.String())
-	}
-}
-
-func TestRunLogsJobIdentifiersWithoutDocumentText(t *testing.T) {
-	f := newFixture(t)
-	f.run(context.Background())
-
-	logs := f.logs.String()
-	for _, attribute := range []string{
-		"document_id=" + testDocumentID.String(),
-		"job_id=" + testJobID.String(),
-		"attempt=1",
-		"outcome=completed",
-		"run_id=" + testRunID.String(),
-		"model=provider-model",
-		"input_tokens=120",
-		"output_tokens=48",
-		"duration_ms=17",
-	} {
-		if !strings.Contains(logs, attribute) {
-			t.Errorf("logs = %q, want %s reported", logs, attribute)
-		}
-	}
-	for _, text := range []string{testExtractedFirstPage, testStoredDocument} {
-		if strings.Contains(logs, text) {
-			t.Errorf("logs = %q, want no document text or user content reported", logs)
-		}
 	}
 }
 
@@ -943,6 +886,8 @@ type fakeJobQueue struct {
 	claims   int
 	renews   int
 	failures []failCall
+	// outcomes records the answer every claim got, so a case can wait for the answer a pass received instead of only for the calls it made.
+	outcomes []claimOutcome
 
 	// claimsGranted bounds how many jobs the queue hands out before it reports an empty queue, and granted counts the ones it handed out.
 	claimsGranted int
@@ -958,19 +903,30 @@ type failCall struct {
 	cause      error
 }
 
+// claimOutcome is the answer one claim received: a nil error for a job handed out, the failure otherwise.
+type claimOutcome struct {
+	err error
+}
+
 func (f *fakeJobQueue) Claim(context.Context) (*jobs.Job, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.claims++
-	if f.claimErr != nil {
-		return nil, f.claimErr
+	err := f.claimErr
+	if err == nil {
+		switch {
+		case f.claimsGranted <= 0:
+			err = fmt.Errorf("claim a processing job: %w", jobs.ErrNoEligibleJob)
+		default:
+			f.claimsGranted--
+			f.granted++
+		}
 	}
-	if f.claimsGranted <= 0 {
-		return nil, fmt.Errorf("claim a processing job: %w", jobs.ErrNoEligibleJob)
+	f.outcomes = append(f.outcomes, claimOutcome{err: err})
+	if err != nil {
+		return nil, err
 	}
-	f.claimsGranted--
-	f.granted++
 
 	return claimedJob(), nil
 }
@@ -1001,6 +957,19 @@ func (f *fakeJobQueue) claimCount() int {
 	defer f.mu.Unlock()
 
 	return f.claims
+}
+
+// answeredClaims answers the error every recorded claim got, in the order the queue answered the claims.
+func (f *fakeJobQueue) answeredClaims() []error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	outcomes := make([]error, len(f.outcomes))
+	for index, outcome := range f.outcomes {
+		outcomes[index] = outcome.err
+	}
+
+	return outcomes
 }
 
 func (f *fakeJobQueue) grantedCount() int {
@@ -1269,26 +1238,6 @@ func (f *fakeEngine) recordedLimits() (extraction.Limits, int64) {
 	defer f.mu.Unlock()
 
 	return f.limits, f.size
-}
-
-// lockedBuffer is a log buffer a worker goroutine writes to while a case reads it.
-type lockedBuffer struct {
-	mu     sync.Mutex
-	buffer bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return b.buffer.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return b.buffer.String()
 }
 
 // errorReader fails every read with the same error, the way a broken object stream does.

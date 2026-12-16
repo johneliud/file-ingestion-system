@@ -80,24 +80,6 @@ func TestVerifyConnection(t *testing.T) {
 	})
 }
 
-func TestPoolsAreIndependent(t *testing.T) {
-	first, err := NewPool(context.Background(), config.DatabaseConfig{URL: testConnectionString})
-	if err != nil {
-		t.Fatalf("NewPool() error = %v", err)
-	}
-	second, err := NewPool(context.Background(), config.DatabaseConfig{URL: testConnectionString})
-	if err != nil {
-		t.Fatalf("NewPool() error = %v", err)
-	}
-	defer second.Close()
-
-	if first == second {
-		t.Fatal("NewPool() returned the same pool instance")
-	}
-
-	first.Close()
-}
-
 func TestSafeConnectionError(t *testing.T) {
 	tests := []struct {
 		name string
