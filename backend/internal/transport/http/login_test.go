@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -242,11 +241,6 @@ func TestLoginRouteRequiresAuthenticator(t *testing.T) {
 
 // newLoginTestEngine returns an engine with the auth routes mounted over a migrated test database, plus its authenticator.
 func newLoginTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool, *auth.Authenticator) {
-	return newLoginTestEngineWithLogger(t, testLogger(t))
-}
-
-// newLoginTestEngineWithLogger is newLoginTestEngine with a caller-supplied logger, so a test can assert which log lines a route emits.
-func newLoginTestEngineWithLogger(t *testing.T, logger *slog.Logger) (*gin.Engine, *pgxpool.Pool, *auth.Authenticator) {
 	t.Helper()
 
 	url := os.Getenv("TEST_DATABASE_URL")
@@ -279,7 +273,7 @@ func newLoginTestEngineWithLogger(t *testing.T, logger *slog.Logger) (*gin.Engin
 		}
 	})
 
-	engine := newEngine(testConfig(t), logger, func(ctx context.Context) error { return nil }, authenticator, nil, nil, nil, nil)
+	engine := newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error { return nil }, authenticator, nil, nil, nil, nil)
 	return engine, pool, authenticator
 }
 
