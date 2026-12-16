@@ -959,3 +959,139 @@ func countDocuments(t *testing.T, pool *pgxpool.Pool) int {
 func isNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound)
 }
+
+func TestListByUserReturnsOnlyActiveDocumentsOrderedNewestFirst(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "list@example.com")
+	ctx := context.Background()
+
+	first := reserveTestDocument(t, repository, userID, "first.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, first.ID, 1024, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded first error = %v", err)
+	}
+
+	second := reserveTestDocument(t, repository, userID, "second.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, second.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded second error = %v", err)
+	}
+
+	third := reserveTestDocument(t, repository, userID, "third.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, third.ID, 4096, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded third error = %v", err)
+	}
+	markDeleting(t, pool, third.ID)
+
+	otherID := seedUser(t, pool, "other@example.com")
+	reserveTestDocument(t, repository, otherID, "other.pdf")
+
+	documents, err := repository.ListByUser(ctx, userID)
+	if err != nil {
+		t.Fatalf("ListByUser() error = %v", err)
+	}
+
+	if len(documents) != 2 {
+		t.Fatalf("ListByUser() returned %d documents, want 2", len(documents))
+	}
+
+	if documents[0].ID != second.ID || documents[1].ID != first.ID {
+		t.Errorf("ListByUser() order = [%s, %s], want [%s, %s] (newest first)",
+			documents[0].ID, documents[1].ID, second.ID, first.ID)
+	}
+
+	for _, doc := range documents {
+		if doc.DeletionStatus != "active" {
+			t.Errorf("document %s deletion_status = %q, want active", doc.ID, doc.DeletionStatus)
+		}
+		if doc.CompletedAt != nil {
+			t.Errorf("document %s completed_at = %v, want nil", doc.ID, doc.CompletedAt)
+		}
+		if doc.StorageKey == "" {
+			t.Errorf("document %s storage_key is empty", doc.ID)
+		}
+	}
+}
+
+func TestListByUserExcludesDeletingDocuments(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "list-deleting@example.com")
+	ctx := context.Background()
+
+	active := reserveTestDocument(t, repository, userID, "active.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, active.ID, 1024, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded error = %v", err)
+	}
+
+	deleting := reserveTestDocument(t, repository, userID, "deleting.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, deleting.ID, 1024, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded error = %v", err)
+	}
+	markDeleting(t, pool, deleting.ID)
+
+	documents, err := repository.ListByUser(ctx, userID)
+	if err != nil {
+		t.Fatalf("ListByUser() error = %v", err)
+	}
+
+	if len(documents) != 1 {
+		t.Fatalf("ListByUser() returned %d documents, want 1", len(documents))
+	}
+	if documents[0].ID != active.ID {
+		t.Errorf("ListByUser() returned %s, want %s", documents[0].ID, active.ID)
+	}
+}
+
+func TestListByUserScopesToOwner(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	ownerID := seedUser(t, pool, "list-owner@example.com")
+	otherID := seedUser(t, pool, "list-other@example.com")
+	ctx := context.Background()
+
+	reserveTestDocument(t, repository, ownerID, "owner.pdf")
+	reserveTestDocument(t, repository, otherID, "other.pdf")
+
+	ownerDocs, err := repository.ListByUser(ctx, ownerID)
+	if err != nil {
+		t.Fatalf("ListByUser() for owner error = %v", err)
+	}
+	if len(ownerDocs) != 1 {
+		t.Errorf("owner documents = %d, want 1", len(ownerDocs))
+	}
+
+	otherDocs, err := repository.ListByUser(ctx, otherID)
+	if err != nil {
+		t.Fatalf("ListByUser() for other error = %v", err)
+	}
+	if len(otherDocs) != 1 {
+		t.Errorf("other documents = %d, want 1", len(otherDocs))
+	}
+	if otherDocs[0].ID == ownerDocs[0].ID {
+		t.Error("other user's list returned owner's document")
+	}
+}
+
+func TestListByUserReturnsEmptyForNoDocuments(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "empty@example.com")
+	ctx := context.Background()
+
+	documents, err := repository.ListByUser(ctx, userID)
+	if err != nil {
+		t.Fatalf("ListByUser() error = %v", err)
+	}
+
+	if len(documents) != 0 {
+		t.Errorf("ListByUser() returned %d documents, want 0", len(documents))
+	}
+}
+
+func TestListByUserGuardsMissingUserID(t *testing.T) {
+	repository := &Repository{}
+
+	if _, err := repository.ListByUser(context.Background(), uuid.Nil); err == nil {
+		t.Error("ListByUser() without user id error = nil, want a rejection")
+	}
+}
