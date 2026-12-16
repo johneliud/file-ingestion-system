@@ -1,10 +1,13 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +82,9 @@ type fakeProvider struct {
 	failAt int
 	err    error
 
+	// answer replaces the answer the provider reports, so a case can serve output outside the structured summary contract.
+	answer string
+
 	calls int
 }
 
@@ -91,8 +97,13 @@ func (p *fakeProvider) Summarize(context.Context, summarization.Request) (summar
 		return summarization.Result{}, p.err
 	}
 
+	answer := p.answer
+	if answer == "" {
+		answer = integrationAnswer
+	}
+
 	return summarization.Result{
-		Text:         integrationAnswer,
+		Text:         answer,
 		Model:        providerModel,
 		InputTokens:  &providerInputTokens,
 		OutputTokens: &providerOutputTokens,
@@ -122,6 +133,13 @@ type integration struct {
 
 // newIntegration reserves a database, a user, a document and its processing job, and builds the pipeline over them; the pipeline itself extracts the stored document and stores the result.
 func newIntegration(t *testing.T) *integration {
+	t.Helper()
+
+	return newIntegrationWith(t, &fakeEngine{result: extractionResult()}, []byte(testStoredDocument), testLimits())
+}
+
+// newIntegrationWith reserves the same rows over the extraction engine and the stored document the case supplies, so a case can run the pipeline over a real uploaded fixture.
+func newIntegrationWith(t *testing.T, extractor extractionEngine, stored []byte, limits extraction.Limits) *integration {
 	t.Helper()
 
 	pool := newIntegrationPool(t)
@@ -184,12 +202,11 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatalf("newSummaryCompletion() error = %v", err)
 	}
 
-	extraction := &fakeEngine{result: extractionResult()}
-	store := &fakeObjectStore{content: []byte(testStoredDocument)}
+	store := &fakeObjectStore{content: stored}
 	processingPipeline, err := newPipeline(logger, jobRepository, documentRepository, contentRepository,
-		store, extraction,
+		store, extractor,
 		summarizationStage{engine: engine, runs: runRepository, completions: completion},
-		testLimits(), testExtractionTimeout, integrationRenewalInterval)
+		limits, testExtractionTimeout, integrationRenewalInterval)
 	if err != nil {
 		t.Fatalf("newPipeline() error = %v", err)
 	}
@@ -199,7 +216,7 @@ func newIntegration(t *testing.T) *integration {
 		jobs:       jobRepository,
 		summaries:  summaryRepository,
 		provider:   provider,
-		engine:     extraction,
+		engine:     fakeExtractor(extractor),
 		store:      store,
 		pipeline:   processingPipeline,
 		userID:     userID,
@@ -211,6 +228,13 @@ func newIntegration(t *testing.T) *integration {
 	}
 
 	return subject
+}
+
+// fakeExtractor answers the fake extraction engine a case reconfigures, or nil when the case runs the real one.
+func fakeExtractor(extractor extractionEngine) *fakeEngine {
+	fake, _ := extractor.(*fakeEngine)
+
+	return fake
 }
 
 // seedJob records the queued processing job of the document.
@@ -265,6 +289,74 @@ func extractionResult() extraction.Result {
 	}
 
 	return extraction.Result{Chunks: chunks}
+}
+
+// pdfFixture assembles one uploaded PDF holding the given page of text per page, which the real extraction engine reads one chunk at a time.
+func pdfFixture(t *testing.T, pages ...string) []byte {
+	t.Helper()
+
+	const (
+		catalogNumber   = 1
+		pageTreeNumber  = 2
+		fontNumber      = 3
+		firstPageNumber = 4
+	)
+
+	pageNumbers := make([]int, len(pages))
+	total := firstPageNumber
+	for index := range pages {
+		pageNumbers[index] = total
+		total += 2 // the content stream object follows its page object
+	}
+
+	var body bytes.Buffer
+	offsets := make([]int, total)
+	write := func(number int, dictionary string) {
+		offsets[number] = body.Len()
+		fmt.Fprintf(&body, "%d 0 obj\n%s\nendobj\n", number, dictionary)
+	}
+	writeStream := func(number int, dictionary string, content []byte) {
+		offsets[number] = body.Len()
+		fmt.Fprintf(&body, "%d 0 obj\n%sstream\n", number, dictionary)
+		body.Write(content)
+		body.WriteString("\nendstream\nendobj\n")
+	}
+	kids := make([]string, 0, len(pages))
+	for _, number := range pageNumbers {
+		kids = append(kids, fmt.Sprintf("%d 0 R", number))
+	}
+
+	body.WriteString("%PDF-1.7\n")
+	write(catalogNumber, fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R >>", pageTreeNumber))
+	write(pageTreeNumber, fmt.Sprintf("<< /Type /Pages /Count %d /Kids [%s] >>", len(pages), strings.Join(kids, " ")))
+	write(fontNumber, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+	for index, text := range pages {
+		page := pageNumbers[index]
+		content := pdfTextStream(text)
+		writeStream(page+1, fmt.Sprintf("<< /Length %d >>", len(content)), content)
+		write(page, fmt.Sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] "+
+			"/Resources << /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>", pageTreeNumber, fontNumber, page+1))
+	}
+
+	startOfXref := body.Len()
+	fmt.Fprintf(&body, "xref\n0 %d\n", total)
+	body.WriteString("0000000000 65535 f \n")
+	for number := 1; number < total; number++ {
+		fmt.Fprintf(&body, "%010d 00000 n \n", offsets[number])
+	}
+	fmt.Fprintf(&body, "trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n", total, catalogNumber, startOfXref)
+
+	return body.Bytes()
+}
+
+// pdfTextStream wraps one line of page text in a content stream that shows it.
+func pdfTextStream(line string) []byte {
+	var content bytes.Buffer
+	content.WriteString("BT /F1 12 Tf 72 720 Td\n")
+	fmt.Fprintf(&content, "(%s) Tj\n", line)
+	content.WriteString("ET\n")
+
+	return content.Bytes()
 }
 
 // newIntegrationPool creates a dedicated database on the test server, applies the repository migrations to it, and drops it afterwards.
@@ -514,6 +606,85 @@ func (i *integration) storedChunkCount(t *testing.T) int {
 	return chunks
 }
 
+// storedChunk is one chunk of the stored extraction result, read straight from the table.
+type storedChunk struct {
+	index int
+	page  *int
+	text  string
+}
+
+// storedChunks reads the stored extraction chunks in chunk_index order.
+func (i *integration) storedChunks(t *testing.T) []storedChunk {
+	t.Helper()
+
+	rows, err := i.pool.Query(context.Background(), `SELECT chunk_index, page_number, text
+		FROM document_content_chunks WHERE document_id = $1 ORDER BY chunk_index`, i.documentID)
+	if err != nil {
+		t.Fatalf("read the chunks of document %s error = %v", i.documentID, err)
+	}
+	defer rows.Close()
+
+	chunks := make([]storedChunk, 0)
+	for rows.Next() {
+		chunk := storedChunk{}
+		if err := rows.Scan(&chunk.index, &chunk.page, &chunk.text); err != nil {
+			t.Fatalf("scan a chunk of document %s error = %v", i.documentID, err)
+		}
+		chunks = append(chunks, chunk)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the chunks of document %s error = %v", i.documentID, err)
+	}
+
+	return chunks
+}
+
+// storedSectionIndices reads the source chunk indices every stored section recorded, in section order.
+func (i *integration) storedSectionIndices(t *testing.T) [][]int32 {
+	t.Helper()
+
+	rows, err := i.pool.Query(context.Background(), `SELECT s.source_chunk_indices FROM section_summaries s
+		JOIN summarization_runs r ON r.id = s.summarization_run_id
+		WHERE r.document_id = $1 ORDER BY s.section_index`, i.documentID)
+	if err != nil {
+		t.Fatalf("read the stored sections of document %s error = %v", i.documentID, err)
+	}
+	defer rows.Close()
+
+	indices := make([][]int32, 0)
+	for rows.Next() {
+		var recorded []int32
+		if err := rows.Scan(&recorded); err != nil {
+			t.Fatalf("scan a stored section of document %s error = %v", i.documentID, err)
+		}
+		indices = append(indices, recorded)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the stored sections of document %s error = %v", i.documentID, err)
+	}
+
+	return indices
+}
+
+// storedSummaryFields reads the stored structured summary of the document under test, field by field.
+func (i *integration) storedSummaryFields(t *testing.T) summaries.StructuredSummary {
+	t.Helper()
+
+	var encoded []byte
+	if err := i.pool.QueryRow(context.Background(),
+		"SELECT summary_jsonb FROM document_summaries WHERE document_id = $1", i.documentID,
+	).Scan(&encoded); err != nil {
+		t.Fatalf("read the stored summary of document %s error = %v", i.documentID, err)
+	}
+
+	var summary summaries.StructuredSummary
+	if err := json.Unmarshal(encoded, &summary); err != nil {
+		t.Fatalf("decode the stored summary of document %s error = %v", i.documentID, err)
+	}
+
+	return summary
+}
+
 // markDeleting moves the document under test into the deletion lifecycle, the way a deletion request does.
 func (i *integration) markDeleting(t *testing.T) {
 	t.Helper()
@@ -654,6 +825,167 @@ func TestWorkerPassSummarizesTheExtractedDocumentAndCompletesIt(t *testing.T) {
 	}
 }
 
+// pdfLimits bound the extraction of the uploaded PDF fixture one case reads, wide enough for its bytes.
+func pdfLimits() extraction.Limits {
+	return extraction.Limits{MaxBytes: 1 << 20, MaxPages: testMaxPages}
+}
+
+func TestWorkerPassSummarizesAnUploadedPDFThroughTheRealExtractionEngine(t *testing.T) {
+	// Five pages whose text runs past the input budget of one call, so the run holds two sections instead of one.
+	pages := []string{"aaaa", "bbbb", "cccc", "dddd", "eeee"}
+	extractor, err := extraction.NewEngine(extraction.NewPDFExtractor())
+	if err != nil {
+		t.Fatalf("extraction.NewEngine() error = %v", err)
+	}
+	subject := newIntegrationWith(t, extractor, pdfFixture(t, pages...), pdfLimits())
+
+	subject.run(t)
+	// Two section calls and one combination, so every section was summarized exactly once.
+	subject.assertCompleted(t, 3)
+
+	// The uploaded PDF was extracted into one chunk per page, in page order.
+	chunks := subject.storedChunks(t)
+	if len(chunks) != len(pages) {
+		t.Fatalf("stored chunks = %d, want one per page of the uploaded PDF", len(chunks))
+	}
+	for index, chunk := range chunks {
+		if chunk.index != index+1 {
+			t.Errorf("stored chunk index = %d, want %d", chunk.index, index+1)
+		}
+		if chunk.page == nil || *chunk.page != index+1 {
+			t.Errorf("stored chunk %d page = %v, want page %d", index+1, chunk.page, index+1)
+		}
+		if !strings.Contains(chunk.text, pages[index]) {
+			t.Errorf("stored chunk %d text = %q, want the text of page %d", index+1, chunk.text, index+1)
+		}
+	}
+
+	// Each section recorded the source chunk indices it covered, once and in order.
+	if want := [][]int32{{1, 2, 3}, {4, 5}}; !sameSectionIndices(subject.storedSectionIndices(t), want) {
+		t.Errorf("stored source chunk indices = %v, want %v", subject.storedSectionIndices(t), want)
+	}
+	if want := []int{1, 2}; !sameSections(subject.storedSections(t), want) {
+		t.Errorf("stored sections = %v, want the two contiguous sections %v", subject.storedSections(t), want)
+	}
+
+	// The stored summary holds every field of the structured summary contract.
+	var wantSummary summaries.StructuredSummary
+	if err := json.Unmarshal([]byte(integrationAnswer), &wantSummary); err != nil {
+		t.Fatalf("decode the contract answer error = %v", err)
+	}
+	if got := subject.storedSummaryFields(t); !reflect.DeepEqual(got, wantSummary) {
+		t.Errorf("stored summary = %+v, want %+v", got, wantSummary)
+	}
+}
+
+func TestWorkerPassKeepsThePriorSummaryAndTheExtractedContentAfterARetryableFailure(t *testing.T) {
+	subject := newIntegration(t)
+	// A prior successful summary stays untouched by an attempt the provider rate limited.
+	prior := seedPriorSummary(t, subject)
+	subject.provider.failAt = 2
+	subject.provider.err = fmt.Errorf("openrouter returned status 429: provider rate limit reached: %w (%w)",
+		summarization.ErrRateLimited, summarization.ErrRetryable)
+
+	subject.run(t)
+
+	stored := subject.storedSummary(t)
+	if stored == nil {
+		t.Fatal("summary row = nil, want the prior summary kept")
+	}
+	if stored.provider != prior.provider || stored.model != prior.model {
+		t.Errorf("summary row = (%s, %s), want the prior summary (%s, %s) kept",
+			stored.provider, stored.model, prior.provider, prior.model)
+	}
+	if got := subject.storedSummaryFields(t).Overview; got != "prior overview" {
+		t.Errorf("stored overview = %q, want the prior overview kept", got)
+	}
+	if rows := countRows(t, subject.pool, "document_summaries", subject.documentID); rows != 1 {
+		t.Errorf("summary rows = %d, want the one prior row and no partial summary", rows)
+	}
+	if chunks := subject.storedChunkCount(t); chunks != len(integrationChunks) {
+		t.Errorf("stored chunks = %d, want the extracted content kept while the attempt is requeued", chunks)
+	}
+
+	// The run stays running for the resume, and the section it finished stays stored.
+	status, completedAt, _ := subject.storedRun(t)
+	if status != "running" || completedAt != nil {
+		t.Errorf("summarization run = (%q, %v), want running with no completion time", status, completedAt)
+	}
+	if want := []int{1}; !sameSections(subject.storedSections(t), want) {
+		t.Errorf("stored sections = %v, want the one finished section kept", subject.storedSections(t))
+	}
+
+	// The failed attempt is recorded on the job, which is requeued for the next one.
+	job := subject.storedJob(t)
+	if job.status != "queued" || job.attempts != 1 {
+		t.Errorf("job = (%q, %d), want queued after the first attempt", job.status, job.attempts)
+	}
+	if job.lastError == nil || !strings.Contains(*job.lastError, "rate limit") {
+		t.Errorf("job last error = %v, want the provider failure recorded", job.lastError)
+	}
+}
+
+func TestWorkerPassRejectsMalformedProviderOutputWithoutStoringASummary(t *testing.T) {
+	// One entry past the per-array bound the structured summary contract sets.
+	overLimit := make([]string, 0, 101)
+	for index := 1; index <= 101; index++ {
+		overLimit = append(overLimit, fmt.Sprintf("point-%d", index))
+	}
+	overLimitAnswer, err := json.Marshal(map[string]any{
+		"overview":           "overview",
+		"key_points":         overLimit,
+		"important_findings": []string{},
+		"conclusions":        []string{},
+		"notable_details":    []string{},
+	})
+	if err != nil {
+		t.Fatalf("marshal the over-limit provider answer: %v", err)
+	}
+
+	answers := map[string]string{
+		"missing fields":      `{"overview":"overview"}`,
+		"wrong types":         `{"overview":42,"key_points":"one","important_findings":[],"conclusions":[],"notable_details":[]}`,
+		"empty overview":      `{"overview":"   ","key_points":[],"important_findings":[],"conclusions":[],"notable_details":[]}`,
+		"an array over limit": string(overLimitAnswer),
+	}
+
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			subject := newIntegration(t)
+			subject.provider.answer = answer
+
+			subject.run(t)
+
+			// No partial summary is ever stored for an answer outside the contract.
+			if rows := countRows(t, subject.pool, "document_summaries", subject.documentID); rows != 0 {
+				t.Errorf("summary rows = %d, want none for a provider answer outside the contract", rows)
+			}
+			if summary := subject.storedSummary(t); summary != nil {
+				t.Errorf("summary row = %+v, want none for a provider answer outside the contract", summary)
+			}
+			// Every section was summarized and stored before the combination was rejected.
+			if calls := subject.provider.recordedCalls(); calls != len(integrationChunks)+1 {
+				t.Errorf("provider calls = %d, want one per section and one combination", calls)
+			}
+			if chunks := subject.storedChunkCount(t); chunks != len(integrationChunks) {
+				t.Errorf("stored chunks = %d, want the extracted content kept", chunks)
+			}
+
+			// The run is settled failed with the cause, and the job is requeued while attempts remain.
+			status, _, errorMessage := subject.storedRun(t)
+			if status != "failed" {
+				t.Errorf("summarization run status = %q, want failed", status)
+			}
+			if errorMessage == nil || !strings.Contains(*errorMessage, summarizer.ErrInvalidOutput.Error()) {
+				t.Errorf("summarization run error message = %v, want the invalid output recorded", errorMessage)
+			}
+			if job := subject.storedJob(t); job.status != "queued" || job.attempts != 1 {
+				t.Errorf("job = (%q, %d), want queued after the first attempt", job.status, job.attempts)
+			}
+		})
+	}
+}
+
 func TestWorkerPassKeepsFiveCompletedDocumentsAndCleansUpTheSixth(t *testing.T) {
 	subject := newIntegration(t)
 	// Five completed documents already fill the retention limit, oldest first.
@@ -766,6 +1098,7 @@ func TestWorkerPassSettlesTheRunFailedOnAPermanentFailure(t *testing.T) {
 		chunks  int
 	}{
 		{name: "provider rejected the credentials", wrap: permanentCause(summarization.ErrInvalidCredentials, summarization.ErrPermanent), runRows: 1, chunks: len(integrationChunks)},
+		{name: "provider refused the model", wrap: permanentCause(summarization.ErrUnsupportedModel, summarization.ErrPermanent), runRows: 1, chunks: len(integrationChunks)},
 		{name: "input over budget", wrap: summarizerCause(summarizer.ErrInputOverBudget), runRows: 1, chunks: len(integrationChunks)},
 		{name: "too many sections", wrap: summarizerCause(summarizer.ErrTooManySections), runRows: 1, chunks: len(integrationChunks)},
 		{name: "invalid output", wrap: summarizerCause(summarizer.ErrInvalidOutput), runRows: 1, chunks: len(integrationChunks)},
@@ -806,6 +1139,10 @@ func TestWorkerPassSettlesTheRunFailedOnAPermanentFailure(t *testing.T) {
 				if stored.provider != prior.provider || stored.model != prior.model {
 					t.Errorf("summary row on attempt %d = (%s, %s), want the prior summary (%s, %s) kept",
 						attempt, stored.provider, stored.model, prior.provider, prior.model)
+				}
+				// A failed regeneration never stores a partial summary, so the prior row stays the only one.
+				if rows := countRows(t, subject.pool, "document_summaries", subject.documentID); rows != 1 {
+					t.Errorf("summary rows on attempt %d = %d, want the one prior row kept", attempt, rows)
 				}
 				if chunks := subject.storedChunkCount(t); chunks != testCase.chunks {
 					t.Errorf("stored chunks on attempt %d = %d, want %d kept", attempt, chunks, testCase.chunks)
@@ -1095,6 +1432,20 @@ func summarizerCause(sentinel error) func(error) error {
 	return func(cause error) error {
 		return fmt.Errorf("summarize the document: %w: %w", cause, sentinel)
 	}
+}
+
+// sameSectionIndices reports whether the stored sections recorded exactly the wanted source chunk indices, in order.
+func sameSectionIndices(got, want [][]int32) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for index := range want {
+		if !reflect.DeepEqual(got[index], want[index]) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // sameSections reports whether the stored section indices are exactly the wanted prefix.

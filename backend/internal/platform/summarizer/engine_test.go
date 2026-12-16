@@ -2,6 +2,7 @@ package summarizer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -17,6 +18,9 @@ import (
 // validSummaryJSON is a provider answer that satisfies the structured summary contract.
 const validSummaryJSON = `{"overview":"overview","key_points":["point"],"important_findings":["finding"],` +
 	`"conclusions":["conclusion"],"notable_details":["detail"]}`
+
+// maxSummaryEntries mirrors the per-array entry bound the summary repository validates under.
+const maxSummaryEntries = 100
 
 // wantSummary is the normalized form of validSummaryJSON.
 var wantSummary = summaries.StructuredSummary{
@@ -389,10 +393,30 @@ func TestSummarizeRestartsWhenTheStoredSectionsDoNotBackThePlan(t *testing.T) {
 }
 
 func TestSummarizeRejectsInvalidProviderOutput(t *testing.T) {
+	// One entry past the per-field bound, which normalization counts after deduplication.
+	overLimit := make([]string, 0, maxSummaryEntries+1)
+	for index := 1; index <= maxSummaryEntries+1; index++ {
+		overLimit = append(overLimit, fmt.Sprintf("point-%d", index))
+	}
+	overLimitJSON, err := json.Marshal(map[string]any{
+		"overview":           "overview",
+		"key_points":         overLimit,
+		"important_findings": []string{},
+		"conclusions":        []string{},
+		"notable_details":    []string{},
+	})
+	if err != nil {
+		t.Fatalf("marshal the over-limit provider answer: %v", err)
+	}
+
 	for name, text := range map[string]string{
-		"not JSON":              "not a structured summary",
-		"a missing array field": `{"overview":"overview","key_points":null,"important_findings":[],"conclusions":[],"notable_details":[]}`,
-		"a blank overview":      `{"overview":"  ","key_points":[],"important_findings":[],"conclusions":[],"notable_details":[]}`,
+		"not JSON":                      "not a structured summary",
+		"a missing array field":         `{"overview":"overview","key_points":null,"important_findings":[],"conclusions":[],"notable_details":[]}`,
+		"a blank overview":              `{"overview":"  ","key_points":[],"important_findings":[],"conclusions":[],"notable_details":[]}`,
+		"no arrays at all":              `{"overview":"overview"}`,
+		"an overview of the wrong type": `{"overview":42,"key_points":[],"important_findings":[],"conclusions":[],"notable_details":[]}`,
+		"an array of the wrong type":    `{"overview":"overview","key_points":"one","important_findings":[],"conclusions":[],"notable_details":[]}`,
+		"an array past the entry limit": string(overLimitJSON),
 	} {
 		t.Run(name, func(t *testing.T) {
 			provider := &fakeProvider{script: []scriptedCall{{result: providerResult(text, nil)}}}

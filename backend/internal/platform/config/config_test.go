@@ -662,6 +662,56 @@ func TestLoadWorker(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("requires the summarization configuration without leaking the secret", func(t *testing.T) {
+		clearConfigEnvironment(t)
+		t.Setenv(environmentVariable, "test")
+		t.Setenv(databaseURLVariable, testDatabaseURL)
+		setRequiredStorage(t)
+
+		_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		assertErrorContains(t, err, openRouterAPIKeyVariable+" is required")
+
+		t.Setenv(openRouterAPIKeyVariable, "   ")
+		_, err = loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		assertErrorContains(t, err, openRouterAPIKeyVariable+" must not be empty")
+
+		secretKey := "sk-or-secret-value-must-not-leak"
+		t.Setenv(openRouterAPIKeyVariable, secretKey)
+		_, err = loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		assertErrorContains(t, err, openRouterModelVariable+" is required")
+		if strings.Contains(err.Error(), secretKey) {
+			t.Errorf("error = %q, must not carry the api key", err)
+		}
+	})
+
+	t.Run("rejects invalid summarization values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "relative base url", key: openRouterBaseURLVariable, value: "openrouter.example/api/v1", want: openRouterBaseURLVariable + " must be an absolute http or https URL with a host"},
+			{name: "negative timeout", key: openRouterTimeoutVariable, value: "-5s", want: openRouterTimeoutVariable + " must be a positive duration"},
+			{name: "zero input tokens", key: openRouterMaxInputTokensVariable, value: "0", want: openRouterMaxInputTokensVariable + " must be an integer greater than zero"},
+			{name: "negative output tokens", key: openRouterMaxOutputTokensVariable, value: "-1", want: openRouterMaxOutputTokensVariable + " must be an integer greater than zero"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				clearConfigEnvironment(t)
+				t.Setenv(environmentVariable, "test")
+				t.Setenv(databaseURLVariable, testDatabaseURL)
+				setRequiredStorage(t)
+				setRequiredSummarization(t)
+				t.Setenv(tt.key, tt.value)
+
+				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.want)
+			})
+		}
+	})
 }
 
 func TestLoadLoggingConfig(t *testing.T) {
