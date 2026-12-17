@@ -24,10 +24,6 @@ func (v Validator) VerifyStored(ctx context.Context, store storage.ObjectStorage
 	switch strings.ToLower(extension) {
 	case ExtensionPDF:
 		return v.verifyPDF(ctx, store, key, wantSHA256)
-	case ExtensionDOCX, ExtensionXLSX, ExtensionPPTX:
-		return v.verifyArchive(ctx, store, key, wantSHA256)
-	case ExtensionTXT:
-		return v.verifyText(ctx, store, key, wantSHA256)
 	default:
 		return fmt.Errorf("%w: %q, want one of %s", ErrUnsupportedExtension, extension, strings.Join(supportedExtensions, ", "))
 	}
@@ -88,18 +84,4 @@ func (v Validator) verifyPDF(ctx context.Context, store storage.ObjectStorage, k
 	}
 
 	return trailer.validate()
-}
-
-// verifyText streams the stored text once, hashing it while the UTF-8 and NUL checks run.
-func (v Validator) verifyText(ctx context.Context, store storage.ObjectStorage, key, wantSHA256 string) error {
-	var text textInspector
-	digest, err := readAndHash(ctx, store, key, v.MaxStoredBytes, &text)
-	if err != nil {
-		return err
-	}
-	if err := compareDigest(digest, wantSHA256); err != nil {
-		return err
-	}
-
-	return text.validate()
 }

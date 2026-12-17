@@ -98,9 +98,9 @@ Document lifecycle state follows the approved `upload_status`, `processing_statu
 Supported formats:
 - PDF
 
-DOCX, XLSX, PPTX and TXT extraction are deferred to future work; uploads of those formats remain supported.
+Other document formats are not accepted at the upload boundary in Phase 1.
 
-An uploaded format without an implemented extractor is not a processing failure: it receives no processing job and remains pending.
+Every accepted upload is queued for processing.
 
 Delivered scope:
 - Format-specific extraction implementations.
@@ -233,11 +233,11 @@ These capabilities belong to later phases unless an explicitly approved requirem
 Phase 1 is complete when:
 
 1. Users can register and authenticate.
-2. Users can upload PDF, DOCX, XLSX, PPTX, and TXT documents up to 25 MB.
+2. Users can upload PDF documents up to 25 MB.
 3. Invalid, unsupported, and oversized files are rejected safely.
 4. Validated files are stored privately.
 5. Documents are processed asynchronously.
-6. Extracted content produces useful AI-generated summaries for formats with implemented extraction (PDF in Phase 1).
+6. Extracted PDF content produces useful AI-generated summaries.
 7. Users can view and download summaries.
 8. Processing progress and failures are communicated accurately.
 9. Cross-user document and processing access is prevented.

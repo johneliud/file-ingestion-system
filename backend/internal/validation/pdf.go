@@ -47,7 +47,10 @@ func (p *pdfTrailer) Write(chunk []byte) (int, error) {
 			p.carry = p.carry[len(p.carry)-carry:]
 		}
 	}
-	p.tail = appendTail(p.tail, chunk, pdfTailBytes)
+	p.tail = append(p.tail, chunk...)
+	if len(p.tail) > pdfTailBytes {
+		p.tail = p.tail[len(p.tail)-pdfTailBytes:]
+	}
 
 	return len(chunk), nil
 }

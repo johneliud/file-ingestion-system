@@ -138,12 +138,8 @@ func (s documentService) Upload(ctx context.Context, userID uuid.UUID, upload fi
 	return s.repository.GetByID(ctx, userID, document.ID)
 }
 
-// enqueueProcessing returns the companion write that queues a processing job, and none for a format no extractor is implemented for, so a format the worker cannot read never becomes a processing failure.
+// enqueueProcessing returns the companion write that queues a processing job for an accepted upload.
 func (s documentService) enqueueProcessing(document *documents.Document) documents.CompleteUploadFunc {
-	if document.FileExtension != validation.ExtensionPDF {
-		return nil
-	}
-
 	return func(ctx context.Context, tx pgx.Tx) error {
 		return s.jobs.Enqueue(ctx, tx, document.ID)
 	}
@@ -342,8 +338,7 @@ func writeDocumentFailure(c *gin.Context, logger *slog.Logger, err error) {
 	case errors.Is(err, documents.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "document not found"})
 	case errors.Is(err, validation.ErrEmptyContent), errors.Is(err, validation.ErrContentMismatch),
-		errors.Is(err, validation.ErrInvalidPDF), errors.Is(err, validation.ErrInvalidArchive),
-		errors.Is(err, validation.ErrInvalidText), errors.Is(err, validation.ErrArchiveTooLarge):
+		errors.Is(err, validation.ErrInvalidPDF):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid upload content"})
 	default:
 		logger.Error("document request failed", "error", loggableError(err))
