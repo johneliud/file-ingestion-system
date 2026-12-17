@@ -301,8 +301,8 @@ function defineContrastSuite(scheme: 'light' | 'dark'): void {
       const pairs = await contrastPairs(page, {
         heading: 'main #dashboard-heading',
         muted: 'main .text-muted',
-        identity: 'main dd',
-        signOut: 'main button[type="button"]',
+        sidebarLink: 'app-sidebar nav a',
+        signOut: 'app-sidebar button[type="button"]',
       });
 
       for (const [label, pair] of Object.entries(pairs)) {
@@ -375,9 +375,7 @@ test.describe('responsive layout', () => {
       // The same region carries the success notice after a registration, captured while it is on screen.
       await page.goto(`/login?registered=${encodeURIComponent(email)}`);
       const success = page.getByRole('status');
-      await expect(success).toHaveText(
-        `Account created for ${email}. Sign in to continue.`,
-      );
+      await expect(success).toHaveText(`Account created for ${email}. Sign in to continue.`);
       await page.screenshot({
         path: `../artifacts/screenshots/issue-43/implementation/${viewport.name}/registered-notification.png`,
       });
@@ -437,7 +435,7 @@ test.describe('assistive-technology structure', () => {
     `);
   });
 
-  test('dashboard exposes the identity the server reported', async ({ page }) => {
+  test('dashboard exposes its statistics and library entry point', async ({ page }) => {
     const email = uniqueEmail('aria-dashboard');
     await registerUser(page, email);
     await loginUser(page, email);
@@ -446,12 +444,43 @@ test.describe('assistive-technology structure', () => {
       - main:
         - region "Dashboard":
           - heading "Dashboard" [level=1]
-          - paragraph: This is the protected application area. The server decided that you may see it.
-          - term: User ID
-          - definition: /[0-9a-f-]{36}/
-          - term: Email address
-          - definition: ${email}
-          - button "Sign out"
+          - paragraph: Overview of your documents and processing.
+          - term: Total documents
+          - definition: "0"
+          - term: Uploaded
+          - definition: "0"
+          - term: Pending processing
+          - definition: "0"
+          - term: Processing
+          - definition: "0"
+          - term: Completed
+          - definition: "0"
+          - term: Failed
+          - definition: "0"
+          - region "Upload a document":
+            - heading "Upload a document" [level=2]
+            - paragraph: Add one PDF to your private workspace.
+            - form "Upload a document":
+              - text: PDF file
+              - paragraph: "/PDF only\\\\. Maximum file size: \\\\d+ MB\\\\./"
+              - button "PDF file"
+              - button "Upload PDF"
+          - paragraph: Manage all your documents in the library.
+          - link "Open document library":
+            - /url: /library
+    `);
+
+    await expect(page.locator('app-sidebar')).toMatchAriaSnapshot(`
+      - complementary:
+        - navigation "Main":
+          - list:
+            - listitem:
+              - link "Dashboard":
+                - /url: /dashboard
+            - listitem:
+              - link "Library":
+                - /url: /library
+        - button "Sign out"
     `);
   });
 });

@@ -121,3 +121,11 @@ main > app-register {
   width: 100%;
   flex: 1 1 auto;
 }
+
+main > app-dashboard,
+main > app-document-library,
+main > app-document-details-placeholder {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+}

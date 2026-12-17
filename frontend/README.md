@@ -87,6 +87,24 @@ A successful upload is announced through the notification region and followed by
 to refresh document state. Invalid selections, validation responses, session failures, server
 failures, and network failures have visible error states.
 
+## Dashboard and document library
+
+The dashboard (`/dashboard`) shows an overview derived from `GET /documents`: total, uploaded,
+pending, processing, completed, and failed counts, plus the upload form, a link to the library,
+and the signed-in identity. It handles loading and error states with retry, and reflects the
+shared `DocumentsService` state after an upload refresh.
+
+The **Library** route (`/library`) lists all active documents for the authenticated user with
+filename, format, size, upload date, upload status, processing status, and a link to document
+details. It handles loading, empty, success, and error states with retry. Non-PDF documents in
+`pending` processing status display a note that processing is not available for that format in
+Phase 1 rather than implying active work. The library is reachable from the main navigation and
+from the dashboard overview. On narrow screens each document is shown as a stacked card with the
+same fields instead of a table, so nothing overflows the page. Document details
+(`/documents/:id`) are a placeholder
+route that states details are not yet available and links back to the library; details, summary,
+download, and live updates remain out of scope for this issue.
+
 ## Production build
 
 ```bash
@@ -150,12 +168,16 @@ the root compose file reads `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY` and `STOR
 MinIO root credentials and the bucket it creates, so the values above match the container. Set
 `STORAGE_USE_SSL=true` only when the endpoint speaks HTTPS.
 
-The specs (`e2e/auth.spec.ts`, `e2e/security.spec.ts`, `e2e/a11y.spec.ts`, and
-`e2e/upload.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each register a fresh account whose
-address carries a `crypto.randomUUID()` suffix, so the suite is re-runnable against the same
-database. The upload spec covers success, PDF-only and size validation, keyboard submission, and
-session expiry at desktop and mobile widths. Its screenshots are written to
-`../artifacts/screenshots/issue-093/implementation/`.
+The specs (`e2e/auth.spec.ts`, `e2e/security.spec.ts`, `e2e/a11y.spec.ts`,
+`e2e/upload.spec.ts`, and `e2e/library.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each
+register a fresh account whose address carries a `crypto.randomUUID()` suffix, so the suite is
+re-runnable against the same database. The upload spec covers success, PDF-only and size
+validation, keyboard submission, and session expiry at desktop and mobile widths. Its screenshots
+are written to `../artifacts/screenshots/issue-093/implementation/`. The library spec covers the
+dashboard overview, the empty and populated library, the details placeholder, and a failed load
+with retry at both widths; its screenshots are written to
+`../artifacts/screenshots/issue-094/implementation/`. To verify manually, start the dev server,
+sign in, and open `/dashboard` and `/library` at desktop and mobile widths.
 
 ## Commands
 

@@ -24,9 +24,10 @@ test('registers an account, then signs in with the same credentials', async ({ p
   await loginUser(page, email);
 
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
-  await expect(page.getByText(email)).toBeVisible();
-  const userId = await page.locator('dd').first().innerText();
-  expect(userId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  // Identity details belong to the session, not to the dashboard surface.
+  await expect(page.getByText(email)).toHaveCount(0);
+  await expect(page.getByText('User ID')).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
 });
 
 test('answers a wrong password and an unknown email with the same message', async ({ page }) => {
@@ -90,7 +91,7 @@ test('stays signed in across a reload', async ({ page }) => {
 
   // The server-managed session cookie is what survives; nothing is stored in the browser.
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
-  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
   await expect(page).toHaveURL(/\/dashboard/);
 });
 
@@ -149,13 +150,13 @@ test('mirrors sign-in and sign-out across tabs of the same browser', async ({ pa
   // Tab B opens the protected page and finds the session the server already knows about.
   await tabB.goto('/dashboard');
   await expect(tabB.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
-  await expect(tabB.getByText(email)).toBeVisible();
+  await expect(tabB.getByRole('navigation', { name: 'Main' })).toBeVisible();
 
   // Signing out in tab A reaches the open tab B through the cross-tab announcement alone: the server's 401 surfaces as the session-expired notice.
   await tabA.getByRole('button', { name: 'Sign out' }).click();
   await tabA.waitForURL(/\/login/);
   await expect(tabB.getByText('Your session has ended.')).toBeVisible();
-  await expect(tabB.getByText(email)).toBeHidden();
+  await expect(tabB.getByRole('navigation', { name: 'Main' })).toBeHidden();
 
   // Signing in again is mirrored the same way, without tab B reloading.
   await tabA.goto('/login');
@@ -163,7 +164,7 @@ test('mirrors sign-in and sign-out across tabs of the same browser', async ({ pa
   await tabA.getByLabel('Password', { exact: true }).fill('e2e-correct-horse-battery');
   await tabA.getByRole('button', { name: 'Sign in' }).click();
   await tabA.waitForURL(/\/dashboard/);
-  await expect(tabB.getByText(email)).toBeVisible();
+  await expect(tabB.getByRole('navigation', { name: 'Main' })).toBeVisible();
 });
 
 test('treats a session the server expired as unauthenticated', async ({ page }) => {
@@ -194,6 +195,6 @@ test('reports an unreachable server without dropping the known identity', async 
   await expect(page.getByRole('alert')).toHaveText(
     'Cannot reach the server. Check your connection and try again.',
   );
-  // The server never said the session was gone, so the last reported identity stays on screen.
-  await expect(page.getByText(email)).toBeVisible();
+  // The server never said the session was gone, so the confirmed session's navigation stays on screen.
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
 });
