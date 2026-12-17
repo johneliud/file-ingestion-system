@@ -1,6 +1,6 @@
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Router, provideRouter } from '@angular/router';
+import { provideRouter } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 
 import { installFakeBroadcastChannel } from '../auth/broadcast-channel.fake';
@@ -64,7 +64,6 @@ const DOCUMENTS: DocumentMetadata[] = [
 describe('Dashboard', () => {
   let fixture: ComponentFixture<Dashboard>;
   let httpMock: HttpTestingController;
-  let router: Router;
 
   beforeEach(async () => {
     installFakeBroadcastChannel();
@@ -75,7 +74,6 @@ describe('Dashboard', () => {
 
     fixture = TestBed.createComponent(Dashboard);
     httpMock = TestBed.inject(HttpTestingController);
-    router = TestBed.inject(Router);
   });
 
   afterEach(() => {
@@ -105,14 +103,17 @@ describe('Dashboard', () => {
     fixture.detectChanges();
   }
 
-  it('shows the identity the server reported', async () => {
+  it('keeps identity details off the dashboard surface', async () => {
     await renderWithDocuments();
 
-    expect(fixture.nativeElement.textContent).toContain(IDENTITY.id);
-    expect(fixture.nativeElement.textContent).toContain(IDENTITY.email);
-    const ddElements = fixture.nativeElement.querySelectorAll('dd');
-    expect(ddElements.length).toBeGreaterThanOrEqual(2);
-    expect(ddElements[ddElements.length - 2].textContent).toContain(IDENTITY.id);
+    expect(fixture.nativeElement.textContent).not.toContain(IDENTITY.id);
+    expect(fixture.nativeElement.textContent).not.toContain(IDENTITY.email);
+    expect(fixture.nativeElement.textContent).not.toContain('User ID');
+    expect(fixture.nativeElement.textContent).not.toContain('Email address');
+    expect(fixture.nativeElement.textContent).not.toContain('Sign out');
+    expect(
+      fixture.nativeElement.querySelector('dl[aria-label="Document statistics"]'),
+    ).not.toBeNull();
   });
 
   it('moves focus to the heading so the route change is announced', async () => {
@@ -231,27 +232,6 @@ describe('Dashboard', () => {
     expect(fixture.nativeElement.textContent).toContain('3');
   });
 
-  it('signs out through the server and returns the visitor to sign-in', async () => {
-    await renderWithDocuments();
-    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
-
-    (fixture.nativeElement.querySelector('button[type="button"]') as HTMLButtonElement).click();
-    const revoked = httpMock.expectOne('/auth/sessions/current');
-    expect(revoked.request.method).toBe('DELETE');
-    expect(revoked.request.headers.get('API-Version')).toBe('1');
-    expect(revoked.request.headers.get('X-CSRF-Token')).toBe(TOKEN);
-    revoked.flush(null, { status: 204, statusText: '' });
-
-    const revalidated = httpMock.expectOne('/auth/users/me');
-    revalidated.flush({ error: 'authentication required' }, { status: 401, statusText: '' });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    fixture.detectChanges();
-
-    expect(navigate).toHaveBeenCalledWith(['/login']);
-    expect(TestBed.inject(AuthService).currentUser()).toBeNull();
-    expect(fixture.nativeElement.textContent).toContain('You are not signed in');
-  });
-
   it('carries no alert container of its own; the notification region owns announcements', async () => {
     await renderWithDocuments();
 
@@ -283,7 +263,7 @@ describe('Dashboard', () => {
     await revalidation;
     fixture.detectChanges();
 
-    expect(fixture.nativeElement.textContent).toContain(IDENTITY.email);
+    expect(fixture.nativeElement.textContent).toContain('Total documents');
     expect(TestBed.inject(NotificationsService).notifications()[0]?.kind).toBe('danger');
     expect(TestBed.inject(NotificationsService).notifications()[0]?.message).toBe(
       'Cannot reach the server. Check your connection and try again.',
