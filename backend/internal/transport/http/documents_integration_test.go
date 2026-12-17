@@ -43,67 +43,57 @@ const (
 	integrationBucketRegion = "us-east-1"
 )
 
-func TestUploadEndpointStoresEverySupportedType(t *testing.T) {
-	uploads := []struct {
-		filename string
-		content  []byte
-	}{
-		{filename: "report.pdf", content: pdfUpload()},
-		{filename: "report.docx", content: ooxmlUpload(t, validation.ExtensionDOCX)},
-		{filename: "report.xlsx", content: ooxmlUpload(t, validation.ExtensionXLSX)},
-		{filename: "report.pptx", content: ooxmlUpload(t, validation.ExtensionPPTX)},
-		{filename: "report.txt", content: []byte("A plain text report of the first quarter.\n")},
+func TestUploadEndpointStoresAPDFUpload(t *testing.T) {
+	const filename = "report.pdf"
+	content := pdfUpload()
+	engine, pool, store := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+	recorder := serveDocumentUpload(t, engine, cookie, token, filename, content)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
 	}
 
-	for _, upload := range uploads {
-		t.Run(upload.filename, func(t *testing.T) {
-			engine, pool, store := newDocumentTestEngine(t, nil)
-
-			cookie, token := documentTestSession(t, engine)
-			recorder := serveDocumentUpload(t, engine, cookie, token, upload.filename, upload.content)
-			if recorder.Code != http.StatusCreated {
-				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
-			}
-
-			var created documentView
-			decodeRegistrationResponse(t, recorder.Body, &created)
-			if created.UploadStatus != "uploaded" {
-				t.Errorf("upload status = %q, want uploaded", created.UploadStatus)
-			}
-			if created.FileSizeBytes != int64(len(upload.content)) {
-				t.Errorf("file size = %d, want the measured %d", created.FileSizeBytes, len(upload.content))
-			}
-			sum := sha256.Sum256(upload.content)
-			if created.SHA256 != hex.EncodeToString(sum[:]) {
-				t.Errorf("sha256 = %q, want the digest of the stored bytes", created.SHA256)
-			}
-
-			row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
-			if row.uploadStatus != "uploaded" || row.processingStatus != "pending" || row.deletionStatus != "active" {
-				t.Errorf("stored lifecycles = (%q, %q, %q), want (uploaded, pending, active)",
-					row.uploadStatus, row.processingStatus, row.deletionStatus)
-			}
-			if wantKey := "users/" + row.userID + "/" + created.ID; row.storageKey != wantKey {
-				t.Errorf("storage key = %q, want the opaque %q", row.storageKey, wantKey)
-			}
-			if row.digest != created.SHA256 || row.sizeBytes != created.FileSizeBytes {
-				t.Errorf("stored digest and size = (%q, %d), want (%q, %d)",
-					row.digest, row.sizeBytes, created.SHA256, created.FileSizeBytes)
-			}
-
-			cleanupDocumentObject(t, store, row.storageKey)
-			if !objectStored(t, store, row.storageKey) {
-				t.Fatalf("the object of %s is not stored", created.ID)
-			}
-			if storedContent := readObject(t, store, row.storageKey); !bytes.Equal(storedContent, upload.content) {
-				t.Errorf("stored object holds %d bytes, want the %d uploaded ones",
-					len(storedContent), len(upload.content))
-			}
-
-			// The bucket is private, so the object is reachable only through the storage credentials.
-			assertNotPubliclyReadable(t, documentStorageConfig(t), row.storageKey)
-		})
+	var created documentView
+	decodeRegistrationResponse(t, recorder.Body, &created)
+	if created.UploadStatus != "uploaded" {
+		t.Errorf("upload status = %q, want uploaded", created.UploadStatus)
 	}
+	if created.FileExtension != validation.ExtensionPDF {
+		t.Errorf("file extension = %q, want %q", created.FileExtension, validation.ExtensionPDF)
+	}
+	if created.FileSizeBytes != int64(len(content)) {
+		t.Errorf("file size = %d, want the measured %d", created.FileSizeBytes, len(content))
+	}
+	sum := sha256.Sum256(content)
+	if created.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("sha256 = %q, want the digest of the stored bytes", created.SHA256)
+	}
+
+	row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
+	if row.uploadStatus != "uploaded" || row.processingStatus != "pending" || row.deletionStatus != "active" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (uploaded, pending, active)",
+			row.uploadStatus, row.processingStatus, row.deletionStatus)
+	}
+	if wantKey := "users/" + row.userID + "/" + created.ID; row.storageKey != wantKey {
+		t.Errorf("storage key = %q, want the opaque %q", row.storageKey, wantKey)
+	}
+	if row.digest != created.SHA256 || row.sizeBytes != created.FileSizeBytes {
+		t.Errorf("stored digest and size = (%q, %d), want (%q, %d)",
+			row.digest, row.sizeBytes, created.SHA256, created.FileSizeBytes)
+	}
+
+	cleanupDocumentObject(t, store, row.storageKey)
+	if !objectStored(t, store, row.storageKey) {
+		t.Fatalf("the object of %s is not stored", created.ID)
+	}
+	if storedContent := readObject(t, store, row.storageKey); !bytes.Equal(storedContent, content) {
+		t.Errorf("stored object holds %d bytes, want the %d uploaded ones",
+			len(storedContent), len(content))
+	}
+
+	// The bucket is private, so the object is reachable only through the storage credentials.
+	assertNotPubliclyReadable(t, documentStorageConfig(t), row.storageKey)
 }
 
 func TestUploadEndpointRejectsAnOversizedStream(t *testing.T) {
@@ -169,13 +159,50 @@ func TestUploadEndpointRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 	}
 }
 
-func TestUploadEndpointDeletesTheObjectOfAnInvalidPackage(t *testing.T) {
+func TestUploadEndpointRejectsFormerlySupportedExtensions(t *testing.T) {
+	uploads := []struct {
+		filename string
+		content  []byte
+	}{
+		{"report.docx", []byte("PK\x03\x04 a document package")},
+		{"report.xlsx", []byte("PK\x03\x04 a spreadsheet package")},
+		{"report.pptx", []byte("PK\x03\x04 a presentation package")},
+		{"report.txt", []byte("plain text content that carries no magic bytes\n")},
+	}
+
+	for _, upload := range uploads {
+		t.Run(upload.filename, func(t *testing.T) {
+			engine, pool, _ := newDocumentTestEngine(t, nil)
+
+			userID, cookie := registerAndLogin(t, engine, "reject."+uuid.NewString()+"@example.com")
+			token := csrfToken(t, engine, cookie)
+			recorder := serveDocumentUpload(t, engine, cookie, token, upload.filename, upload.content)
+			if recorder.Code != http.StatusUnsupportedMediaType {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusUnsupportedMediaType, recorder.Body.String())
+			}
+			if got, want := recorder.Body.String(), `{"error":"unsupported file type"}`; got != want {
+				t.Errorf("body = %s, want %s", got, want)
+			}
+
+			if rows := documentRows(t, pool); len(rows) != 0 {
+				t.Errorf("document rows = %d, want none for a rejected upload", len(rows))
+			}
+			if jobs := documentJobRows(t, pool); len(jobs) != 0 {
+				t.Errorf("processing job rows = %d, want none for a rejected upload", len(jobs))
+			}
+			if keys := storedObjectKeys(t, userID); len(keys) != 0 {
+				t.Errorf("stored objects = %v, want none for a rejected upload", keys)
+			}
+		})
+	}
+}
+
+func TestUploadEndpointDeletesTheObjectOfAnInvalidPDF(t *testing.T) {
 	engine, pool, store := newDocumentTestEngine(t, nil)
 
 	cookie, token := documentTestSession(t, engine)
-	// A ZIP archive passes the pre-upload checks, so only the stored check finds it is no OOXML package.
-	notAPackage := zipUpload(t, zipEntry{name: "notes.txt", body: []byte("an archive without the package part")})
-	recorder := serveDocumentUpload(t, engine, cookie, token, "broken.docx", notAPackage)
+	// The PDF signature passes the pre-upload checks, so only the stored check finds the missing trailer.
+	recorder := serveDocumentUpload(t, engine, cookie, token, "broken.pdf", invalidPDFUpload())
 
 	if recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusUnprocessableEntity, recorder.Body.String())
@@ -588,6 +615,33 @@ func ensureDocumentBucket(t *testing.T, cfg config.StorageConfig) {
 	}
 }
 
+// storedObjectKeys lists the objects under one owner's prefix, so a rejected upload can be proven to have written none.
+func storedObjectKeys(t *testing.T, userID string) []string {
+	t.Helper()
+
+	cfg := documentStorageConfig(t)
+	client, err := minio.New(cfg.Endpoint, &minio.Options{
+		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+		Secure: cfg.UseSSL,
+	})
+	if err != nil {
+		t.Fatalf("minio.New() error = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var keys []string
+	for object := range client.ListObjects(ctx, cfg.Bucket, minio.ListObjectsOptions{Prefix: "users/" + userID + "/", Recursive: true}) {
+		if object.Err != nil {
+			t.Fatalf("list objects under the user prefix error = %v", object.Err)
+		}
+		keys = append(keys, object.Key)
+	}
+
+	return keys
+}
+
 // cleanupDocumentObject removes an object an integration test stored.
 func cleanupDocumentObject(t *testing.T, store storage.ObjectStorage, key string) {
 	t.Helper()
@@ -683,61 +737,38 @@ func mustParseUUID(t *testing.T, value string) uuid.UUID {
 	return parsed
 }
 
-func TestUploadEndpointQueuesAJobForAPDFUploadOnly(t *testing.T) {
-	uploads := []struct {
-		filename string
-		content  []byte
-	}{
-		{filename: "report.pdf", content: pdfUpload()},
-		{filename: "report.docx", content: ooxmlUpload(t, validation.ExtensionDOCX)},
-		{filename: "report.xlsx", content: ooxmlUpload(t, validation.ExtensionXLSX)},
-		{filename: "report.pptx", content: ooxmlUpload(t, validation.ExtensionPPTX)},
-		{filename: "report.txt", content: []byte("A plain text report of the first quarter.\n")},
+func TestUploadEndpointQueuesAProcessingJob(t *testing.T) {
+	engine, pool, store := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+	recorder := serveDocumentUpload(t, engine, cookie, token, "report.pdf", pdfUpload())
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
 	}
 
-	for _, upload := range uploads {
-		t.Run(upload.filename, func(t *testing.T) {
-			engine, pool, store := newDocumentTestEngine(t, nil)
+	var created documentView
+	decodeRegistrationResponse(t, recorder.Body, &created)
+	row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
+	cleanupDocumentObject(t, store, row.storageKey)
 
-			cookie, token := documentTestSession(t, engine)
-			recorder := serveDocumentUpload(t, engine, cookie, token, upload.filename, upload.content)
-			if recorder.Code != http.StatusCreated {
-				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
-			}
+	stored := documentJobRows(t, pool)
+	if len(stored) != 1 {
+		t.Fatalf("processing job rows = %d, want exactly one queued job for an accepted upload", len(stored))
+	}
 
-			var created documentView
-			decodeRegistrationResponse(t, recorder.Body, &created)
-			row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
-			cleanupDocumentObject(t, store, row.storageKey)
-
-			stored := documentJobRows(t, pool)
-			// Only the PDF has an extractor, so the job exists exactly once and only for it.
-			wantQueued := row.extension == validation.ExtensionPDF
-			if wantQueued && len(stored) != 1 {
-				t.Fatalf("processing job rows = %d, want exactly one queued job for a PDF upload", len(stored))
-			}
-			if !wantQueued && len(stored) != 0 {
-				t.Fatalf("processing job rows = %d, want none for a %q upload", len(stored), row.extension)
-			}
-			if !wantQueued {
-				return
-			}
-
-			job := stored[0]
-			if job.documentID != row.id {
-				t.Errorf("job document id = %s, want %s", job.documentID, row.id)
-			}
-			if job.status != "queued" {
-				t.Errorf("job status = %q, want queued", job.status)
-			}
-			if job.attempts != 0 || job.maxAttempts != integrationJobOptions().MaxAttempts {
-				t.Errorf("job attempts = (%d of %d), want (0 of %d)",
-					job.attempts, job.maxAttempts, integrationJobOptions().MaxAttempts)
-			}
-			if job.leaseToken != nil || job.leaseExpiresAt != nil {
-				t.Errorf("job lease = (%v, %v), want it unleased while queued", job.leaseToken, job.leaseExpiresAt)
-			}
-		})
+	job := stored[0]
+	if job.documentID != row.id {
+		t.Errorf("job document id = %s, want %s", job.documentID, row.id)
+	}
+	if job.status != "queued" {
+		t.Errorf("job status = %q, want queued", job.status)
+	}
+	if job.attempts != 0 || job.maxAttempts != integrationJobOptions().MaxAttempts {
+		t.Errorf("job attempts = (%d of %d), want (0 of %d)",
+			job.attempts, job.maxAttempts, integrationJobOptions().MaxAttempts)
+	}
+	if job.leaseToken != nil || job.leaseExpiresAt != nil {
+		t.Errorf("job lease = (%v, %v), want it unleased while queued", job.leaseToken, job.leaseExpiresAt)
 	}
 }
 
@@ -1080,9 +1111,8 @@ func TestReadDocumentEndpointReportsTheSafeUploadFailure(t *testing.T) {
 	engine, pool, _ := newDocumentTestEngine(t, nil)
 
 	cookie, token := documentTestSession(t, engine)
-	// A ZIP archive passes the pre-upload checks, so only the stored check finds it is no OOXML package; the failed row is what the endpoint answers.
-	notAPackage := zipUpload(t, zipEntry{name: "notes.txt", body: []byte("an archive without the package part")})
-	recorder := serveDocumentUpload(t, engine, cookie, token, "broken.docx", notAPackage)
+	// The PDF signature passes the pre-upload checks, so only the stored check finds the missing trailer; the failed row is what the endpoint answers.
+	recorder := serveDocumentUpload(t, engine, cookie, token, "broken.pdf", invalidPDFUpload())
 	if recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusUnprocessableEntity, recorder.Body.String())
 	}
@@ -1216,9 +1246,8 @@ func TestListDocumentsEndpointCarriesTheSafeProcessingFailure(t *testing.T) {
 	engine, pool, _ := newDocumentTestEngine(t, nil)
 
 	cookie, token := documentTestSession(t, engine)
-	// A package that is no OOXML archive fails the stored check, so the row the endpoint lists is a failed upload.
-	notAPackage := zipUpload(t, zipEntry{name: "notes.txt", body: []byte("an archive without the package part")})
-	failed := serveDocumentUpload(t, engine, cookie, token, "broken.docx", notAPackage)
+	// A PDF without its trailer fails the stored check, so the row the endpoint lists is a failed upload.
+	failed := serveDocumentUpload(t, engine, cookie, token, "broken.pdf", invalidPDFUpload())
 	if failed.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("failed upload status = %d, want %d, body = %s",
 			failed.Code, http.StatusUnprocessableEntity, failed.Body.String())
