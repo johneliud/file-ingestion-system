@@ -421,6 +421,7 @@ still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
 | ----------------- | ------------------------------------------------------------------------------------------------------------- |
 | `POST /documents` | Uploads one supported document, validates it, and stores it privately.                                         |
 | `GET /documents`  | Lists the caller's documents with `deletion_status = 'active'`, ordered newest first.                         |
+| `GET /documents/events` | Streams the caller's active document state changes as Server-Sent Events.                              |
 | `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata and its safe processing failure information. |
 | `GET /documents/{id}/summary` | Reads the stored summary of the caller's own document.                                              |
 | `GET /documents/{id}/summary/download` | Downloads the stored summary as a plain-text attachment.                                     |
@@ -445,6 +446,42 @@ Each item contains the same metadata as `GET /documents/{id}`:
 is never exposed.
 
 An empty result returns `{"documents": []}`.
+
+### Document events stream
+
+`GET /documents/events` returns `Content-Type: text/event-stream` with
+`Cache-Control: no-cache` for the authenticated caller. It requires a valid
+session and the `API-Version` header like the other document routes, and an
+unauthenticated request answers the same `401` behavior.
+
+The stream reports persisted state changes for the caller's active documents
+only, as `document` events:
+
+```
+event: document
+data: {"id":"...","original_filename":"...","processing_status":"extracting",...}
+
+```
+
+The data payload is the same safe document view that `GET /documents` and
+`GET /documents/{id}` return, including `processing_error`. It never carries a
+storage key, raw error text, provider detail, or another user's document, and
+it carries no synthetic progress percentages. Every event reflects the state
+stored in PostgreSQL; the server never emits a state the database does not
+hold.
+
+The server sends periodic `: heartbeat` comments while the stream is open, so
+an idle stream stays alive. It reconciles the caller's persisted active
+documents about once per second without extra schema, triggers, or
+`LISTEN/NOTIFY`, and writes a heartbeat comment every 15 seconds. Documents that
+leave the active set, such as documents marked `deleting`, stop being streamed
+without a deletion event.
+
+The first connection response establishes the server's baseline and emits no
+events for existing documents. There is no replay or durable notification
+history, so clients reconcile with authoritative reads (`GET /documents` or
+`GET /documents/{id}`) on connect and reconnect before applying the events that
+arrive after the connection is open.
 
 ### Processing failure information
 
