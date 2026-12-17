@@ -1,16 +1,21 @@
 import {
   AfterViewInit,
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
   inject,
+  signal,
   viewChild,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 
 import { AuthService } from '../auth/auth.service';
 import { DocumentUpload } from '../documents/document-upload';
+import { DocumentsService } from '../documents/documents.service';
+import { isDocumentError } from '../documents/documents.models';
 import { NotificationsService } from '../notifications/notifications.service';
 
 @Component({
@@ -19,15 +24,44 @@ import { NotificationsService } from '../notifications/notifications.service';
   templateUrl: './dashboard.html',
 })
 export class Dashboard implements AfterViewInit {
-  protected readonly auth = inject(AuthService);
+  private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
   private readonly notifications = inject(NotificationsService);
+  private readonly documentsService = inject(DocumentsService);
   private readonly heading = viewChild<ElementRef<HTMLElement>>('dashboardHeading');
+  private readonly destroyRef = inject(DestroyRef);
 
   protected readonly status = this.auth.authStatus;
   protected readonly identity = this.auth.currentUser;
   protected readonly failure = this.auth.error;
   protected readonly isExpired = computed(() => this.failure()?.kind === 'session-expired');
+
+  protected readonly documents = this.documentsService.documents;
+  protected readonly isLoadingDocuments = signal(false);
+  protected readonly documentsError = signal<string | null>(null);
+
+  protected readonly totalDocuments = computed(() => this.documents().length);
+  protected readonly uploadedDocuments = computed(
+    () => this.documents().filter((d) => d.upload_status === 'uploaded').length,
+  );
+  protected readonly pendingProcessing = computed(
+    () => this.documents().filter((d) => d.processing_status === 'pending').length,
+  );
+  protected readonly processingDocuments = computed(
+    () =>
+      this.documents().filter(
+        (d) => d.processing_status === 'extracting' || d.processing_status === 'summarizing',
+      ).length,
+  );
+  protected readonly completedDocuments = computed(
+    () => this.documents().filter((d) => d.processing_status === 'completed').length,
+  );
+  protected readonly failedDocuments = computed(
+    () =>
+      this.documents().filter(
+        (d) => d.processing_status === 'failed' || d.upload_status === 'failed',
+      ).length,
+  );
 
   constructor() {
     let previous = this.auth.error();
@@ -36,7 +70,6 @@ export class Dashboard implements AfterViewInit {
       const arrived = failure !== previous;
       previous = failure;
       if (arrived && failure !== null) {
-        // An expired session is expected drift, so it warns; every other failure is a danger.
         if (failure.kind === 'session-expired') {
           this.notifications.warning(failure.message);
         } else {
@@ -46,15 +79,38 @@ export class Dashboard implements AfterViewInit {
     });
   }
 
-  /** A route change must move focus somewhere meaningful, or keyboard users stay on the old page. */
   ngAfterViewInit(): void {
     this.heading()?.nativeElement.focus();
+    this.loadDocuments();
+  }
+
+  private loadDocuments(): void {
+    this.isLoadingDocuments.set(true);
+    this.documentsError.set(null);
+
+    this.documentsService
+      .refresh()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.isLoadingDocuments.set(false),
+        error: (error: unknown) => {
+          this.isLoadingDocuments.set(false);
+          this.documentsError.set(
+            isDocumentError(error)
+              ? error.message
+              : 'Cannot load document overview. Please try again.',
+          );
+        },
+      });
+  }
+
+  protected retryLoadDocuments(): void {
+    this.loadDocuments();
   }
 
   protected signOut(): void {
     this.auth.logout().subscribe({
       next: () => void this.router.navigate(['/login']),
-      // Failures are already recorded in the service state and announced by the notification region.
       error: () => undefined,
     });
   }
