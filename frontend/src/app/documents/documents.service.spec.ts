@@ -1,0 +1,180 @@
+import { HttpResponse } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { firstValueFrom, lastValueFrom } from 'rxjs';
+
+import { installFakeBroadcastChannel } from '../auth/broadcast-channel.fake';
+import { AuthService } from '../auth/auth.service';
+import { DocumentMetadata } from './documents.models';
+import { DocumentsService } from './documents.service';
+
+const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
+const TOKEN = 'synchronizer-token-of-the-current-session';
+const STALE_TOKEN = 'token-the-server-already-replaced';
+const FRESH_TOKEN = 'token-the-server-just-issued';
+const DOCUMENT: DocumentMetadata = {
+  id: 'f37f7a5f-33f3-4e91-a59b-e5a41b0f84a5',
+  original_filename: 'report.pdf',
+  mime_type: 'application/pdf',
+  file_extension: '.pdf',
+  file_size_bytes: 128,
+  sha256: 'a'.repeat(64),
+  upload_status: 'uploaded',
+  processing_status: 'pending',
+  processing_error: null,
+  deletion_status: 'active',
+  completed_at: null,
+  created_at: '2026-12-17T10:00:00Z',
+  updated_at: '2026-12-17T10:00:00Z',
+};
+
+function pdfFile(): File {
+  return new File(['%PDF-1.7\n%%EOF\n'], 'report.pdf', { type: 'application/pdf' });
+}
+
+describe('DocumentsService', () => {
+  let service: DocumentsService;
+  let auth: AuthService;
+  let httpMock: HttpTestingController;
+
+  beforeEach(() => {
+    installFakeBroadcastChannel();
+    TestBed.configureTestingModule({ providers: [provideHttpClientTesting()] });
+    service = TestBed.inject(DocumentsService);
+    auth = TestBed.inject(AuthService);
+    httpMock = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    httpMock.verify();
+    vi.unstubAllGlobals();
+  });
+
+  async function establishSession(token = TOKEN): Promise<void> {
+    const revalidation = firstValueFrom(auth.revalidate());
+    httpMock.expectOne('/auth/users/me').flush(IDENTITY);
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: token });
+    await revalidation;
+  }
+
+  it('lists documents with the API version and session cookies', async () => {
+    await establishSession();
+    const refreshed = firstValueFrom(service.refresh());
+
+    const request = httpMock.expectOne('/documents');
+    expect(request.request.method).toBe('GET');
+    expect(request.request.headers.get('API-Version')).toBe('1');
+    expect(request.request.headers.get('X-CSRF-Token')).toBeNull();
+    expect(request.request.withCredentials).toBe(true);
+    request.flush({ documents: [DOCUMENT] });
+
+    await expect(refreshed).resolves.toEqual([DOCUMENT]);
+    expect(service.documents()).toEqual([DOCUMENT]);
+  });
+
+  it('uploads one multipart file with version, credentials, CSRF, and progress enabled', async () => {
+    await establishSession();
+    const file = pdfFile();
+    const uploaded = lastValueFrom(service.upload(file));
+
+    const request = httpMock.expectOne('/documents');
+    expect(request.request.method).toBe('POST');
+    expect(request.request.headers.get('API-Version')).toBe('1');
+    expect(request.request.headers.get('X-CSRF-Token')).toBe(TOKEN);
+    expect(request.request.withCredentials).toBe(true);
+    expect(request.request.reportProgress).toBe(true);
+    expect(request.request.body).toBeInstanceOf(FormData);
+    expect((request.request.body as FormData).get('file')).toEqual(file);
+    request.flush(DOCUMENT, { status: 201, statusText: 'Created' });
+
+    const response = await uploaded;
+    if (!(response instanceof HttpResponse)) {
+      throw new Error('upload did not end with an HTTP response');
+    }
+    expect(response.body).toEqual(DOCUMENT);
+  });
+
+  it('refreshes a rejected CSRF token and retries the upload once', async () => {
+    await establishSession(STALE_TOKEN);
+    const uploaded = lastValueFrom(service.upload(pdfFile()));
+
+    const rejected = httpMock.expectOne('/documents');
+    expect(rejected.request.headers.get('X-CSRF-Token')).toBe(STALE_TOKEN);
+    rejected.flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: FRESH_TOKEN });
+    const retried = httpMock.expectOne('/documents');
+    expect(retried.request.headers.get('X-CSRF-Token')).toBe(FRESH_TOKEN);
+    retried.flush(DOCUMENT, { status: 201, statusText: 'Created' });
+
+    await expect(uploaded).resolves.toMatchObject({ body: DOCUMENT });
+    httpMock.expectNone('/auth/csrf');
+  });
+
+  it('expires the known session on a 401 instead of returning a generic failure', async () => {
+    await establishSession();
+    const uploaded = lastValueFrom(service.upload(pdfFile()));
+
+    httpMock
+      .expectOne('/documents')
+      .flush({ error: 'authentication required' }, { status: 401, statusText: '' });
+    httpMock
+      .expectOne('/auth/users/me')
+      .flush({ error: 'authentication required' }, { status: 401, statusText: '' });
+
+    await expect(uploaded).rejects.toEqual({
+      kind: 'session-expired',
+      message: 'Your session has expired. Please sign in again.',
+    });
+    expect(auth.currentUser()).toBeNull();
+    expect(auth.error()?.kind).toBe('session-expired');
+  });
+
+  it.each([
+    [400, 'request', 'The upload request was invalid. Choose one PDF and try again.'],
+    [413, 'too-large', 'This file is larger than 25 MB. Choose a smaller PDF.'],
+    [415, 'unsupported', 'Only PDF files are supported. Choose a PDF and try again.'],
+    [422, 'invalid-content', 'This PDF is empty or invalid. Choose a valid PDF and try again.'],
+    [500, 'server', 'The server could not complete the request. Please try again later.'],
+  ] as const)('maps HTTP %i to a safe upload error', async (status, kind, message) => {
+    await establishSession();
+    const uploaded = lastValueFrom(service.upload(pdfFile()));
+
+    httpMock
+      .expectOne('/documents')
+      .flush({ error: 'internal detail that must not reach the user' }, { status, statusText: '' });
+
+    await expect(uploaded).rejects.toEqual({ kind, message });
+  });
+
+  it('maps a second CSRF rejection without another retry', async () => {
+    await establishSession(STALE_TOKEN);
+    const uploaded = lastValueFrom(service.upload(pdfFile()));
+
+    httpMock
+      .expectOne('/documents')
+      .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: FRESH_TOKEN });
+    httpMock
+      .expectOne('/documents')
+      .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+
+    await expect(uploaded).rejects.toEqual({
+      kind: 'forbidden',
+      message: 'We could not verify your request. Refresh the page and try again.',
+    });
+    httpMock.expectNone('/auth/csrf');
+  });
+
+  it('maps network failures to a connection message', async () => {
+    await establishSession();
+    const uploaded = lastValueFrom(service.upload(pdfFile()));
+
+    httpMock.expectOne('/documents').error(new ProgressEvent('network'));
+
+    await expect(uploaded).rejects.toEqual({
+      kind: 'network',
+      message: 'Cannot reach the server. Check your connection and try again.',
+    });
+  });
+});

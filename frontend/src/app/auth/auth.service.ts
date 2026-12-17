@@ -163,6 +163,11 @@ export class AuthService {
     return identity;
   }
 
+  /** Shares the session's CSRF handling with other state-changing API clients. */
+  withCsrf<T>(send: (token: string | null) => Observable<T>): Observable<T> {
+    return this.stateChanging(send);
+  }
+
   /** Sends a state-changing request with the session's token, retrying once when the server rejects the token sent. */
   private stateChanging<T>(send: (token: string | null) => Observable<T>): Observable<T> {
     return this.tokenForStateChange().pipe(

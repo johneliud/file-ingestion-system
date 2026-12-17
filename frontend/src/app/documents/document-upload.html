@@ -1,0 +1,98 @@
+<section
+  aria-labelledby="upload-heading"
+  class="rounded-2xl border border-line bg-surface p-5 shadow-card sm:p-6"
+>
+  <div class="flex items-start gap-3">
+    <svg
+      class="mt-0.5 size-5 shrink-0 text-primary"
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 13v8" />
+      <path d="m8 17 4 4 4-4" />
+      <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
+    </svg>
+    <div class="space-y-1">
+      <h2 id="upload-heading" class="text-lg font-semibold tracking-tight">Upload a document</h2>
+      <p class="text-sm text-muted">Add one PDF to your private workspace.</p>
+    </div>
+  </div>
+
+  <form
+    action="/documents"
+    method="post"
+    enctype="multipart/form-data"
+    class="mt-5 space-y-4"
+    aria-labelledby="upload-heading"
+    (submit)="upload(fileInput, $event)"
+  >
+    <div>
+      <label for="document-file" class="block text-sm font-medium">PDF file</label>
+      <p id="document-file-hint" class="mt-1 text-sm text-muted">
+        PDF only. Maximum file size: 25 MB.
+      </p>
+      <input
+        #fileInput
+        id="document-file"
+        name="file"
+        type="file"
+        accept=".pdf,application/pdf"
+        required
+        class="mt-2 block w-full min-w-0 rounded-xl border border-field-border bg-surface p-2 text-base text-foreground shadow-sm file:mr-3 file:rounded-lg file:border-0 file:bg-primary-soft file:px-3 file:py-2 file:text-sm file:font-semibold file:text-primary hover:file:bg-primary-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60"
+        [attr.aria-describedby]="
+          error() === null ? 'document-file-hint' : 'document-file-hint document-file-error'
+        "
+        [attr.aria-invalid]="invalidSelection() ? 'true' : null"
+        [disabled]="uploading()"
+        (change)="selectFile(fileInput)"
+      />
+    </div>
+
+    @if (selectedFile(); as file) {
+      <p class="wrap-break-word text-sm text-muted">
+        Selected: <span class="font-medium text-foreground">{{ file.name }}</span>
+      </p>
+    }
+
+    @if (error(); as message) {
+      <p id="document-file-error" role="alert" class="text-sm font-medium text-danger">
+        {{ message }}
+      </p>
+    }
+
+    @if (uploading()) {
+      <div class="space-y-2">
+        <div class="flex items-center justify-between gap-4 text-sm">
+          <label for="upload-progress" class="font-medium">Uploading file</label>
+          <span class="shrink-0 tabular-nums text-muted">{{ progress() }}%</span>
+        </div>
+        <progress
+          id="upload-progress"
+          class="block h-2.5 w-full accent-primary"
+          max="100"
+          [value]="progress()"
+          [attr.aria-label]="uploadProgressLabel()"
+        ></progress>
+        <p class="text-sm text-muted">Transfer progress only. Processing starts after upload.</p>
+      </div>
+    }
+
+    <button
+      type="submit"
+      class="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+      [disabled]="uploading()"
+    >
+      @if (uploading()) {
+        Uploading…
+      } @else {
+        Upload PDF
+      }
+    </button>
+  </form>
+</section>

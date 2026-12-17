@@ -19,6 +19,11 @@ export default {
     secure: false,
     changeOrigin: true,
   },
+  '/documents': {
+    target,
+    secure: false,
+    changeOrigin: true,
+  },
   '/health': {
     target,
     secure: false,

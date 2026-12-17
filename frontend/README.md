@@ -33,10 +33,10 @@ cp .env.example .env
 `src/environments/environment.development.ts` (used by the development build and the unit tests),
 which is why builds and tests see the same values.
 
-| Key                | Default                 | Meaning                                             |
-| ------------------ | ----------------------- | --------------------------------------------------- |
-| `API_BASE_URL`     | `''`                    | Origin of the API; empty keeps requests same-origin |
-| `API_PROXY_TARGET` | `http://localhost:8080` | Where the dev server proxies `/auth` and `/health`  |
+| Key                | Default                 | Meaning                                                           |
+| ------------------ | ----------------------- | ----------------------------------------------------------------- |
+| `API_BASE_URL`     | `''`                    | Origin of the API; empty keeps requests same-origin               |
+| `API_PROXY_TARGET` | `http://localhost:8080` | Where the dev server proxies `/auth`, `/documents`, and `/health` |
 
 Parser notes:
 
@@ -55,8 +55,9 @@ scripts: `prebuild`, `pretest` and `prestart` run `generate:env` before `build`,
 
 ### Dev proxy
 
-The dev server proxies `/auth` and `/health` to `API_PROXY_TARGET` (`proxy.conf.js`), so the browser
-only ever talks to the dev-server origin and the backend address lives in exactly one place.
+The dev server proxies `/auth`, `/documents`, and `/health` to `API_PROXY_TARGET` (`proxy.conf.js`),
+so the browser only ever talks to the dev-server origin and the backend address lives in exactly one
+place. The `/documents` entry also covers the `/documents/events` Server-Sent Events stream.
 Production is same-origin as well; `API_BASE_URL` therefore stays empty by default, and that key is
 the single place to change it if the API is ever served from another origin.
 
@@ -66,8 +67,25 @@ the single place to change it if the API is ever served from another origin.
 npm start   # ng serve → http://localhost:4200/
 ```
 
-The proxy only serves the application; the backend must be running for `/auth` to answer (see
-`../backend/README.md` for `go run ./cmd/api`).
+The proxy only serves the application; the backend must be running for `/auth` and `/documents` to
+answer (see `../backend/README.md` for `go run ./cmd/api`).
+
+## Document uploads
+
+The dashboard accepts one PDF per upload, up to 25 MB (25 MiB). Browser checks reject other file
+types and oversized selections before sending a request, while the backend remains authoritative
+for content and size validation. The file input uses `accept=".pdf,application/pdf"`; selecting a
+file does not upload it until **Upload PDF** is activated.
+
+`DocumentsService` sends `API-Version: 1` and session cookies on every document request. Uploads use
+`POST /documents` with the multipart field `file` and the current `X-CSRF-Token`. A rejected CSRF
+token is refreshed and retried once through the existing authentication flow. A 401 response runs
+the existing session revalidation and expiry handling instead of becoming a generic upload error.
+
+The progress indicator represents client transfer progress only, not extraction or summarization.
+A successful upload is announced through the notification region and followed by `GET /documents`
+to refresh document state. Invalid selections, validation responses, session failures, server
+failures, and network failures have visible error states.
 
 ## Production build
 
@@ -132,23 +150,25 @@ the root compose file reads `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY` and `STOR
 MinIO root credentials and the bucket it creates, so the values above match the container. Set
 `STORAGE_USE_SSL=true` only when the endpoint speaks HTTPS.
 
-The specs (`e2e/auth.spec.ts`,
-`e2e/security.spec.ts`, `e2e/a11y.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each register
-a fresh account whose address carries a `crypto.randomUUID()` suffix, so the suite is re-runnable
-against the same database.
+The specs (`e2e/auth.spec.ts`, `e2e/security.spec.ts`, `e2e/a11y.spec.ts`, and
+`e2e/upload.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each register a fresh account whose
+address carries a `crypto.randomUUID()` suffix, so the suite is re-runnable against the same
+database. The upload spec covers success, PDF-only and size validation, keyboard submission, and
+session expiry at desktop and mobile widths. Its screenshots are written to
+`../artifacts/screenshots/issue-093/implementation/`.
 
 ## Commands
 
-| Command                                  | Purpose                                                               |
-| ---------------------------------------- | --------------------------------------------------------------------- |
-| `npm start`                              | development server on `http://localhost:4200/` with the `/auth` proxy |
-| `npm run build`                          | production build into `dist/frontend`                                 |
-| `npm test`                               | unit tests through the Angular CLI (Vitest)                           |
-| `npx playwright test --reporter=line`    | end-to-end suite (starts the backend and the dev server)              |
-| `npm run generate:env`                   | regenerate the two environment modules from `.env`                    |
-| `npx prettier --check src`               | formatting check                                                      |
-| `npx tsc -p tsconfig.app.json --noEmit`  | app type check                                                        |
-| `npx tsc -p tsconfig.spec.json --noEmit` | spec type check                                                       |
+| Command                                  | Purpose                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------- |
+| `npm start`                              | development server with auth, documents, SSE, and health proxies |
+| `npm run build`                          | production build into `dist/frontend`                            |
+| `npm test`                               | unit tests through the Angular CLI (Vitest)                      |
+| `npx playwright test --reporter=line`    | end-to-end suite (starts the backend and the dev server)         |
+| `npm run generate:env`                   | regenerate the two environment modules from `.env`               |
+| `npx prettier --check src`               | formatting check                                                 |
+| `npx tsc -p tsconfig.app.json --noEmit`  | app type check                                                   |
+| `npx tsc -p tsconfig.spec.json --noEmit` | spec type check                                                  |
 
 ## What lives where
 
