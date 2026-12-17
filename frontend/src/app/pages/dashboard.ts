@@ -10,11 +10,12 @@ import {
 import { Router, RouterLink } from '@angular/router';
 
 import { AuthService } from '../auth/auth.service';
+import { DocumentUpload } from '../documents/document-upload';
 import { NotificationsService } from '../notifications/notifications.service';
 
 @Component({
   selector: 'app-dashboard',
-  imports: [RouterLink],
+  imports: [DocumentUpload, RouterLink],
   templateUrl: './dashboard.html',
 })
 export class Dashboard implements AfterViewInit {
