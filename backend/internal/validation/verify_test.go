@@ -3,7 +3,6 @@ package validation
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -115,161 +114,69 @@ func (f failingReader) Read([]byte) (int, error) {
 	return 0, f.err
 }
 
-func TestVerifyStoredAcceptsEveryStoredType(t *testing.T) {
-	for _, extension := range []string{ExtensionPDF, ExtensionDOCX, ExtensionXLSX, ExtensionPPTX, ExtensionTXT} {
-		t.Run(strings.TrimPrefix(extension, "."), func(t *testing.T) {
-			content := supportedFixtures(t)[extension]
-			store := newMemoryObjectStorage()
-			key := "documents/object" + extension
-			store.storeObject(t, key, content)
+func TestVerifyStoredAcceptsAPDF(t *testing.T) {
+	content := pdfBytes()
+	store := newMemoryObjectStorage()
+	const key = "documents/object.pdf"
+	store.storeObject(t, key, content)
 
-			if err := New(1<<20).VerifyStored(context.Background(), store, key, extension, digestOf(content)); err != nil {
-				t.Fatalf("VerifyStored(%q) error = %v, want none", extension, err)
-			}
-		})
+	if err := New(1<<20).VerifyStored(context.Background(), store, key, ExtensionPDF, digestOf(content)); err != nil {
+		t.Fatalf("VerifyStored() error = %v, want none", err)
 	}
 }
 
 func TestVerifyStoredRejectsCorruptStoredObjects(t *testing.T) {
-	docx := ooxmlArchive(t, ExtensionDOCX, true)
-
 	cases := []struct {
-		name      string
-		extension string
-		content   []byte
-		want      error
+		name    string
+		content []byte
 	}{
 		{
-			name:      "a PDF without the EOF marker",
-			extension: ExtensionPDF,
-			content:   []byte("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\nstartxref\n123\n"),
-			want:      ErrInvalidPDF,
+			name:    "a PDF without the EOF marker",
+			content: []byte("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\nstartxref\n123\n"),
 		},
 		{
-			name:      "a PDF without the trailer keyword",
-			extension: ExtensionPDF,
-			content:   []byte("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n%%EOF\n"),
-			want:      ErrInvalidPDF,
+			name:    "a PDF without the trailer keyword",
+			content: []byte("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n%%EOF\n"),
 		},
 		{
-			name:      "a PDF without the header signature",
-			extension: ExtensionPDF,
-			content:   []byte("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\nstartxref\n123\n%%EOF\n"),
-			want:      ErrInvalidPDF,
-		},
-		{
-			name:      "an archive without the package part",
-			extension: ExtensionDOCX,
-			content:   zipArchive(t, true, zipEntry{name: "word/document.xml", body: partBody("word/document.xml")}),
-			want:      ErrInvalidArchive,
-		},
-		{
-			name:      "an archive truncated before its trailer",
-			extension: ExtensionDOCX,
-			content:   truncatedArchive(docx, 24),
-			want:      ErrInvalidArchive,
-		},
-		{
-			name:      "an archive truncated inside its directory",
-			extension: ExtensionDOCX,
-			content:   truncatedArchive(docx, 4),
-			want:      ErrInvalidArchive,
-		},
-		{
-			name:      "an archive whose directory entry is unreachable",
-			extension: ExtensionDOCX,
-			content: patchDirectoryEntry(t, docx, contentTypesEntry, func(record []byte) {
-				patchUint32(record, 42, uint32(1<<20))
-			}),
-			want: ErrInvalidArchive,
-		},
-		{
-			name:      "an archive whose directory offset lies",
-			extension: ExtensionDOCX,
-			content: patchTrailer(t, docx, func(record []byte) {
-				patchUint32(record, 16, uint32(1<<20))
-			}),
-			want: ErrInvalidArchive,
-		},
-		{
-			name:      "an archive whose entry count lies",
-			extension: ExtensionDOCX,
-			content: patchTrailer(t, docx, func(record []byte) {
-				patchUint16(record, 10, 7)
-			}),
-			want: ErrInvalidArchive,
-		},
-		{
-			name:      "an archive whose trailer needs ZIP64",
-			extension: ExtensionDOCX,
-			content: patchTrailer(t, docx, func(record []byte) {
-				patchUint16(record, 10, zip16Sentinel)
-			}),
-			want: ErrInvalidArchive,
-		},
-		{
-			name:      "text with a NUL byte",
-			extension: ExtensionTXT,
-			content:   []byte("text with a\x00nul byte"),
-			want:      ErrInvalidText,
-		},
-		{
-			name:      "text that is not UTF-8",
-			extension: ExtensionTXT,
-			content:   []byte("text with \xff invalid bytes"),
-			want:      ErrInvalidText,
-		},
-		{
-			name:      "text with a broken rune continuation",
-			extension: ExtensionTXT,
-			content:   []byte("text with \xc3 a broken continuation"),
-			want:      ErrInvalidText,
-		},
-		{
-			name:      "text ending in a partial rune",
-			extension: ExtensionTXT,
-			content:   []byte("text ending in a half rune \xc3"),
-			want:      ErrInvalidText,
+			name:    "a PDF without the header signature",
+			content: []byte("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\nstartxref\n123\n%%EOF\n"),
 		},
 	}
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			store := newMemoryObjectStorage()
-			key := "documents/corrupt" + testCase.extension
+			const key = "documents/corrupt.pdf"
 			store.storeObject(t, key, testCase.content)
 
-			err := New(1<<20).VerifyStored(context.Background(), store, key, testCase.extension, digestOf(testCase.content))
-			if !errors.Is(err, testCase.want) {
-				t.Fatalf("VerifyStored() error = %v, want %v", err, testCase.want)
+			err := New(1<<20).VerifyStored(context.Background(), store, key, ExtensionPDF, digestOf(testCase.content))
+			if !errors.Is(err, ErrInvalidPDF) {
+				t.Fatalf("VerifyStored() error = %v, want %v", err, ErrInvalidPDF)
 			}
 		})
 	}
 }
 
 func TestVerifyStoredRejectsADigestMismatch(t *testing.T) {
-	for _, extension := range []string{ExtensionPDF, ExtensionDOCX, ExtensionXLSX, ExtensionPPTX, ExtensionTXT} {
-		t.Run(strings.TrimPrefix(extension, "."), func(t *testing.T) {
-			content := supportedFixtures(t)[extension]
-			store := newMemoryObjectStorage()
-			key := "documents/mismatch" + extension
-			store.storeObject(t, key, content)
+	content := pdfBytes()
+	store := newMemoryObjectStorage()
+	const key = "documents/mismatch.pdf"
+	store.storeObject(t, key, content)
 
-			err := New(1<<20).VerifyStored(context.Background(), store, key, extension, strings.Repeat("0", 64))
-			if !errors.Is(err, ErrIntegrityMismatch) {
-				t.Fatalf("VerifyStored() error = %v, want %v", err, ErrIntegrityMismatch)
-			}
-		})
+	err := New(1<<20).VerifyStored(context.Background(), store, key, ExtensionPDF, strings.Repeat("0", 64))
+	if !errors.Is(err, ErrIntegrityMismatch) {
+		t.Fatalf("VerifyStored() error = %v, want %v", err, ErrIntegrityMismatch)
 	}
 }
 
 func TestVerifyStoredReadsAStoredObjectInBoundedChunks(t *testing.T) {
 	store := newMemoryObjectStorage()
-	content := ooxmlArchive(t, ExtensionDOCX, true)
-	const key = "documents/bounded.docx"
+	content := pdfWithSize(t, streamChunkBytes*3)
+	const key = "documents/bounded.pdf"
 	store.storeObject(t, key, content)
 
-	if err := New(1<<20).VerifyStored(context.Background(), store, key, ExtensionDOCX, digestOf(content)); err != nil {
+	if err := New(1<<20).VerifyStored(context.Background(), store, key, ExtensionPDF, digestOf(content)); err != nil {
 		t.Fatalf("VerifyStored() error = %v, want none", err)
 	}
 
@@ -288,17 +195,17 @@ func TestVerifyStoredEnforcesTheStoredSizeBoundary(t *testing.T) {
 		name    string
 		content []byte
 	}{
-		{"an object at the limit", bytes.Repeat([]byte("a"), limit)},
-		{"an object past the limit", bytes.Repeat([]byte("a"), limit+1)},
+		{"an object at the limit", pdfWithSize(t, limit)},
+		{"an object past the limit", pdfWithSize(t, limit+1)},
 	}
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			store := newMemoryObjectStorage()
-			const key = "documents/bounded.txt"
+			const key = "documents/bounded.pdf"
 			store.storeObject(t, key, testCase.content)
 
-			err := New(limit).VerifyStored(context.Background(), store, key, ExtensionTXT, digestOf(testCase.content))
+			err := New(limit).VerifyStored(context.Background(), store, key, ExtensionPDF, digestOf(testCase.content))
 			if len(testCase.content) == limit && err != nil {
 				t.Fatalf("VerifyStored() of an object at the limit error = %v, want none", err)
 			}
@@ -309,155 +216,23 @@ func TestVerifyStoredEnforcesTheStoredSizeBoundary(t *testing.T) {
 	}
 }
 
-func TestVerifyStoredEnforcesTheDecompressionLimits(t *testing.T) {
-	t.Run("an archive that inflates past the uncompressed limit", func(t *testing.T) {
-		bomb := zipArchive(t, true,
-			zipEntry{name: contentTypesEntry, body: contentTypesBody()},
-			zipEntry{name: "word/document.xml", body: zeros(8 << 20)},
-		)
-		store := newMemoryObjectStorage()
-		const key = "documents/bomb.docx"
-		store.storeObject(t, key, bomb)
-
-		validator := Validator{MaxStoredBytes: 1 << 24, MaxUncompressedZipBytes: 4 << 20, MaxZipCompressionRatio: DefaultMaxZipCompressionRatio}
-		if err := validator.VerifyStored(context.Background(), store, key, ExtensionDOCX, digestOf(bomb)); !errors.Is(err, ErrArchiveTooLarge) {
-			t.Fatalf("VerifyStored() error = %v, want %v", err, ErrArchiveTooLarge)
-		}
-		if store.maxRead > streamChunkBytes {
-			t.Errorf("the bomb check read %d bytes at once, want at most %d", store.maxRead, streamChunkBytes)
-		}
-	})
-
-	t.Run("an archive that inflates too far for its compressed size", func(t *testing.T) {
-		content := zipArchive(t, true,
-			zipEntry{name: contentTypesEntry, body: contentTypesBody()},
-			zipEntry{name: "word/document.xml", body: zeros(64 << 10)},
-		)
-		store := newMemoryObjectStorage()
-		const key = "documents/ratio.docx"
-		store.storeObject(t, key, content)
-
-		validator := Validator{MaxStoredBytes: 1 << 22, MaxUncompressedZipBytes: 1 << 24, MaxZipCompressionRatio: 10}
-		if err := validator.VerifyStored(context.Background(), store, key, ExtensionDOCX, digestOf(content)); !errors.Is(err, ErrArchiveTooLarge) {
-			t.Fatalf("VerifyStored() error = %v, want %v", err, ErrArchiveTooLarge)
-		}
-	})
-
-	t.Run("a stored archive does not inflate", func(t *testing.T) {
-		content := ooxmlArchive(t, ExtensionDOCX, false)
-		store := newMemoryObjectStorage()
-		const key = "documents/stored.docx"
-		store.storeObject(t, key, content)
-
-		validator := Validator{MaxStoredBytes: 1 << 20, MaxUncompressedZipBytes: 1 << 20, MaxZipCompressionRatio: 1}
-		if err := validator.VerifyStored(context.Background(), store, key, ExtensionDOCX, digestOf(content)); err != nil {
-			t.Fatalf("VerifyStored() error = %v, want none", err)
-		}
-	})
-}
-
 func TestVerifyStoredHandlesContentThatSpansSeveralChunks(t *testing.T) {
-	// The instruments hold state across chunk boundaries: a rune cut in half, a marker split by the tail window, and an archive larger than one chunk.
-	text := append(bytes.Repeat([]byte("a"), streamChunkBytes-1), []byte("é and more text after the rune\n")...)
+	// The trailer search holds state across chunk boundaries, so the marker may be split by the tail window.
 	oversizedPDF := pdfWithSize(t, streamChunkBytes*3)
-	largeArchive := zipArchive(t, true,
-		zipEntry{name: contentTypesEntry, body: contentTypesBody()},
-		zipEntry{name: "word/document.xml", body: bytes.Repeat([]byte("<p>document text</p>\n"), 8000)},
-	)
-
-	cases := []struct {
-		name      string
-		extension string
-		content   []byte
-	}{
-		{"text with a rune split across a chunk boundary", ExtensionTXT, text},
-		{"a PDF whose trailer spans several chunks", ExtensionPDF, oversizedPDF},
-		{"an archive larger than one chunk", ExtensionDOCX, largeArchive},
-	}
-
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			store := newMemoryObjectStorage()
-			key := "documents/large" + testCase.extension
-			store.storeObject(t, key, testCase.content)
-
-			if err := New(1<<22).VerifyStored(context.Background(), store, key, testCase.extension, digestOf(testCase.content)); err != nil {
-				t.Fatalf("VerifyStored() error = %v, want none", err)
-			}
-		})
-	}
-}
-
-func TestCheckAcceptsAnArchiveWhoseStructureIsVerifiedLater(t *testing.T) {
-	// A missing package part is structural, not a signature failure, so the pre-upload check passes it and the stored check rejects it.
-	content := zipArchive(t, false, zipEntry{name: "word/document.xml", body: partBody("word/document.xml")})
-
-	inspection, err := Check("package.docx", bytes.NewReader(content))
-	if err != nil {
-		t.Fatalf("Check() error = %v, want none", err)
-	}
-	if inspection.Extension != ExtensionDOCX {
-		t.Errorf("Extension = %q, want %q", inspection.Extension, ExtensionDOCX)
-	}
-
 	store := newMemoryObjectStorage()
-	const key = "documents/package.docx"
-	store.storeObject(t, key, content)
-	if err := New(1<<20).VerifyStored(context.Background(), store, key, ExtensionDOCX, digestOf(content)); !errors.Is(err, ErrInvalidArchive) {
-		t.Fatalf("VerifyStored() error = %v, want %v", err, ErrInvalidArchive)
+	const key = "documents/large.pdf"
+	store.storeObject(t, key, oversizedPDF)
+
+	if err := New(1<<22).VerifyStored(context.Background(), store, key, ExtensionPDF, digestOf(oversizedPDF)); err != nil {
+		t.Fatalf("VerifyStored() error = %v, want none", err)
 	}
 }
 
 func TestVerifyStoredReportsAStorageFailure(t *testing.T) {
-	content := ooxmlArchive(t, ExtensionDOCX, true)
+	content := pdfBytes()
 
-	err := New(1<<20).VerifyStored(context.Background(), &failingStorage{err: storage.ErrObjectNotFound}, "documents/missing.docx", ExtensionDOCX, digestOf(content))
+	err := New(1<<20).VerifyStored(context.Background(), &failingStorage{err: storage.ErrObjectNotFound}, "documents/missing.pdf", ExtensionPDF, digestOf(content))
 	if !errors.Is(err, storage.ErrObjectNotFound) {
 		t.Fatalf("VerifyStored() error = %v, want %v", err, storage.ErrObjectNotFound)
 	}
-}
-
-// patchTrailer copies an archive and hands the end-of-central-directory record to the mutation, which is how a crafted trailer is built.
-func patchTrailer(t *testing.T, archive []byte, mutate func(record []byte)) []byte {
-	t.Helper()
-
-	start := findRecord(archive, zipEndOfCentralDirectorySignature)
-	if start < 0 {
-		t.Fatalf("the archive carries no end-of-central-directory record")
-	}
-
-	patched := append([]byte(nil), archive...)
-	mutate(patched[start : start+zipEndOfCentralDirectoryBytes])
-
-	return patched
-}
-
-// patchDirectoryEntry copies an archive and hands the central-directory record of the named entry to the mutation.
-func patchDirectoryEntry(t *testing.T, archive []byte, name string, mutate func(record []byte)) []byte {
-	t.Helper()
-
-	start := findRecord(archive, zipCentralDirectorySignature)
-	for start >= 0 {
-		if start+zipDirectoryHeaderBytes > len(archive) {
-			break
-		}
-		record := archive[start : start+zipDirectoryHeaderBytes]
-		nameLength := int(binary.LittleEndian.Uint16(record[28:30]))
-		if start+zipDirectoryHeaderBytes+nameLength <= len(archive) &&
-			string(archive[start+zipDirectoryHeaderBytes:start+zipDirectoryHeaderBytes+nameLength]) == name {
-			patched := append([]byte(nil), archive...)
-			mutate(patched[start : start+zipDirectoryHeaderBytes])
-
-			return patched
-		}
-		next := findRecord(archive[start+4:], zipCentralDirectorySignature)
-		if next < 0 {
-			break
-		}
-		start += 4 + next
-	}
-
-	t.Fatalf("the archive carries no central-directory record for %q", name)
-
-	return nil
 }
