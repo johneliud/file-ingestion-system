@@ -398,18 +398,19 @@ func currentUserID(c *gin.Context) (uuid.UUID, bool) {
 
 // documentView is the document metadata an owner may read; the opaque storage key never leaves the server.
 type documentView struct {
-	ID               string     `json:"id"`
-	OriginalFilename string     `json:"original_filename"`
-	MIMEType         string     `json:"mime_type"`
-	FileExtension    string     `json:"file_extension"`
-	FileSizeBytes    int64      `json:"file_size_bytes"`
-	SHA256           string     `json:"sha256"`
-	UploadStatus     string     `json:"upload_status"`
-	ProcessingStatus string     `json:"processing_status"`
-	DeletionStatus   string     `json:"deletion_status"`
-	CompletedAt      *time.Time `json:"completed_at"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID               string               `json:"id"`
+	OriginalFilename string               `json:"original_filename"`
+	MIMEType         string               `json:"mime_type"`
+	FileExtension    string               `json:"file_extension"`
+	FileSizeBytes    int64                `json:"file_size_bytes"`
+	SHA256           string               `json:"sha256"`
+	UploadStatus     string               `json:"upload_status"`
+	ProcessingStatus string               `json:"processing_status"`
+	ProcessingError  *processingErrorView `json:"processing_error"`
+	DeletionStatus   string               `json:"deletion_status"`
+	CompletedAt      *time.Time           `json:"completed_at"`
+	CreatedAt        time.Time            `json:"created_at"`
+	UpdatedAt        time.Time            `json:"updated_at"`
 }
 
 // newDocumentView projects a stored document row onto the metadata its owner may read.
@@ -423,9 +424,43 @@ func newDocumentView(document *documents.Document) documentView {
 		SHA256:           document.SHA256,
 		UploadStatus:     document.UploadStatus,
 		ProcessingStatus: document.ProcessingStatus,
+		ProcessingError:  newProcessingError(document),
 		DeletionStatus:   document.DeletionStatus,
 		CompletedAt:      document.CompletedAt,
 		CreatedAt:        document.CreatedAt,
 		UpdatedAt:        document.UpdatedAt,
 	}
+}
+
+// failedStatus is the terminal state both the upload and the processing lifecycle record a failure in.
+const failedStatus = "failed"
+
+// uploadFailureCategory and processingFailureCategory name the two terminal failure states the safe processing error distinguishes.
+const (
+	uploadFailureCategory     = "upload"
+	processingFailureCategory = "processing"
+)
+
+// uploadFailureMessage and processingFailureMessage are the stable, user-facing explanations of the two terminal failure states; neither repeats the internal cause the job row or the summarization run recorded.
+const (
+	uploadFailureMessage     = "The file upload did not complete."
+	processingFailureMessage = "The document could not be processed."
+)
+
+// processingErrorView is the bounded, user-safe explanation a failed document carries, derived from the persisted status columns alone so no internal failure text, provider response, storage key or credential can reach the browser.
+type processingErrorView struct {
+	Category string `json:"category"`
+	Message  string `json:"message"`
+}
+
+// newProcessingError maps the terminal failure state a stored document carries onto the bounded set of user-safe explanations; a document that reached neither terminal state carries none, so a pending, processing or completed document answers null.
+func newProcessingError(document *documents.Document) *processingErrorView {
+	switch {
+	case document.UploadStatus == failedStatus:
+		return &processingErrorView{Category: uploadFailureCategory, Message: uploadFailureMessage}
+	case document.ProcessingStatus == failedStatus:
+		return &processingErrorView{Category: processingFailureCategory, Message: processingFailureMessage}
+	}
+
+	return nil
 }

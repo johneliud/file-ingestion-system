@@ -441,7 +441,7 @@ still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
 | ----------------- | ------------------------------------------------------------------------------------------------------------- |
 | `POST /documents` | Uploads one supported document, validates it, and stores it privately.                                         |
 | `GET /documents`  | Lists the caller's documents with `deletion_status = 'active'`, ordered newest first.                         |
-| `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata.    |
+| `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata and its safe processing failure information. |
 | `GET /documents/{id}/summary` | Reads the stored summary of the caller's own document.                                              |
 | `GET /documents/{id}/summary/download` | Downloads the stored summary as a plain-text attachment.                                     |
 
@@ -460,10 +460,40 @@ ordered by `created_at` descending (newest first).
 
 Each item contains the same metadata as `GET /documents/{id}`:
 `id`, `original_filename`, `mime_type`, `file_extension`, `file_size_bytes`,
-`sha256`, `upload_status`, `processing_status`, `deletion_status`, `completed_at`,
-`created_at`, `updated_at`. The `storage_key` is never exposed.
+`sha256`, `upload_status`, `processing_status`, `processing_error`,
+`deletion_status`, `completed_at`, `created_at`, `updated_at`. The `storage_key`
+is never exposed.
 
 An empty result returns `{"documents": []}`.
+
+### Processing failure information
+
+Both document reads answer one nullable `processing_error` field, and nothing
+else about a failure:
+
+```json
+{
+  "processing_error": {
+    "category": "processing",
+    "message": "The document could not be processed."
+  }
+}
+```
+
+The field is derived from the persisted status columns alone, so it is a bounded
+set of stable, user-facing explanations:
+
+| Category     | Persisted state                | Meaning                                                     |
+| ------------ | ------------------------------ | ----------------------------------------------------------- |
+| `upload`     | `upload_status = 'failed'`     | The upload never settled, so no object backs the document.   |
+| `processing` | `processing_status = 'failed'` | The attempts the processing job was allowed were exhausted.  |
+
+A document that reached neither terminal state, so one that is `pending`,
+`extracting`, `summarizing` or `completed`, answers `processing_error` as
+`null`. The category and the message never repeat the internal cause: the
+`processing_jobs.last_error` text, the error a summarization run recorded, any
+provider response body, the storage key, a stack trace and a credential all
+stay on the server, where only the log lines and operator tooling read them.
 
 ### Upload behaviour
 

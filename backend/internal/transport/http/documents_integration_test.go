@@ -1042,3 +1042,216 @@ func markDocumentCompleted(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUI
 		t.Fatalf("mark document %s completed error = %v", documentID, err)
 	}
 }
+
+// markDocumentProcessingFailed moves a row into the failed processing lifecycle the way an exhausted job does.
+func markDocumentProcessingFailed(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
+	t.Helper()
+
+	if _, err := pool.Exec(
+		context.Background(),
+		"UPDATE documents SET processing_status = 'failed' WHERE id = $1",
+		documentID,
+	); err != nil {
+		t.Fatalf("mark document %s processing status failed error = %v", documentID, err)
+	}
+}
+
+// recordProcessingFailureDetail stores the internal failure text the worker records on the job row and its run, which no endpoint response may repeat.
+func recordProcessingFailureDetail(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, detail string) {
+	t.Helper()
+
+	ctx := context.Background()
+	if _, err := pool.Exec(
+		ctx,
+		"UPDATE processing_jobs SET last_error = $2, status = 'failed' WHERE document_id = $1",
+		documentID, detail,
+	); err != nil {
+		t.Fatalf("record the failure of the processing job of document %s error = %v", documentID, err)
+	}
+
+	const runQuery = `INSERT INTO summarization_runs (document_id, processing_job_id, attempt, content_fingerprint, status, error_message)
+		VALUES ($1, (SELECT id FROM processing_jobs WHERE document_id = $1), 1, 'fingerprint', 'failed', $2)`
+	if _, err := pool.Exec(ctx, runQuery, documentID, detail); err != nil {
+		t.Fatalf("record the failed summarization run of document %s error = %v", documentID, err)
+	}
+}
+
+func TestReadDocumentEndpointReportsTheSafeUploadFailure(t *testing.T) {
+	engine, pool, _ := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+	// A ZIP archive passes the pre-upload checks, so only the stored check finds it is no OOXML package; the failed row is what the endpoint answers.
+	notAPackage := zipUpload(t, zipEntry{name: "notes.txt", body: []byte("an archive without the package part")})
+	recorder := serveDocumentUpload(t, engine, cookie, token, "broken.docx", notAPackage)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusUnprocessableEntity, recorder.Body.String())
+	}
+
+	rows := documentRows(t, pool)
+	if len(rows) != 1 {
+		t.Fatalf("document rows = %d, want the one the rejected upload reserved", len(rows))
+	}
+	if rows[0].uploadStatus != "failed" {
+		t.Fatalf("upload status = %q, want failed", rows[0].uploadStatus)
+	}
+
+	read := serveDocumentRead(t, engine, cookie, rows[0].id.String())
+	if read.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", read.Code, http.StatusOK, read.Body.String())
+	}
+
+	var document documentView
+	decodeRegistrationResponse(t, read.Body, &document)
+	if document.UploadStatus != "failed" {
+		t.Errorf("upload status = %q, want failed", document.UploadStatus)
+	}
+	if document.ProcessingError == nil {
+		t.Fatalf("processing error = nil, want the %q category", uploadFailureCategory)
+	}
+	if document.ProcessingError.Category != uploadFailureCategory {
+		t.Errorf("category = %q, want %q", document.ProcessingError.Category, uploadFailureCategory)
+	}
+	if document.ProcessingError.Message != uploadFailureMessage {
+		t.Errorf("message = %q, want %q", document.ProcessingError.Message, uploadFailureMessage)
+	}
+	assertNoInternalDetail(t, read.Body.String())
+
+	otherCookie, _ := documentTestSession(t, engine)
+	crossUser := serveDocumentRead(t, engine, otherCookie, rows[0].id.String())
+	if crossUser.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want %d for another user's failed document, body = %s",
+			crossUser.Code, http.StatusNotFound, crossUser.Body.String())
+	}
+	if got, want := crossUser.Body.String(), `{"error":"document not found"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+func TestReadDocumentEndpointReportsTheSafeProcessingFailure(t *testing.T) {
+	engine, pool, store := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+	uploaded := serveDocumentUpload(t, engine, cookie, token, "report.pdf", pdfUpload())
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", uploaded.Code, http.StatusCreated, uploaded.Body.String())
+	}
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+	row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
+	cleanupDocumentObject(t, store, row.storageKey)
+
+	// The worker records the cause on the job row and its run; neither of them may reach the response.
+	internalDetail := "openrouter 502: bad gateway body for users/" + row.userID + "/" + created.ID +
+		" with token sk-live-secret; goroutine stack: summarizer.Engine.Summarize"
+	recordProcessingFailureDetail(t, pool, row.id, internalDetail)
+	markDocumentProcessingFailed(t, pool, row.id)
+
+	read := serveDocumentRead(t, engine, cookie, created.ID)
+	if read.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", read.Code, http.StatusOK, read.Body.String())
+	}
+
+	var document documentView
+	decodeRegistrationResponse(t, read.Body, &document)
+	if document.ProcessingStatus != "failed" {
+		t.Errorf("processing status = %q, want failed", document.ProcessingStatus)
+	}
+	if document.ProcessingError == nil {
+		t.Fatalf("processing error = nil, want the %q category", processingFailureCategory)
+	}
+	if document.ProcessingError.Category != processingFailureCategory {
+		t.Errorf("category = %q, want %q", document.ProcessingError.Category, processingFailureCategory)
+	}
+	if document.ProcessingError.Message != processingFailureMessage {
+		t.Errorf("message = %q, want %q", document.ProcessingError.Message, processingFailureMessage)
+	}
+
+	body := read.Body.String()
+	if strings.Contains(body, internalDetail) {
+		t.Errorf("body = %s, must not repeat the recorded failure detail", body)
+	}
+	assertNoInternalDetail(t, body)
+
+	otherCookie, _ := documentTestSession(t, engine)
+	crossUser := serveDocumentRead(t, engine, otherCookie, created.ID)
+	if crossUser.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want %d for another user's failed document, body = %s",
+			crossUser.Code, http.StatusNotFound, crossUser.Body.String())
+	}
+	if got, want := crossUser.Body.String(), `{"error":"document not found"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+func TestReadDocumentEndpointCarriesNoProcessingErrorForAPendingDocument(t *testing.T) {
+	engine, pool, store := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+	uploaded := serveDocumentUpload(t, engine, cookie, token, "report.pdf", pdfUpload())
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", uploaded.Code, http.StatusCreated, uploaded.Body.String())
+	}
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+	row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
+	cleanupDocumentObject(t, store, row.storageKey)
+
+	read := serveDocumentRead(t, engine, cookie, created.ID)
+	if read.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", read.Code, http.StatusOK, read.Body.String())
+	}
+
+	body := read.Body.String()
+	var document documentView
+	decodeRegistrationResponse(t, strings.NewReader(body), &document)
+	if document.ProcessingError != nil {
+		t.Errorf("processing error = %+v, want none for a pending document", document.ProcessingError)
+	}
+	if !strings.Contains(body, `"processing_error":null`) {
+		t.Errorf("body = %s, want the field answered as null", body)
+	}
+}
+
+func TestListDocumentsEndpointCarriesTheSafeProcessingFailure(t *testing.T) {
+	engine, pool, _ := newDocumentTestEngine(t, nil)
+
+	cookie, token := documentTestSession(t, engine)
+	// A package that is no OOXML archive fails the stored check, so the row the endpoint lists is a failed upload.
+	notAPackage := zipUpload(t, zipEntry{name: "notes.txt", body: []byte("an archive without the package part")})
+	failed := serveDocumentUpload(t, engine, cookie, token, "broken.docx", notAPackage)
+	if failed.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("failed upload status = %d, want %d, body = %s",
+			failed.Code, http.StatusUnprocessableEntity, failed.Body.String())
+	}
+
+	rows := documentRows(t, pool)
+	if len(rows) != 1 {
+		t.Fatalf("document rows = %d, want the one the rejected upload reserved", len(rows))
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	listReq.AddCookie(cookie)
+	listReq.Header.Set(apiVersionHeader, supportedAPIVersion)
+	recorder := serveRequest(engine, listReq)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	body := recorder.Body.String()
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+	if len(response.Documents) != 1 {
+		t.Fatalf("documents = %d, want 1", len(response.Documents))
+	}
+	if response.Documents[0].ID != rows[0].id.String() {
+		t.Fatalf("listed document = %s, want the failed %s", response.Documents[0].ID, rows[0].id)
+	}
+	if response.Documents[0].ProcessingError == nil ||
+		response.Documents[0].ProcessingError.Category != uploadFailureCategory {
+		t.Errorf("processing error = %+v, want the %q category",
+			response.Documents[0].ProcessingError, uploadFailureCategory)
+	}
+	assertNoInternalDetail(t, body)
+}
