@@ -10,7 +10,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
 
 import { AuthService } from '../auth/auth.service';
 import { DocumentUpload } from '../documents/document-upload';
@@ -25,7 +25,6 @@ import { NotificationsService } from '../notifications/notifications.service';
 })
 export class Dashboard implements AfterViewInit {
   private readonly auth = inject(AuthService);
-  private readonly router = inject(Router);
   private readonly notifications = inject(NotificationsService);
   private readonly documentsService = inject(DocumentsService);
   private readonly heading = viewChild<ElementRef<HTMLElement>>('dashboardHeading');
@@ -106,12 +105,5 @@ export class Dashboard implements AfterViewInit {
 
   protected retryLoadDocuments(): void {
     this.loadDocuments();
-  }
-
-  protected signOut(): void {
-    this.auth.logout().subscribe({
-      next: () => void this.router.navigate(['/login']),
-      error: () => undefined,
-    });
   }
 }
