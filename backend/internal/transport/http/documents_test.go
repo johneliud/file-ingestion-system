@@ -881,6 +881,258 @@ func TestListDocumentsScopesToOwner(t *testing.T) {
 	}
 }
 
+// TestNewProcessingErrorMapsTheTerminalFailureStateOntoSafeExplanations checks that every persisted state maps onto the bounded explanations, and only the terminal failure states onto one at all.
+func TestNewProcessingErrorMapsTheTerminalFailureStateOntoSafeExplanations(t *testing.T) {
+	tests := []struct {
+		name             string
+		uploadStatus     string
+		processingStatus string
+		wantCategory     string
+	}{
+		{name: "a failed upload", uploadStatus: "failed", processingStatus: "pending", wantCategory: uploadFailureCategory},
+		{name: "a failed upload whose processing never settled", uploadStatus: "failed", processingStatus: "failed", wantCategory: uploadFailureCategory},
+		{name: "a failed processing attempt", uploadStatus: "uploaded", processingStatus: "failed", wantCategory: processingFailureCategory},
+		{name: "a reserved upload", uploadStatus: "uploading", processingStatus: "pending"},
+		{name: "a stored upload awaiting the worker", uploadStatus: "uploaded", processingStatus: "pending"},
+		{name: "a document being extracted", uploadStatus: "uploaded", processingStatus: "extracting"},
+		{name: "a document being summarized", uploadStatus: "uploaded", processingStatus: "summarizing"},
+		{name: "a completed document", uploadStatus: "uploaded", processingStatus: "completed"},
+	}
+
+	wantMessages := map[string]string{
+		uploadFailureCategory:     uploadFailureMessage,
+		processingFailureCategory: processingFailureMessage,
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			document := &documents.Document{UploadStatus: test.uploadStatus, ProcessingStatus: test.processingStatus}
+
+			failure := newProcessingError(document)
+			if again := newProcessingError(document); fmt.Sprintf("%+v", failure) != fmt.Sprintf("%+v", again) {
+				t.Errorf("the mapping is not deterministic: %+v then %+v", failure, again)
+			}
+			if test.wantCategory == "" {
+				if failure != nil {
+					t.Fatalf("processing error = %+v, want none for a document that reached no terminal failure state", failure)
+				}
+
+				return
+			}
+			if failure == nil {
+				t.Fatalf("processing error = nil, want the %q category", test.wantCategory)
+			}
+			if failure.Category != test.wantCategory {
+				t.Errorf("category = %q, want %q", failure.Category, test.wantCategory)
+			}
+			if want := wantMessages[failure.Category]; failure.Message != want {
+				t.Errorf("message = %q, want the stable %q", failure.Message, want)
+			}
+		})
+	}
+}
+
+// TestReadDocumentReportsTheSafeProcessingFailure answers a failed document with the bounded explanation of its terminal state, and answers another user's failed document the way a missing one is answered.
+func TestReadDocumentReportsTheSafeProcessingFailure(t *testing.T) {
+	tests := []struct {
+		name         string
+		document     documents.Document
+		wantCategory string
+		wantMessage  string
+	}{
+		{
+			name:         "a failed upload",
+			document:     documents.Document{OriginalFilename: "report.pdf", FileExtension: "pdf", UploadStatus: "failed", ProcessingStatus: "pending"},
+			wantCategory: uploadFailureCategory,
+			wantMessage:  uploadFailureMessage,
+		},
+		{
+			name:         "a failed processing attempt",
+			document:     documents.Document{OriginalFilename: "report.pdf", FileExtension: "pdf", UploadStatus: "uploaded", ProcessingStatus: "failed"},
+			wantCategory: processingFailureCategory,
+			wantMessage:  processingFailureMessage,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine, repository, _, _ := newUploadTestEngine(t)
+			seeded := seedDocument(t, repository, test.document)
+
+			recorder := serveSeedDocumentRead(t, engine, seeded.ID.String())
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+			}
+
+			body := recorder.Body.String()
+			var read documentView
+			decodeRegistrationResponse(t, strings.NewReader(body), &read)
+			if read.ProcessingError == nil {
+				t.Fatalf("processing error = nil, want the %q category", test.wantCategory)
+			}
+			if read.ProcessingError.Category != test.wantCategory {
+				t.Errorf("category = %q, want %q", read.ProcessingError.Category, test.wantCategory)
+			}
+			if read.ProcessingError.Message != test.wantMessage {
+				t.Errorf("message = %q, want %q", read.ProcessingError.Message, test.wantMessage)
+			}
+			assertNoInternalDetail(t, body)
+
+			otherUser := serveDocumentReadAs(t, engine, uuid.NewString(), seeded.ID.String())
+			if otherUser.Code != http.StatusNotFound {
+				t.Errorf("status = %d, want %d for another user's failed document, body = %s",
+					otherUser.Code, http.StatusNotFound, otherUser.Body.String())
+			}
+			assertNoInternalDetail(t, otherUser.Body.String())
+		})
+	}
+}
+
+// TestReadDocumentCarriesNoProcessingErrorForNonFailedStates keeps the field null for every document that reached no terminal failure state.
+func TestReadDocumentCarriesNoProcessingErrorForNonFailedStates(t *testing.T) {
+	states := []struct {
+		name             string
+		uploadStatus     string
+		processingStatus string
+	}{
+		{name: "a reserved upload", uploadStatus: "uploading", processingStatus: "pending"},
+		{name: "a stored upload awaiting the worker", uploadStatus: "uploaded", processingStatus: "pending"},
+		{name: "a document being extracted", uploadStatus: "uploaded", processingStatus: "extracting"},
+		{name: "a document being summarized", uploadStatus: "uploaded", processingStatus: "summarizing"},
+		{name: "a completed document", uploadStatus: "uploaded", processingStatus: "completed"},
+	}
+
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			engine, repository, _, _ := newUploadTestEngine(t)
+			seeded := seedDocument(t, repository, documents.Document{
+				OriginalFilename: "report.pdf",
+				FileExtension:    "pdf",
+				UploadStatus:     state.uploadStatus,
+				ProcessingStatus: state.processingStatus,
+			})
+
+			recorder := serveSeedDocumentRead(t, engine, seeded.ID.String())
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+			}
+
+			body := recorder.Body.String()
+			var read documentView
+			decodeRegistrationResponse(t, strings.NewReader(body), &read)
+			if read.ProcessingError != nil {
+				t.Errorf("processing error = %+v, want none", read.ProcessingError)
+			}
+			if !strings.Contains(body, `"processing_error":null`) {
+				t.Errorf("body = %s, want the field answered as null", body)
+			}
+		})
+	}
+}
+
+// TestListDocumentsCarriesTheSafeProcessingFailure answers the failed documents of the owner's library with the same bounded explanation the read answers.
+func TestListDocumentsCarriesTheSafeProcessingFailure(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	failedUpload := seedDocument(t, repository, documents.Document{
+		OriginalFilename: "broken.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "failed",
+		ProcessingStatus: "pending",
+	})
+	failedProcessing := seedDocument(t, repository, documents.Document{
+		OriginalFilename: "unreadable.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "failed",
+	})
+	completed := seedDocument(t, repository, documents.Document{
+		OriginalFilename: "report.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "completed",
+	})
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	body := recorder.Body.String()
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+	if len(response.Documents) != 3 {
+		t.Fatalf("documents = %d, want 3", len(response.Documents))
+	}
+
+	reported := make(map[string]*processingErrorView, len(response.Documents))
+	for _, document := range response.Documents {
+		reported[document.ID] = document.ProcessingError
+	}
+	for _, want := range []struct {
+		id       uuid.UUID
+		category string
+	}{
+		{id: failedUpload.ID, category: uploadFailureCategory},
+		{id: failedProcessing.ID, category: processingFailureCategory},
+	} {
+		failure, ok := reported[want.id.String()]
+		if !ok || failure == nil {
+			t.Fatalf("document %s carries no processing error, want the %q category", want.id, want.category)
+		}
+		if failure.Category != want.category {
+			t.Errorf("document %s category = %q, want %q", want.id, failure.Category, want.category)
+		}
+	}
+	if failure := reported[completed.ID.String()]; failure != nil {
+		t.Errorf("completed document carries %+v, want none", failure)
+	}
+	assertNoInternalDetail(t, body)
+}
+
+// assertNoInternalDetail reports a response body that repeats any failure detail the server keeps to itself.
+func assertNoInternalDetail(t *testing.T, body string) {
+	t.Helper()
+
+	for _, forbidden := range []string{"users/", "last_error", "error_message", "openrouter", "provider", "goroutine", "stack"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("body = %s, must not carry %q", body, forbidden)
+		}
+	}
+}
+
+// seedDocument stores one document row for the seeded identity, so a read or list case can put a document into a lifecycle state.
+func seedDocument(t *testing.T, repository *fakeRepository, document documents.Document) documents.Document {
+	t.Helper()
+
+	seeded := document
+	if seeded.ID == uuid.Nil {
+		seeded.ID = uuid.New()
+	}
+	if seeded.UserID == uuid.Nil {
+		seeded.UserID = uploadTestUser
+	}
+	now := time.Now().UTC()
+	if seeded.CreatedAt.IsZero() {
+		seeded.CreatedAt = now
+	}
+	seeded.UpdatedAt = now
+	if seeded.MIMEType == "" {
+		seeded.MIMEType = "application/pdf"
+	}
+	if seeded.FileSizeBytes == 0 {
+		seeded.FileSizeBytes = 2048
+	}
+	if seeded.DeletionStatus == "" {
+		seeded.DeletionStatus = "active"
+	}
+	repository.documents[seeded.ID] = &seeded
+
+	return seeded
+}
+
 // newUploadTestEngine serves the document routes with the collaborators a case supplies, so the failure mapping can be exercised without a database.
 func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeStore) {
 	t.Helper()
