@@ -375,9 +375,7 @@ test.describe('responsive layout', () => {
       // The same region carries the success notice after a registration, captured while it is on screen.
       await page.goto(`/login?registered=${encodeURIComponent(email)}`);
       const success = page.getByRole('status');
-      await expect(success).toHaveText(
-        `Account created for ${email}. Sign in to continue.`,
-      );
+      await expect(success).toHaveText(`Account created for ${email}. Sign in to continue.`);
       await page.screenshot({
         path: `../artifacts/screenshots/issue-43/implementation/${viewport.name}/registered-notification.png`,
       });
@@ -446,9 +444,32 @@ test.describe('assistive-technology structure', () => {
       - main:
         - region "Dashboard":
           - heading "Dashboard" [level=1]
-          - paragraph: This is the protected application area. The server decided that you may see it.
+          - paragraph: Overview of your documents and processing.
+          - term: Total documents
+          - definition: "0"
+          - term: Uploaded
+          - definition: "0"
+          - term: Pending processing
+          - definition: "0"
+          - term: Processing
+          - definition: "0"
+          - term: Completed
+          - definition: "0"
+          - term: Failed
+          - definition: "0"
+          - region "Upload a document":
+            - heading "Upload a document" [level=2]
+            - paragraph: Add one PDF to your private workspace.
+            - form "Upload a document":
+              - text: PDF file
+              - paragraph: "/PDF only\\\\. Maximum file size: \\\\d+ MB\\\\./"
+              - button "PDF file"
+              - button "Upload PDF"
+          - paragraph: Manage all your documents in the library.
+          - link "Open document library":
+            - /url: /library
           - term: User ID
-          - definition: /[0-9a-f-]{36}/
+          - definition: /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/
           - term: Email address
           - definition: ${email}
           - button "Sign out"
