@@ -129,33 +129,17 @@ The adapter never logs credentials, object content, or object keys.
 Upload content is validated against its bytes, never the filename or the
 `Content-Type` the client sends. The `internal/validation` package owns that:
 
-- The extension allowlist is `.pdf`, `.docx`, `.xlsx`, `.pptx` and `.txt`;
-  every other extension is rejected before the upload reaches the store.
+- The extension allowlist is `.pdf`; every other extension is rejected before
+  the upload reaches the store.
 - `Check` peeks a bounded number of leading bytes (64 KiB) and runs the checks
   a bounded peek can settle: the extension allowlist, the content-derived
-  media type, and the format signature. The media type is an exact match per
-  extension, with two exceptions the detection library cannot avoid. A `.txt`
-  upload must sit in the library's text family (`text/plain`, `text/csv`,
-  `text/html`, `text/xml`, `application/json` and the rest), because plain text
-  carries no magic bytes and any text export grades into a sub-type, while a
-  PDF, an archive or content with a NUL byte in it falls outside that family. A
-  `.docx`, `.xlsx` or `.pptx` must be detected as its own OOXML type or as the
-  generic `application/zip` the library falls back to when its 3072-byte
-  detection window cannot reach the part that names the type, so a package whose
-  first entry is large or incompressible is not refused before it is stored. A
-  ZIP-based package the library cannot name is accepted on its signature, and
-  the stored check still decides whether the archive is a well-formed OOXML
-  package. The reader `Check` returns continues the stream after the peek, so
-  the upload can be stored without re-reading anything.
+  media type, and the PDF signature. The media type must be `application/pdf`.
+  The reader `Check` returns continues the stream after the peek, so the upload
+  can be stored without re-reading anything.
 - `VerifyStored` reads the stored object back through the `ObjectStorage`
-  interface in bounded chunks and re-validates the structure the extension
-  promises: the PDF header, `startxref` trailer and trailing `%%EOF`; an OOXML
-  package as a well-formed ZIP whose central directory lists
-  `[Content_Types].xml`; or UTF-8 text without NUL bytes. Every OOXML entry is
-  inflated into a bounded discard counter, so an archive that inflates past
-  256 MiB or past a 1000:1 ratio is aborted mid-decompression instead of
-  running the process out of memory. No pass buffers a whole object: the
-  largest single read is 32 KiB.
+  interface in bounded chunks and re-validates the PDF structure: the header,
+  the `startxref` trailer and the trailing `%%EOF` marker. No pass buffers a
+  whole object: the largest single read is 32 KiB.
 - The SHA-256 of an upload is computed while it streams, with `NewHashReader`,
   and compared against the digest of the stored object, so the object that was
   accepted is proven to be the one that was stored.
@@ -248,9 +232,7 @@ specification:
   a repository built with unusable timings is refused at construction, so a
   misconfigured process fails at startup rather than while a job runs.
 
-The upload flow only enqueues a job for a stored `.pdf`, because it is the only
-format with an implemented extractor: a `.docx`, `.xlsx`, `.pptx` or `.txt`
-upload stays `pending` and never becomes a processing failure.
+The upload flow enqueues one processing job for every accepted upload.
 
 The expired-lease recovery scan, deletion endpoints and cleanup-job execution
 for documents marked for deletion by retention enforcement are not implemented
@@ -301,10 +283,8 @@ One claimed job runs the same pipeline:
    `extraction.ErrSizeExceeded` before the extraction library reads any of it.
 2. The document moves to `processing_status = 'extracting'`, the transition the
    database design specification requires before text is extracted.
-3. The extraction engine dispatches the document to the extractor its extension
-   names, under a deadline of `EXTRACTION_TIMEOUT` and a limit of
-   `EXTRACTION_MAX_PAGES`. An extension no extractor is registered for fails the
-   job instead of the process.
+3. The extraction engine dispatches the PDF to its extractor under a deadline of
+   `EXTRACTION_TIMEOUT` and a limit of `EXTRACTION_MAX_PAGES`.
 4. The result is stored for the owning user through `contents.Repository.Save`,
    which replaces any previous result transactionally, and the document moves to
    `processing_status = 'summarizing'`.
@@ -516,19 +496,17 @@ The flow never buffers the whole file:
 4. The stored object is read back through the storage interface in bounded
    chunks and its structure and digest are verified.
 5. Only then is the row moved to `upload_status = 'uploaded'` with the measured
-   digest, size, media type and extension, and, for a stored `.pdf`, a queued
-   processing job is recorded in the same transaction.
+   digest, size, media type and extension, and a queued processing job is
+   recorded in the same transaction.
 
 Any failure at those steps deletes the object it may have written and marks the
 row `failed`, so no record implies a stored file that does not exist and no
 object outlives its row. Duplicate uploads are allowed, and each one receives
 its own document id and storage key.
 
-The job is only created for a PDF, because it is the only format with an
-implemented extractor; the other formats stay on the `pending` placeholder and
-never become a processing failure. An enqueue that fails abandons the upload the
-same way any other failure does, and a retried completion cannot enqueue twice,
-because the unique `document_id` of `processing_jobs` absorbs the duplicate.
+An enqueue that fails abandons the upload the same way any other failure does,
+and a retried completion cannot enqueue twice, because the unique `document_id`
+of `processing_jobs` absorbs the duplicate.
 
 Response status codes:
 
@@ -540,7 +518,7 @@ Response status codes:
 | `403`  | The state-changing request carries no valid synchronizer token or Origin.               |
 | `404`  | No document with that id belongs to the caller.                                        |
 | `413`  | The stream passed `STORAGE_MAX_UPLOAD_BYTES`; the row is failed and no object is stored. |
-| `415`  | The extension is outside the allowlist.                                                |
+| `415`  | The upload is not a `.pdf`.                                                            |
 | `422`  | The content does not match the extension, or the stored structure is invalid.           |
 | `500`  | The store or the database failed; the object was removed and the row marked failed.     |
 
