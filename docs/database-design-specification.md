@@ -325,7 +325,7 @@ Deletion is an independent lifecycle concern. It is never a value in `upload_sta
 | Maximum upload size | 25 MB |
 | Files per upload request | One |
 | Duplicate uploads | Allowed |
-| Supported extensions | `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.txt` |
+| Supported extensions | `.pdf` |
 | Original filename | Preserved for display and downloads |
 | Internal storage key | Unique and independent of original filename |
 
@@ -399,7 +399,7 @@ Stores the ordered chunks of one extraction result, one row per chunk.
 
 Chunks are read and written ordered by `chunk_index`.
 
-For paged formats such as PDF, `page_number` is the source reference of the chunk. One chunk is stored per page, the page boundaries and their order are preserved, and a page without extractable text keeps its chunk with empty `text`. Formats without pages, such as plain text, store `page_number` as `NULL` and number their chunks consecutively from one.
+For paged formats such as PDF, `page_number` is the source reference of the chunk. One chunk is stored per page, the page boundaries and their order are preserved, and a page without extractable text keeps its chunk with empty `text`. Formats without pages store `page_number` as `NULL` and number their chunks consecutively from one.
 
 An extraction that produces no text stores a result row with `chunk_count` zero and no chunk rows.
 
