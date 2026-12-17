@@ -7,7 +7,7 @@ import (
 )
 
 func TestHashReaderPassesBytesThroughAndDigestsThem(t *testing.T) {
-	content := ooxmlArchive(t, ExtensionDOCX, true)
+	content := pdfWithSize(t, 4096)
 
 	reader := NewHashReader(bytes.NewReader(content))
 	passed, err := io.ReadAll(reader)
