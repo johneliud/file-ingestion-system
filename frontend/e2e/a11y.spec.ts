@@ -301,8 +301,8 @@ function defineContrastSuite(scheme: 'light' | 'dark'): void {
       const pairs = await contrastPairs(page, {
         heading: 'main #dashboard-heading',
         muted: 'main .text-muted',
-        identity: 'main dd',
-        signOut: 'main button[type="button"]',
+        sidebarLink: 'app-sidebar nav a',
+        signOut: 'app-sidebar button[type="button"]',
       });
 
       for (const [label, pair] of Object.entries(pairs)) {
@@ -435,7 +435,7 @@ test.describe('assistive-technology structure', () => {
     `);
   });
 
-  test('dashboard exposes the identity the server reported', async ({ page }) => {
+  test('dashboard exposes its statistics and library entry point', async ({ page }) => {
     const email = uniqueEmail('aria-dashboard');
     await registerUser(page, email);
     await loginUser(page, email);
@@ -468,11 +468,19 @@ test.describe('assistive-technology structure', () => {
           - paragraph: Manage all your documents in the library.
           - link "Open document library":
             - /url: /library
-          - term: User ID
-          - definition: /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/
-          - term: Email address
-          - definition: ${email}
-          - button "Sign out"
+    `);
+
+    await expect(page.locator('app-sidebar')).toMatchAriaSnapshot(`
+      - complementary:
+        - navigation "Main":
+          - list:
+            - listitem:
+              - link "Dashboard":
+                - /url: /dashboard
+            - listitem:
+              - link "Library":
+                - /url: /library
+        - button "Sign out"
     `);
   });
 });
