@@ -25,7 +25,9 @@ test('registers an account, then signs in with the same credentials', async ({ p
 
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   await expect(page.getByText(email)).toBeVisible();
-  const userId = await page.locator('dd').first().innerText();
+  const userIdLocator = page.locator('dt:has-text("User ID") + dd');
+  await expect(userIdLocator).toBeVisible();
+  const userId = await userIdLocator.innerText();
   expect(userId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 });
 
