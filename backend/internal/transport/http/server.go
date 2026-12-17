@@ -27,8 +27,9 @@ const readinessTimeout = 5 * time.Second
 type ReadinessCheck func(ctx context.Context) error
 
 type Server struct {
-	server *http.Server
-	logger *slog.Logger
+	server      *http.Server
+	logger      *slog.Logger
+	stopStreams context.CancelFunc
 
 	mu      sync.RWMutex
 	address string
@@ -36,7 +37,8 @@ type Server struct {
 
 // New builds the HTTP server for the API process; auth routes are mounted only when an authenticator is provided, and the document routes only when every document collaborator is.
 func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage, summaryRepository *summaries.Repository) *Server {
-	engine := newEngine(cfg, logger, check, authenticator, repository, jobs, store, summaryRepository)
+	streamContext, stopStreams := context.WithCancel(context.Background())
+	engine := newEngineWithOptions(engineOptions{streamShutdown: streamContext}, cfg, logger, check, authenticator, repository, jobs, store, summaryRepository)
 
 	return &Server{
 		server: &http.Server{
@@ -45,7 +47,8 @@ func New(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authen
 			ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 			IdleTimeout:       cfg.IdleTimeout,
 		},
-		logger: logger,
+		logger:      logger,
+		stopStreams: stopStreams,
 	}
 }
 
@@ -78,6 +81,9 @@ func (s *Server) Run() error {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.stopStreams != nil {
+		s.stopStreams()
+	}
 	if err := s.server.Shutdown(ctx); err != nil {
 		shutdownError := fmt.Errorf("shutdown HTTP server: %w", err)
 		if closeError := s.server.Close(); closeError != nil {
@@ -88,7 +94,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return nil
 }
 
+// engineOptions carries optional per-engine seams that production wiring and tests can adjust without disabling the standard guards.
+type engineOptions struct {
+	streamShutdown         context.Context
+	eventPollInterval      time.Duration
+	eventHeartbeatInterval time.Duration
+}
+
 func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage, summaryRepository *summaries.Repository) *gin.Engine {
+	return newEngineWithOptions(engineOptions{}, cfg, logger, check, authenticator, repository, jobs, store, summaryRepository)
+}
+
+func newEngineWithOptions(options engineOptions, cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage, summaryRepository *summaries.Repository) *gin.Engine {
 	setMode(cfg.Shared.Environment)
 
 	engine := gin.New()
@@ -111,11 +128,14 @@ func newEngine(cfg config.APIConfig, logger *slog.Logger, check ReadinessCheck, 
 		// The document routes need every collaborator, so an engine built without them keeps its routes unmounted.
 		if repository != nil && jobs != nil && store != nil && summaryRepository != nil {
 			dependencies := documentDependencies{
-				repository:     repository,
-				jobs:           jobs,
-				store:          store,
-				summaries:      summaryRepository,
-				maxUploadBytes: cfg.Storage.MaxUploadBytes,
+				repository:             repository,
+				jobs:                   jobs,
+				store:                  store,
+				summaries:              summaryRepository,
+				maxUploadBytes:         cfg.Storage.MaxUploadBytes,
+				streamShutdown:         options.streamShutdown,
+				eventPollInterval:      options.eventPollInterval,
+				eventHeartbeatInterval: options.eventHeartbeatInterval,
 			}
 			dependencies.mountDocumentRoutes(versioned, authenticator, logger)
 		}

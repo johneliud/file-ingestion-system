@@ -43,25 +43,30 @@ var errMultipleParts = errors.New("the request must carry exactly one file part"
 
 // documentDependencies are the collaborators the document routes need: the document repository, the object store, the processing job queue, the stored summaries, and the limit the upload enforces.
 type documentDependencies struct {
-	repository     documentRepository
-	jobs           jobQueue
-	store          storage.ObjectStorage
-	summaries      summaryRepository
-	maxUploadBytes int64
+	repository             documentRepository
+	jobs                   jobQueue
+	store                  storage.ObjectStorage
+	summaries              summaryRepository
+	maxUploadBytes         int64
+	streamShutdown         context.Context
+	eventPollInterval      time.Duration
+	eventHeartbeatInterval time.Duration
 }
 
 // mountDocumentRoutes registers the document routes on the versioned group, where the version and CSRF guards already run and requireAuth guards every route.
 func (d documentDependencies) mountDocumentRoutes(routes *gin.RouterGroup, authenticator *auth.Authenticator, logger *slog.Logger) {
 	service := newDocumentService(d.repository, d.store, d.jobs, d.maxUploadBytes)
 	handlers := documentHandlers{
-		service:   service,
-		summaries: newSummaryService(service, d.summaries),
-		logger:    logger,
+		service:     service,
+		summaries:   newSummaryService(service, d.summaries),
+		eventStream: newDocumentEventStream(service, d.streamShutdown, d.eventPollInterval, d.eventHeartbeatInterval),
+		logger:      logger,
 	}
 
 	documentRoutes := routes.Group("/documents", requireAuth(authenticator))
 	documentRoutes.POST("", handlers.create)
 	documentRoutes.GET("", handlers.list)
+	documentRoutes.GET("/events", handlers.events)
 	documentRoutes.GET("/:id", handlers.read)
 	documentRoutes.GET("/:id/summary", handlers.readSummary)
 	documentRoutes.GET("/:id/summary/download", handlers.downloadSummary)
@@ -253,9 +258,10 @@ func openFilePart(c *gin.Context) (filePart, error) {
 
 // documentHandlers serve the document routes and delegate the upload flow and the summary reads to the services.
 type documentHandlers struct {
-	service   documentService
-	summaries summaryService
-	logger    *slog.Logger
+	service     documentService
+	summaries   summaryService
+	eventStream documentEventStream
+	logger      *slog.Logger
 }
 
 // create stores the file part of an authenticated upload request.
