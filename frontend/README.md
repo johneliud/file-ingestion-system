@@ -100,10 +100,27 @@ details. It handles loading, empty, success, and error states with retry. Non-PD
 `pending` processing status display a note that processing is not available for that format in
 Phase 1 rather than implying active work. The library is reachable from the main navigation and
 from the dashboard overview. On narrow screens each document is shown as a stacked card with the
-same fields instead of a table, so nothing overflows the page. Document details
-(`/documents/:id`) are a placeholder
-route that states details are not yet available and links back to the library; details, summary,
-download, and live updates remain out of scope for this issue.
+same fields instead of a table, so nothing overflows the page.
+
+## Document details and summary
+
+The document details route (`/documents/:id`) loads a document owned by the authenticated user
+with `GET /documents/{id}` and renders metadata (filename, format, size, upload date, completion
+date, and SHA-256), the three lifecycle states shown separately (upload, processing, deletion),
+a processing stage tracker derived from `upload_status` and `processing_status` that reaches the
+approved stages Uploading, Extracting, Summarizing, Completed, and Failed without inventing any
+percentages or timers, and the safe `processing_error` message for a failed document. Completed
+documents read `GET /documents/{id}/summary` and render the five structured sections (overview,
+key points, important findings, conclusions, notable details) with a per-section empty state, a
+missing-summary empty state when the backend answers `404`, loading and server error states with
+retry, and a **Download .txt** action. The download calls `GET /documents/{id}/summary/download`,
+reads the `Content-Disposition` filename, and saves the returned `text/plain` body on the client.
+
+`DocumentsService` sends `API-Version: 1` and the session cookie on the detail, summary, and
+download requests and reuses the existing session handling: a `401` runs the shared
+revalidation and expiry path, while a `404` or `403` on a summary read is treated as "no summary
+available" without disclosing whether the document exists. The backend stays authoritative for
+every state; the client never fabricates progress or lifecycle values.
 
 ## Production build
 
@@ -169,15 +186,21 @@ MinIO root credentials and the bucket it creates, so the values above match the 
 `STORAGE_USE_SSL=true` only when the endpoint speaks HTTPS.
 
 The specs (`e2e/auth.spec.ts`, `e2e/security.spec.ts`, `e2e/a11y.spec.ts`,
-`e2e/upload.spec.ts`, and `e2e/library.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each
+`e2e/upload.spec.ts`, `e2e/library.spec.ts`, and `e2e/document-details.spec.ts`, plus
+`e2e/helpers.ts`, all tracked in git) each
 register a fresh account whose address carries a `crypto.randomUUID()` suffix, so the suite is
 re-runnable against the same database. The upload spec covers success, PDF-only and size
 validation, keyboard submission, and session expiry at desktop and mobile widths. Its screenshots
 are written to `../artifacts/screenshots/issue-093/implementation/`. The library spec covers the
-dashboard overview, the empty and populated library, the details placeholder, and a failed load
-with retry at both widths; its screenshots are written to
-`../artifacts/screenshots/issue-094/implementation/`. To verify manually, start the dev server,
-sign in, and open `/dashboard` and `/library` at desktop and mobile widths.
+dashboard overview, the empty and populated library, the transition into document details, and a
+failed load with retry at both widths; its screenshots are written to
+`../artifacts/screenshots/issue-094/implementation/`. The document details spec seeds completed,
+pending, non-PDF pending, failed-processing, failed-upload, missing-summary, and refused-not-found
+records directly in the test database, drives detail through the library the way a user does,
+verifies the `.txt` download filename, and checks that no screen overflows horizontally; its
+screenshots are written to `../artifacts/screenshots/issue-095/implementation/`. To verify
+manually, start the dev server, sign in, and open `/dashboard`, `/library`, and a
+`/documents/:id` detail page at desktop and mobile widths.
 
 ## Commands
 

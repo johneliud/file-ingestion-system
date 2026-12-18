@@ -10,6 +10,8 @@ import {
   DocumentError,
   DocumentListResponse,
   DocumentMetadata,
+  SummaryDownload,
+  SummaryResponse,
 } from './documents.models';
 
 const DOCUMENTS_URL = '/documents';
@@ -36,7 +38,7 @@ export class DocumentsService {
       .pipe(
         map((response) => response.documents),
         tap((documents) => this.items.set(documents)),
-        catchError((error: unknown) => this.handleFailure(error)),
+        catchError((error: unknown) => this.handleFailure(error, describeDocumentFailure)),
       );
   }
 
@@ -53,10 +55,48 @@ export class DocumentsService {
           observe: 'events',
         }),
       )
-      .pipe(catchError((error: unknown) => this.handleFailure(error)));
+      .pipe(catchError((error: unknown) => this.handleFailure(error, describeDocumentFailure)));
   }
 
-  private handleFailure(error: unknown): Observable<never> {
+  getDocument(id: string): Observable<DocumentMetadata> {
+    return this.http
+      .get<DocumentMetadata>(this.documentUrl(id), {
+        headers: this.headers(),
+        withCredentials: true,
+      })
+      .pipe(catchError((error: unknown) => this.handleFailure(error, describeDocumentReadFailure)));
+  }
+
+  getSummary(id: string): Observable<SummaryResponse> {
+    return this.http
+      .get<SummaryResponse>(this.summaryUrl(id), {
+        headers: this.headers(),
+        withCredentials: true,
+      })
+      .pipe(catchError((error: unknown) => this.handleFailure(error, describeSummaryReadFailure)));
+  }
+
+  downloadSummary(id: string): Observable<SummaryDownload> {
+    return this.http
+      .get(`${this.summaryUrl(id)}/download`, {
+        headers: this.headers(),
+        withCredentials: true,
+        responseType: 'blob',
+        observe: 'response',
+      })
+      .pipe(
+        map((response) => ({
+          blob: response.body ?? new Blob(),
+          filename: downloadFilename(response.headers.get('Content-Disposition')),
+        })),
+        catchError((error: unknown) => this.handleFailure(error, describeSummaryReadFailure)),
+      );
+  }
+
+  private handleFailure(
+    error: unknown,
+    describe: (error: unknown) => DocumentError,
+  ): Observable<never> {
     if (error instanceof HttpErrorResponse && error.status === 401) {
       return this.auth
         .revalidate()
@@ -66,7 +106,15 @@ export class DocumentsService {
           ),
         );
     }
-    return throwError(() => describeDocumentFailure(error));
+    return throwError(() => describe(error));
+  }
+
+  private documentUrl(id: string): string {
+    return `${this.requestUrl()}/${id}`;
+  }
+
+  private summaryUrl(id: string): string {
+    return `${this.documentUrl(id)}/summary`;
   }
 
   private requestUrl(): string {
@@ -102,4 +150,41 @@ function describeDocumentFailure(error: unknown): DocumentError {
     default:
       return { kind: 'server', message: DOCUMENT_MESSAGES.server };
   }
+}
+
+function describeDocumentReadFailure(error: unknown): DocumentError {
+  if (!(error instanceof HttpErrorResponse)) {
+    return { kind: 'contract', message: DOCUMENT_MESSAGES.unreadableResponse };
+  }
+
+  switch (error.status) {
+    case 0:
+      return { kind: 'network', message: DOCUMENT_MESSAGES.network };
+    case 404:
+      return { kind: 'not-found', message: DOCUMENT_MESSAGES.notFound };
+    default:
+      return { kind: 'server', message: DOCUMENT_MESSAGES.server };
+  }
+}
+
+// A refused summary read answers a missing document and a missing summary identically, so a 404 or 403 never discloses existence.
+function describeSummaryReadFailure(error: unknown): DocumentError {
+  if (!(error instanceof HttpErrorResponse)) {
+    return { kind: 'contract', message: DOCUMENT_MESSAGES.unreadableResponse };
+  }
+
+  switch (error.status) {
+    case 0:
+      return { kind: 'network', message: DOCUMENT_MESSAGES.network };
+    case 404:
+    case 403:
+      return { kind: 'summary-not-found', message: DOCUMENT_MESSAGES.summaryNotFound };
+    default:
+      return { kind: 'server', message: DOCUMENT_MESSAGES.server };
+  }
+}
+
+function downloadFilename(disposition: string | null): string {
+  const match = disposition === null ? null : /filename="([^"]+)"/i.exec(disposition);
+  return match?.[1] ?? 'summary.txt';
 }
