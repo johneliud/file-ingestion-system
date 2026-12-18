@@ -40,7 +40,7 @@ for (const viewport of [
       });
     });
 
-    test('lists an uploaded document and opens the details placeholder', async ({ page }) => {
+    test('lists an uploaded document and opens document details', async ({ page }) => {
       const email = uniqueEmail(`library-populated-${viewport.name}`);
       await registerUser(page, email);
       await loginUser(page, email);
@@ -79,12 +79,17 @@ for (const viewport of [
 
       await page.getByRole('link', { name: 'View details for issue-094.pdf' }).click();
       await expect(page.getByRole('heading', { name: 'Document details' })).toBeFocused();
-      await expect(page.getByText('Document details are not yet available.')).toBeVisible();
+      await expect(page.getByText('issue-094.pdf').first()).toBeVisible();
+      // With no worker running in e2e, the uploaded PDF stays pending, so details state that plainly.
+      await expect(
+        page.getByText('A summary will appear once processing completes.'),
+      ).toBeVisible();
+      await expect(page.getByRole('button', { name: /Download/ })).toBeHidden();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
         true,
       );
       await page.screenshot({
-        path: `../artifacts/screenshots/issue-094/implementation/${viewport.name}/document-details-placeholder.png`,
+        path: `../artifacts/screenshots/issue-095/implementation/${viewport.name}/document-details-pending.png`,
         fullPage: true,
       });
     });
