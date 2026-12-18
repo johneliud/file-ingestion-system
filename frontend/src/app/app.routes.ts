@@ -26,8 +26,7 @@ export const routes: Routes = [
   },
   {
     path: 'documents/:id',
-    loadComponent: () =>
-      import('./pages/document-details-placeholder').then((m) => m.DocumentDetailsPlaceholder),
+    loadComponent: () => import('./pages/document-details').then((m) => m.DocumentDetails),
     canActivate: [authGuard],
   },
   { path: '**', redirectTo: 'dashboard' },
