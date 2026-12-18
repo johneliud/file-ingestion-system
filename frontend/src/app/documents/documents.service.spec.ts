@@ -1,11 +1,11 @@
-import { HttpResponse } from '@angular/common/http';
+import { HttpHeaders, HttpResponse } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
 
 import { installFakeBroadcastChannel } from '../auth/broadcast-channel.fake';
 import { AuthService } from '../auth/auth.service';
-import { DocumentMetadata } from './documents.models';
+import { DOCUMENT_MESSAGES, DocumentMetadata, SummaryResponse } from './documents.models';
 import { DocumentsService } from './documents.service';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
@@ -31,6 +31,19 @@ const DOCUMENT: DocumentMetadata = {
 function pdfFile(): File {
   return new File(['%PDF-1.7\n%%EOF\n'], 'report.pdf', { type: 'application/pdf' });
 }
+
+const SUMMARY: SummaryResponse = {
+  document_id: DOCUMENT.id,
+  summary: {
+    overview: 'The document reports revenue for two quarters.',
+    key_points: ['Quarter one revenue', 'Quarter two revenue'],
+    important_findings: ['Quarter two grew'],
+    conclusions: ['Revenue is recorded per quarter.'],
+    notable_details: [],
+  },
+  created_at: '2026-12-17T12:00:00Z',
+  updated_at: '2026-12-17T12:01:00Z',
+};
 
 describe('DocumentsService', () => {
   let service: DocumentsService;
@@ -175,6 +188,138 @@ describe('DocumentsService', () => {
     await expect(uploaded).rejects.toEqual({
       kind: 'network',
       message: 'Cannot reach the server. Check your connection and try again.',
+    });
+  });
+
+  it('reads one document with the version header and session cookies', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.getDocument(DOCUMENT.id));
+
+    const request = httpMock.expectOne(`/documents/${DOCUMENT.id}`);
+    expect(request.request.method).toBe('GET');
+    expect(request.request.headers.get('API-Version')).toBe('1');
+    expect(request.request.headers.get('X-CSRF-Token')).toBeNull();
+    expect(request.request.withCredentials).toBe(true);
+    request.flush(DOCUMENT);
+
+    await expect(result).resolves.toEqual(DOCUMENT);
+  });
+
+  it('maps a document read 404 to a not-found error', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.getDocument(DOCUMENT.id));
+
+    httpMock
+      .expectOne(`/documents/${DOCUMENT.id}`)
+      .flush({ error: 'document not found' }, { status: 404, statusText: '' });
+
+    await expect(result).rejects.toEqual({
+      kind: 'not-found',
+      message: DOCUMENT_MESSAGES.notFound,
+    });
+  });
+
+  it('expires the session on a document read 401 instead of returning a generic failure', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.getDocument(DOCUMENT.id));
+
+    httpMock.expectOne(`/documents/${DOCUMENT.id}`).flush({}, { status: 401, statusText: '' });
+    httpMock.expectOne('/auth/users/me').flush({}, { status: 401, statusText: '' });
+
+    await expect(result).rejects.toEqual({
+      kind: 'session-expired',
+      message: 'Your session has expired. Please sign in again.',
+    });
+    expect(auth.currentUser()).toBeNull();
+  });
+
+  it('reads the structured summary of a document', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.getSummary(DOCUMENT.id));
+
+    const request = httpMock.expectOne(`/documents/${DOCUMENT.id}/summary`);
+    expect(request.request.method).toBe('GET');
+    expect(request.request.headers.get('API-Version')).toBe('1');
+    request.flush(SUMMARY);
+
+    await expect(result).resolves.toEqual(SUMMARY);
+  });
+
+  it.each([404, 403] as const)(
+    'maps a summary read %i to a summary-not-found error without disclosing existence',
+    async (status) => {
+      await establishSession();
+      const result = firstValueFrom(service.getSummary(DOCUMENT.id));
+
+      httpMock
+        .expectOne(`/documents/${DOCUMENT.id}/summary`)
+        .flush({ error: 'summary not found' }, { status, statusText: '' });
+
+      await expect(result).rejects.toEqual({
+        kind: 'summary-not-found',
+        message: DOCUMENT_MESSAGES.summaryNotFound,
+      });
+    },
+  );
+
+  it('downloads the summary as a text attachment and reads the filename from the header', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.downloadSummary(DOCUMENT.id));
+
+    const request = httpMock.expectOne(`/documents/${DOCUMENT.id}/summary/download`);
+    expect(request.request.method).toBe('GET');
+    expect(request.request.responseType).toBe('blob');
+    expect(request.request.headers.get('API-Version')).toBe('1');
+    request.flush(new Blob(['Overview\n'], { type: 'text/plain' }), {
+      headers: new HttpHeaders({ 'Content-Disposition': 'attachment; filename="report.txt"' }),
+      status: 200,
+      statusText: 'OK',
+    });
+
+    const download = await result;
+    expect(download.filename).toBe('report.txt');
+    expect(download.blob).toBeInstanceOf(Blob);
+  });
+
+  it('falls back to summary.txt when the download carries no filename', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.downloadSummary(DOCUMENT.id));
+
+    httpMock
+      .expectOne(`/documents/${DOCUMENT.id}/summary/download`)
+      .flush(new Blob(['x'], { type: 'text/plain' }), { status: 200, statusText: 'OK' });
+
+    await expect(result).resolves.toMatchObject({ filename: 'summary.txt' });
+  });
+
+  it('maps a download 404 to a summary-not-found error', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.downloadSummary(DOCUMENT.id));
+
+    httpMock
+      .expectOne(`/documents/${DOCUMENT.id}/summary/download`)
+      .flush(new Blob(['summary not found'], { type: 'text/plain' }), {
+        status: 404,
+        statusText: '',
+      });
+
+    await expect(result).rejects.toEqual({
+      kind: 'summary-not-found',
+      message: DOCUMENT_MESSAGES.summaryNotFound,
+    });
+  });
+
+  it('maps a download network failure to a connection message', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.downloadSummary(DOCUMENT.id));
+
+    httpMock
+      .expectOne(`/documents/${DOCUMENT.id}/summary/download`)
+      .error(new ProgressEvent('network'));
+
+    await expect(result).rejects.toEqual({
+      kind: 'network',
+      message: DOCUMENT_MESSAGES.network,
     });
   });
 });
