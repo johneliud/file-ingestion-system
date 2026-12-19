@@ -28,7 +28,7 @@ and edit it:
 cp .env.example .env
 ```
 
-`npm run generate:env` (`scripts/generate-env.mjs`) parses `.env` and rewrites both
+`npm run generate:env` (`scripts/generate-env.mts`) parses `.env` and rewrites both
 `src/environments/environment.ts` (used by the production build) and
 `src/environments/environment.development.ts` (used by the development build and the unit tests),
 which is why builds and tests see the same values.
