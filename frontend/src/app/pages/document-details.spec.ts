@@ -163,11 +163,16 @@ describe('DocumentDetails', () => {
   it('shows loading state while the document is fetched', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Loading this document');
+    expect(fixture.nativeElement.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('svg.animate-spin')).toBeNull();
 
     httpMock.expectOne(`/documents/${ID}`).flush(COMPLETED);
     fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Loading summary');
+    expect(fixture.nativeElement.querySelector('[aria-busy="true"]')).not.toBeNull();
     httpMock.expectOne(`/documents/${ID}/summary`).flush(SUMMARY);
     fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[aria-busy="true"]')).toBeNull();
   });
 
   it('renders document metadata and separated lifecycle states for a completed PDF', () => {
