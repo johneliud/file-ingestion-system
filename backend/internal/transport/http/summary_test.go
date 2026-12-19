@@ -18,13 +18,11 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
-// summaryPath and summaryDownloadPath are the routes mounted under one document, named so a route reads as the resource it serves.
 const (
 	summaryPath         = "/summary"
 	summaryDownloadPath = "/summary/download"
 )
 
-// storedSummary is the summary the read routes answer with, carrying one entry in every array.
 var storedSummary = summaries.Summary{
 	DocumentID: uuid.New(),
 	Summary: summaries.StructuredSummary{
@@ -64,7 +62,6 @@ func TestReadSummaryAnswersTheOwner(t *testing.T) {
 			answer.CreatedAt, answer.UpdatedAt, storedSummary.CreatedAt, storedSummary.UpdatedAt)
 	}
 
-	// The answer carries exactly the documented fields, so the provider, model and token columns never reach the client.
 	body := recorder.Body.String()
 	var envelope map[string]json.RawMessage
 	decodeRegistrationResponse(t, strings.NewReader(body), &envelope)
@@ -122,7 +119,6 @@ func TestReadSummaryAnswersAMissingSummaryLikeAMissingDocument(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			engine, _, summaryRows := newSummaryTestEngine(t)
-			// The stored summary belongs to another document, so the one asked for has none.
 			other := storedSummary
 			other.DocumentID = uuid.New()
 			seedSummaryRow(t, summaryRows, uploadTestUser, other)
@@ -180,7 +176,6 @@ func TestDownloadSummaryRendersTheTextAndItsHeaders(t *testing.T) {
 		t.Errorf("cache control = %q, want %q", got, want)
 	}
 
-	// Every field carries its heading, and the field whose array holds no entry still carries it.
 	want := `Overview
 
 The document reports revenue for two quarters.
@@ -205,7 +200,6 @@ Notable details
 		t.Errorf("body = %q, want %q", got, want)
 	}
 
-	// The rendering is deterministic, so the same summary always answers the same bytes.
 	again := serveSummaryRequest(t, engine, uploadTestUser.String(), documentID.String(), summaryDownloadPath)
 	if again.Body.String() != recorder.Body.String() {
 		t.Errorf("second body = %q, want the first %q", again.Body.String(), recorder.Body.String())
@@ -266,7 +260,6 @@ func TestDownloadSummaryAnswersAMissingSummaryLikeAMissingDocument(t *testing.T)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			engine, _, summaryRows := newSummaryTestEngine(t)
-			// The stored summary belongs to another document, so the one asked for has none.
 			other := storedSummary
 			other.DocumentID = uuid.New()
 			seedSummaryRow(t, summaryRows, uploadTestUser, other)
@@ -286,7 +279,6 @@ func TestDownloadSummaryAnswersAMissingSummaryLikeAMissingDocument(t *testing.T)
 	}
 }
 
-// newSummaryTestEngine serves the document and summary routes over the collaborators a case supplies.
 func newSummaryTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeSummaryRepository) {
 	t.Helper()
 
@@ -295,7 +287,6 @@ func newSummaryTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeSumm
 	return engine, repository, summaryRows
 }
 
-// seedDocumentUpload stores one document for the seeded identity through the upload route and returns its id, so the summary routes answer the row the route really wrote.
 func seedDocumentUpload(t *testing.T, engine *gin.Engine, filename string) uuid.UUID {
 	t.Helper()
 
@@ -314,7 +305,6 @@ func seedDocumentUpload(t *testing.T, engine *gin.Engine, filename string) uuid.
 	return documentID
 }
 
-// serveSummaryRequest reads one summary route for the identity the header names, which is how a cross-user read is served.
 func serveSummaryRequest(t *testing.T, engine *gin.Engine, userID, documentID, route string) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -327,20 +317,17 @@ func serveSummaryRequest(t *testing.T, engine *gin.Engine, userID, documentID, r
 	return recorder
 }
 
-// seedSummaryRow stores one summary row the read routes answer with.
 func seedSummaryRow(t *testing.T, summaryRows *fakeSummaryRepository, userID uuid.UUID, summary summaries.Summary) {
 	t.Helper()
 
 	summaryRows.rows[summary.DocumentID] = fakeSummaryRow{userID: userID, summary: summary}
 }
 
-// fakeSummaryRepository is an in-memory summaryRepository that answers the reads a case seeded and can be made to fail.
 type fakeSummaryRepository struct {
 	rows      map[uuid.UUID]fakeSummaryRow
 	readError error
 }
 
-// fakeSummaryRow is one stored summary with the owner it belongs to.
 type fakeSummaryRow struct {
 	userID  uuid.UUID
 	summary summaries.Summary
