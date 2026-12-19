@@ -4,8 +4,6 @@ import { execFileSync } from 'node:child_process';
 
 import { loginUser, registerUser, testDatabaseUrl, uniqueEmail } from './helpers';
 
-/** End-to-end coverage of the document detail page driven by the real backend; nothing is stubbed. */
-
 function runSql(sql: string): void {
   execFileSync('psql', [testDatabaseUrl(), '-v', 'ON_ERROR_STOP=1'], {
     input: sql,
@@ -54,7 +52,6 @@ function seedSummary(id: string, json: string): void {
   `);
 }
 
-/** Reaches detail through the library the way a user does: the proxy forwards a top-level GET otherwise. */
 async function openDetails(page: Page, filename: string): Promise<void> {
   await page.goto('/library');
   await page.getByRole('link', { name: `View details for ${filename}` }).click();
@@ -106,7 +103,6 @@ for (const viewport of [
       await expect(page.getByText('Quarter one revenue')).toBeVisible();
       await expect(page.getByText('Quarter two grew over quarter one')).toBeVisible();
       await expect(page.getByText('Revenue is recorded per quarter')).toBeVisible();
-      // An empty array still renders its own empty state.
       await expect(page.getByText('No notable details were recorded.')).toBeVisible();
 
       const downloadPromise = page.waitForEvent('download');
@@ -268,7 +264,6 @@ for (const viewport of [
       });
       seedSummary(id, SUMMARY_JSON);
 
-      // The backend answers a missing or unowned document with the same 404, so the state is forced here.
       await page.route(`**/documents/${id}`, (route) =>
         route.fulfill({
           status: 404,
