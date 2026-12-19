@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// testOptions carries the specification defaults, so the coordination the repository applies is the one production uses.
 func testOptions() Options {
 	return Options{
 		MaxAttempts:      3,
@@ -21,7 +20,6 @@ func testOptions() Options {
 }
 
 func TestNewRepositoryRejectsWhatCannotClaimAJob(t *testing.T) {
-	// An empty pool only has to be non-nil here, because the checks under test run before any statement does.
 	pool := &pgxpool.Pool{}
 
 	tests := []struct {
@@ -83,7 +81,6 @@ func TestRetryDelayFollowsTheAttemptThatFailed(t *testing.T) {
 	}{
 		{attempt: 1, want: 7 * time.Second},
 		{attempt: 2, want: 11 * time.Second},
-		// Only the two first delays are fixed by the specification, so every later attempt waits the second one.
 		{attempt: 3, want: 11 * time.Second},
 		{attempt: 4, want: 11 * time.Second},
 	}
@@ -100,7 +97,6 @@ func TestRecordedErrorKeepsAMessageAndAnswersNoCause(t *testing.T) {
 	if got := recordedError(cause); got != cause.Error() {
 		t.Errorf("recordedError(%v) = %q, want the message of the cause", cause, got)
 	}
-	// A missing cause must reach the store as SQL NULL, so an empty string never reads as a recorded failure.
 	if got := recordedError(nil); got != nil {
 		t.Errorf("recordedError(nil) = %v, want a NULL marker", got)
 	}
@@ -122,7 +118,6 @@ func TestValidateLeaseRejectsAnIncompleteCall(t *testing.T) {
 }
 
 func TestRenewGuardsTheIdentifiersBeforeItQueries(t *testing.T) {
-	// The empty pool field proves the guard answers before any statement is issued.
 	repository := &Repository{options: Options{LeaseDuration: time.Minute}}
 
 	if _, err := repository.Renew(context.Background(), uuid.Nil, uuid.New()); err == nil {
