@@ -16,28 +16,23 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-// migrationTestMigrationsDir is the repository migrations directory, relative to this package.
 const migrationTestMigrationsDir = "../../../migrations"
 
-// Migration versions around the documents.status split: preStatusSplitVersion is the pre-split schema from migrations 00001 and 00002, statusSplitVersion is the version applied by the migration under test.
 const (
 	preStatusSplitVersion int64 = 2
 	statusSplitVersion    int64 = 3
 )
 
-// Migration versions around the extraction content reshape: preExtractionContentVersion is the schema produced by migrations 00001 through 00003, extractionContentVersion is the version applied by the migration under test.
 const (
 	preExtractionContentVersion int64 = 3
 	extractionContentVersion    int64 = 4
 )
 
-// Migration versions around the summarization tables: preSummarizationVersion is the schema produced by migrations 00001 through 00004, summarizationTablesVersion is the version applied by the migration under test.
 const (
 	preSummarizationVersion    int64 = 4
 	summarizationTablesVersion int64 = 5
 )
 
-// documentColumn is the expected information_schema metadata of a column in the table under test.
 type documentColumn struct {
 	name     string
 	dataType string
@@ -47,7 +42,6 @@ type documentColumn struct {
 }
 
 var (
-	// splitStatusColumns is the documents column set defined by database design specification 4.3, with status replaced by the three lifecycle columns.
 	splitStatusColumns = []documentColumn{
 		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
 		{name: "user_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
@@ -65,7 +59,6 @@ var (
 		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 	}
 
-	// legacyStatusColumns is the documents column set produced by 00001 and 00002.
 	legacyStatusColumns = []documentColumn{
 		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
 		{name: "user_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
@@ -81,7 +74,6 @@ var (
 		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 	}
 
-	// extractionResultColumns is the document_contents column set defined by database design specification 4.4 after migration 00004.
 	extractionResultColumns = []documentColumn{
 		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
 		{name: "extractor", dataType: "character varying", length: "64", nullable: "NO", def: ""},
@@ -92,7 +84,6 @@ var (
 		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 	}
 
-	// legacyContentColumns is the document_contents column set produced by 00001 and 00002, before the extraction content reshape.
 	legacyContentColumns = []documentColumn{
 		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
 		{name: "extracted_text", dataType: "text", length: "", nullable: "NO", def: ""},
@@ -102,7 +93,6 @@ var (
 		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 	}
 
-	// extractionContentChunkColumns is the document_content_chunks column set defined by database design specification 4.4.
 	extractionContentChunkColumns = []documentColumn{
 		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
 		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
@@ -113,7 +103,6 @@ var (
 		{name: "created_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 	}
 
-	// documentSummaryColumns is the document_summaries column set defined by database design specification 4.7.
 	documentSummaryColumns = []documentColumn{
 		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
 		{name: "summary_jsonb", dataType: "jsonb", length: "", nullable: "NO", def: ""},
@@ -129,7 +118,6 @@ var (
 		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 	}
 
-	// summarizationRunColumns is the summarization_runs column set defined by database design specification 4.8.
 	summarizationRunColumns = []documentColumn{
 		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
 		{name: "document_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
@@ -144,7 +132,6 @@ var (
 		{name: "updated_at", dataType: "timestamp with time zone", length: "", nullable: "NO", def: "now()"},
 	}
 
-	// sectionSummaryColumns is the section_summaries column set defined by database design specification 4.9.
 	sectionSummaryColumns = []documentColumn{
 		{name: "id", dataType: "uuid", length: "", nullable: "NO", def: "gen_random_uuid()"},
 		{name: "summarization_run_id", dataType: "uuid", length: "", nullable: "NO", def: ""},
@@ -157,7 +144,6 @@ var (
 	}
 )
 
-// tableKeyConstraint is the expected pg_constraint metadata of a primary key, unique or foreign key constraint.
 type tableKeyConstraint struct {
 	kind string
 	def  string
@@ -267,13 +253,11 @@ func TestDocumentsStatusLifecycleMigration(t *testing.T) {
 	})
 }
 
-// migrationTestHarness bundles the isolated database and its migration provider.
 type migrationTestHarness struct {
 	pool     *pgxpool.Pool
 	provider *goose.Provider
 }
 
-// newMigrationTestHarness creates a dedicated database on the test server so the migration state under test cannot collide with the other integration tests, and drops it afterwards.
 func newMigrationTestHarness(t *testing.T, baseURL string) *migrationTestHarness {
 	t.Helper()
 
@@ -317,7 +301,6 @@ func newMigrationTestHarness(t *testing.T, baseURL string) *migrationTestHarness
 		}
 		pool.Close()
 
-		// The pool is closed, but terminate any connection still attached to the isolated database so the drop below cannot fail on an open session.
 		cleanupPool, err := pgxpool.New(ctx, baseURL)
 		if err != nil {
 			t.Errorf("reconnect to drop migration test database %s error = %v", name, err)
@@ -340,7 +323,6 @@ func newMigrationTestHarness(t *testing.T, baseURL string) *migrationTestHarness
 	return &migrationTestHarness{pool: pool, provider: provider}
 }
 
-// applyMigrations brings the isolated database to the version under test, leaving later migrations unapplied so each test only observes its own schema.
 func applyMigrations(t *testing.T, provider *goose.Provider, wantVersion int64) {
 	t.Helper()
 
@@ -350,7 +332,6 @@ func applyMigrations(t *testing.T, provider *goose.Provider, wantVersion int64) 
 	assertDatabaseVersion(t, provider, wantVersion)
 }
 
-// rollbackMigrationsTo rolls the isolated database back to the version before the migration under test.
 func rollbackMigrationsTo(t *testing.T, provider *goose.Provider, wantVersion int64) {
 	t.Helper()
 
@@ -372,7 +353,6 @@ func assertDatabaseVersion(t *testing.T, provider *goose.Provider, want int64) {
 	}
 }
 
-// assertSplitDocumentsSchema verifies the applied schema matches specification 4.3.
 func assertSplitDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -393,7 +373,6 @@ func assertSplitDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertLegacyDocumentsSchema verifies the rollback restored the 00001 documents schema.
 func assertLegacyDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -409,7 +388,6 @@ func assertLegacyDocumentsSchema(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertExtractionContentSchema verifies the applied schema matches specification 4.4.
 func assertExtractionContentSchema(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -443,7 +421,6 @@ func assertExtractionContentSchema(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// assertSummarizationSchema verifies the applied schema matches specification 4.7, 4.8 and 4.9.
 func assertSummarizationSchema(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -489,7 +466,6 @@ func assertSummarizationSchema(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// assertSummarizationTablesDropped verifies the rollback dropped all three summarization tables.
 func assertSummarizationTablesDropped(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -500,7 +476,6 @@ func assertSummarizationTablesDropped(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertSummarizationConstraints exercises the CHECK, unique and foreign key constraints of the summarization tables.
 func assertSummarizationConstraints(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -527,7 +502,6 @@ func assertSummarizationConstraints(t *testing.T, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(ctx, insertSummarySQL, uuid.NewString(), []byte(validSummaryJSON), "completed"); !isForeignKeyViolation(err) {
 		t.Errorf("insert summary for an unknown document error = %v, want a foreign key violation", err)
 	}
-	// A document with a stored summary cannot be deleted until the summary is removed.
 	if _, err := pool.Exec(ctx, `DELETE FROM documents WHERE id = $1`, documentID); !isForeignKeyViolation(err) {
 		t.Errorf("delete document with a stored summary error = %v, want a foreign key violation", err)
 	}
@@ -570,13 +544,11 @@ func assertSummarizationConstraints(t *testing.T, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(ctx, insertSectionSQL, uuid.NewString(), 1); !isForeignKeyViolation(err) {
 		t.Errorf("insert section for an unknown run error = %v, want a foreign key violation", err)
 	}
-	// A run with stored sections cannot be deleted until the sections are removed.
 	if _, err := pool.Exec(ctx, `DELETE FROM summarization_runs WHERE id = $1`, runID); !isForeignKeyViolation(err) {
 		t.Errorf("delete run with stored sections error = %v, want a foreign key violation", err)
 	}
 }
 
-// seedSummarizationTestJob inserts a processing job row for a document and returns its id.
 func seedSummarizationTestJob(t *testing.T, pool *pgxpool.Pool, documentID string) string {
 	t.Helper()
 
@@ -592,7 +564,6 @@ func seedSummarizationTestJob(t *testing.T, pool *pgxpool.Pool, documentID strin
 	return id
 }
 
-// assertLegacyContentSchema verifies the rollback restored the 00001 document_contents shape and dropped the chunk table.
 func assertLegacyContentSchema(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -612,7 +583,6 @@ func assertLegacyContentSchema(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertLegacyContentAcceptsWrites inserts a legacy content row to confirm the rolled back columns are writable again.
 func assertLegacyContentAcceptsWrites(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -633,7 +603,6 @@ func assertLegacyContentAcceptsWrites(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertOrderedChunks inserts a three-chunk result out of order, a text-free page, a chunk from a format without pages and a zero-chunk result, then reads them back ordered by chunk_index.
 func assertOrderedChunks(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -715,7 +684,6 @@ func assertOrderedChunks(t *testing.T, pool *pgxpool.Pool) {
 	assertZeroChunkResult(t, pool, userID)
 }
 
-// assertPageLessChunk stores a single chunk from a format without pages and reads it back with a NULL page number.
 func assertPageLessChunk(t *testing.T, pool *pgxpool.Pool, userID string) {
 	t.Helper()
 
@@ -760,7 +728,6 @@ func assertPageLessChunk(t *testing.T, pool *pgxpool.Pool, userID string) {
 	}
 }
 
-// assertZeroChunkResult stores an extraction result with no chunks and confirms no chunk rows exist for it.
 func assertZeroChunkResult(t *testing.T, pool *pgxpool.Pool, userID string) {
 	t.Helper()
 
@@ -789,7 +756,6 @@ func assertZeroChunkResult(t *testing.T, pool *pgxpool.Pool, userID string) {
 	}
 }
 
-// assertExtractionContentConstraints exercises the CHECK, unique and foreign key constraints of the reshaped tables.
 func assertExtractionContentConstraints(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -822,7 +788,6 @@ func assertExtractionContentConstraints(t *testing.T, pool *pgxpool.Pool) {
 		}
 	}
 
-	// The smallest valid result is accepted: one page, no chunks and zero characters.
 	if _, err := pool.Exec(
 		ctx,
 		`INSERT INTO document_contents (document_id, extractor, page_count, chunk_count, character_count)
@@ -862,20 +827,17 @@ func assertExtractionContentConstraints(t *testing.T, pool *pgxpool.Pool) {
 		t.Errorf("insert chunk for an unknown document error = %v, want a foreign key violation", err)
 	}
 
-	// A document with stored content cannot be deleted until the content is removed.
 	if _, err := pool.Exec(ctx, `DELETE FROM documents WHERE id = $1`, documentID); !isForeignKeyViolation(err) {
 		t.Errorf("delete document with stored content error = %v, want a foreign key violation", err)
 	}
 }
 
-// assertDocumentColumns compares columns by name because the ALTER TABLE split appends the lifecycle columns, so their ordinal position differs from the column order used in the specification tables.
 func assertDocumentColumns(t *testing.T, pool *pgxpool.Pool, want []documentColumn) {
 	t.Helper()
 
 	assertTableColumns(t, pool, "documents", want)
 }
 
-// assertTableColumns compares columns by name because the ALTER TABLE operations append columns, so their ordinal position differs from the column order used in the specification tables.
 func assertTableColumns(t *testing.T, pool *pgxpool.Pool, table string, want []documentColumn) {
 	t.Helper()
 
@@ -921,7 +883,6 @@ func assertTableColumns(t *testing.T, pool *pgxpool.Pool, table string, want []d
 	}
 }
 
-// readTableCheckConstraints returns the CHECK constraints of a table by name.
 func readTableCheckConstraints(t *testing.T, pool *pgxpool.Pool, table string) map[string]string {
 	t.Helper()
 
@@ -953,7 +914,6 @@ func readTableCheckConstraints(t *testing.T, pool *pgxpool.Pool, table string) m
 	return constraints
 }
 
-// readTableKeyConstraints returns the primary key, unique and foreign key constraints of a table by name.
 func readTableKeyConstraints(t *testing.T, pool *pgxpool.Pool, table string) map[string]tableKeyConstraint {
 	t.Helper()
 
@@ -986,7 +946,6 @@ func readTableKeyConstraints(t *testing.T, pool *pgxpool.Pool, table string) map
 	return constraints
 }
 
-// assertTableKeyConstraints verifies the table carries exactly the expected key constraints.
 func assertTableKeyConstraints(t *testing.T, pool *pgxpool.Pool, table string, want map[string]tableKeyConstraint) {
 	t.Helper()
 
@@ -1007,7 +966,6 @@ func assertTableKeyConstraints(t *testing.T, pool *pgxpool.Pool, table string, w
 	}
 }
 
-// assertCheckConstraintDefinition verifies a named CHECK constraint reports the expected definition.
 func assertCheckConstraintDefinition(t *testing.T, checks map[string]string, name, want string) {
 	t.Helper()
 
@@ -1089,7 +1047,6 @@ func seedMigrationTestUser(t *testing.T, pool *pgxpool.Pool, email string) strin
 	return id
 }
 
-// seedExtractionTestDocument inserts a document row in the 00003 lifecycle shape with the given upload format and returns its id.
 func seedExtractionTestDocument(t *testing.T, pool *pgxpool.Pool, userID, filename, mimeType, extension string) string {
 	t.Helper()
 
@@ -1106,7 +1063,6 @@ func seedExtractionTestDocument(t *testing.T, pool *pgxpool.Pool, userID, filena
 	return id
 }
 
-// truncateMigrationTestTables empties every application table so the next migration step starts from an empty schema. Tables created by later migrations join the statement only when the migration under test has created them.
 func truncateMigrationTestTables(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -1139,7 +1095,6 @@ func tableExists(t *testing.T, pool *pgxpool.Pool, table string) bool {
 	return exists
 }
 
-// placeholderFileHash returns a deterministic 64-character stand-in for a document checksum.
 func placeholderFileHash() string {
 	return strings.Repeat("0", 64)
 }
@@ -1165,7 +1120,6 @@ func seedLegacyDocuments(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// seedDefaultLifecycleDocument inserts a document row without lifecycle values so the column defaults of the applied migration are exercised.
 func seedDefaultLifecycleDocument(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -1310,7 +1264,6 @@ func assertLifecycleCheckConstraints(t *testing.T, pool *pgxpool.Pool) {
 		}
 	}
 
-	// Every allowed value must be accepted, including the states the legacy schema could not express.
 	for _, upload := range []string{"uploading", "uploaded", "failed"} {
 		filename := "valid-upload-" + upload + ".pdf"
 		if _, err := pool.Exec(ctx, insertSQL, userID, filename, "valid/"+filename, placeholderFileHash(), upload, "pending", "active"); err != nil {
@@ -1403,7 +1356,6 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-// isForeignKeyViolation reports a foreign key violation. ON DELETE RESTRICT reports 23001 while a rejected write reports 23503.
 func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && (pgErr.Code == "23503" || pgErr.Code == "23001")
