@@ -12,19 +12,13 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 )
 
-// RecoveryOptions bounds a pass over uploads that never left the uploading state.
 type RecoveryOptions struct {
-	// StaleAfter is the age after which an uploading upload is abandoned; it comes from config.StorageConfig.UploadStaleAfter.
 	StaleAfter time.Duration
-	// BatchSize caps the rows one pass inspects.
-	BatchSize int
+	BatchSize  int
 }
 
-// RecoveryResult reports what a pass did, so a caller can log progress without counting rows itself.
 type RecoveryResult struct {
-	// Failed is the number of rows the pass moved to failed.
-	Failed int
-	// RemovedObjects is the number of objects the pass deleted from the store.
+	Failed         int
 	RemovedObjects int
 }
 
@@ -61,10 +55,7 @@ func (r *Repository) RecoverStaleUploads(ctx context.Context, store storage.Obje
 	return result, nil
 }
 
-// claimStaleUploads selects and locks a bounded batch of stale uploading rows, so concurrent passes do not abandon the same upload twice.
 func (r *Repository) claimStaleUploads(ctx context.Context, opts RecoveryOptions) ([]staleUpload, error) {
-	// A document under deletion must keep its status columns untouched, so a pass only ever claims active rows.
-	// The staleness cutoff is evaluated by the database clock that also stamps created_at, so a skewed application host cannot abandon a live upload.
 	const query = `SELECT id, user_id, storage_key
 		FROM documents
 		WHERE upload_status = 'uploading'
@@ -99,25 +90,19 @@ func (r *Repository) claimStaleUploads(ctx context.Context, opts RecoveryOptions
 	return uploads, nil
 }
 
-// staleUpload is a row a recovery pass may abandon.
 type staleUpload struct {
 	documentID uuid.UUID
 	userID     uuid.UUID
 	storageKey string
 }
 
-// staleUploadOutcome reports what the recovery decision did to one stale row.
 type staleUploadOutcome struct {
-	// DeletedObject records that the store held an object and it was removed.
 	DeletedObject bool
-	// MarkedFailed records that the guarded transition applied.
-	MarkedFailed bool
+	MarkedFailed  bool
 }
 
-// failUploadFunc marks a reserved upload failed; it reports whether the guarded transition applied.
 type failUploadFunc func(ctx context.Context, userID, documentID uuid.UUID) (bool, error)
 
-// abandonStaleUpload applies the recovery decision to one stale row: confirm the object against the store, delete it when it is present, and mark the row failed.
 func abandonStaleUpload(ctx context.Context, store storage.ObjectStorage, markFailed failUploadFunc, upload staleUpload) (staleUploadOutcome, error) {
 	exists, err := store.Exists(ctx, upload.storageKey)
 	if err != nil {
