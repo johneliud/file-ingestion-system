@@ -173,7 +173,6 @@ function describeDocumentReadFailure(error: unknown): DocumentError {
   }
 }
 
-// A refused summary read answers a missing document and a missing summary identically, so a 404 or 403 never discloses existence.
 function describeSummaryReadFailure(error: unknown): DocumentError {
   if (!(error instanceof HttpErrorResponse)) {
     return { kind: 'contract', message: DOCUMENT_MESSAGES.unreadableResponse };
@@ -195,7 +194,6 @@ function downloadFilename(disposition: string | null): string {
   return match?.[1] ?? 'summary.txt';
 }
 
-/** A list stays ordered newest first, and an older event never replaces newer authoritative state. */
 function mergeDocument(
   current: readonly DocumentMetadata[],
   document: DocumentMetadata,
