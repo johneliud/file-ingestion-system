@@ -26,14 +26,11 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
-// unitMaxUploadBytes is the size limit the unit-test engine enforces; the fixtures stay well below it and the oversized case crosses it.
 const unitMaxUploadBytes int64 = 32 * 1024
 
 var (
-	// documentRowKey is the object key the retry tests delete, standing in for the opaque key of a reserved row.
 	documentRowKey = "users/" + uploadTestUser.String() + "/11111111-1111-1111-1111-111111111111"
 
-	// uploadTestUser is the identity the routes are seeded with, standing in for the user requireAuth would have established.
 	uploadTestUser = uuid.New()
 )
 
@@ -243,7 +240,6 @@ func TestCreateDocumentRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 				t.Errorf("body = %s, must not carry the filename", body)
 			}
 
-			// The content never became a document, so no row was reserved for it.
 			if len(repository.documents) != 0 {
 				t.Errorf("rows = %d, want none for an upload rejected before the reservation", len(repository.documents))
 			}
@@ -257,7 +253,6 @@ func TestCreateDocumentRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 func TestCreateDocumentRejectsAnInvalidPDF(t *testing.T) {
 	engine, repository, _, store := newUploadTestEngine(t)
 
-	// The PDF signature passes the pre-upload check, so the stored check finds the missing trailer after the object is written.
 	recorder := serveUpload(t, engine, uploadRequest(t, "broken.pdf", invalidPDFUpload()))
 
 	if recorder.Code != http.StatusUnprocessableEntity {
@@ -491,7 +486,6 @@ func TestCreateDocumentLeavesTheRowRecoverableWhenTheDeleteKeepsFailing(t *testi
 		t.Error("the object is gone, want the failed delete to leave it behind")
 	}
 
-	// The row never left uploading, so the guarded transition a recovery pass runs still applies to it.
 	applied, err := repository.MarkFailed(context.Background(), row.UserID, row.ID)
 	if err != nil || !applied {
 		t.Errorf("MarkFailed() = (%t, %v), want the row recoverable", applied, err)
@@ -660,7 +654,6 @@ func TestReadDocumentAnswersTheOwnerOnly(t *testing.T) {
 		t.Errorf("body = %s, must not carry the storage key", read.Body.String())
 	}
 
-	// Another user's document and a document that does not exist are answered the same way.
 	if otherUser := serveDocumentReadAs(t, engine, uuid.NewString(), created.ID); otherUser.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want %d for another user's document, body = %s",
 			otherUser.Code, http.StatusNotFound, otherUser.Body.String())
@@ -1089,7 +1082,6 @@ func TestListDocumentsCarriesTheSafeProcessingFailure(t *testing.T) {
 	assertNoInternalDetail(t, body)
 }
 
-// assertNoInternalDetail reports a response body that repeats any failure detail the server keeps to itself.
 func assertNoInternalDetail(t *testing.T, body string) {
 	t.Helper()
 
@@ -1100,7 +1092,6 @@ func assertNoInternalDetail(t *testing.T, body string) {
 	}
 }
 
-// seedDocument stores one document row for the seeded identity, so a read or list case can put a document into a lifecycle state.
 func seedDocument(t *testing.T, repository *fakeRepository, document documents.Document) documents.Document {
 	t.Helper()
 
@@ -1130,7 +1121,6 @@ func seedDocument(t *testing.T, repository *fakeRepository, document documents.D
 	return seeded
 }
 
-// newUploadTestEngine serves the document routes with the collaborators a case supplies, so the failure mapping can be exercised without a database.
 func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeStore) {
 	t.Helper()
 
@@ -1140,11 +1130,9 @@ func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeJobQu
 	return engine, repository, queue, store
 }
 
-// newUploadTestEngineOver serves the document routes over the store the case supplies, which a case can wrap in one that fails its deletes.
 func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeSummaryRepository) {
 	t.Helper()
 
-	// Production mode keeps Gin quiet so the tests do not depend on global debug output.
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 	gin.SetMode(gin.ReleaseMode)
@@ -1161,7 +1149,6 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 
 	engine := gin.New()
 	engine.Use(func(c *gin.Context) {
-		// requireAuth establishes the identity in production; the unit test seeds the one it would store, or the one a header names.
 		userID := uploadTestUser.String()
 		if other := c.GetHeader("X-Test-User"); other != "" {
 			userID = other
@@ -1178,7 +1165,6 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 	return engine, repository, queue, summaries
 }
 
-// assertNoStoredObject reports a run that left neither a row implying a stored file nor an object behind.
 func assertNoStoredObject(t *testing.T, repository *fakeRepository, store *fakeStore) {
 	t.Helper()
 
@@ -1192,7 +1178,6 @@ func assertNoStoredObject(t *testing.T, repository *fakeRepository, store *fakeS
 	}
 }
 
-// onlyRow returns the one row of a repository, so a test can inspect what the handler settled.
 func onlyRow(t *testing.T, repository *fakeRepository) (*documents.Document, bool) {
 	t.Helper()
 
@@ -1206,21 +1191,18 @@ func onlyRow(t *testing.T, repository *fakeRepository) (*documents.Document, boo
 	return nil, false
 }
 
-// uploadPart is one part of a hand-built multipart request; a part without a filename is a plain form field.
 type uploadPart struct {
 	name     string
 	filename string
 	content  []byte
 }
 
-// uploadRequest builds a multipart request that carries one file part.
 func uploadRequest(t *testing.T, filename string, content []byte) *http.Request {
 	t.Helper()
 
 	return uploadRequestWithParts(t, []uploadPart{{name: fileField, filename: filename, content: content}})
 }
 
-// uploadRequestWithParts builds a multipart request from the parts, leaving the request builder in control of the boundary.
 func uploadRequestWithParts(t *testing.T, parts []uploadPart) *http.Request {
 	t.Helper()
 
@@ -1251,7 +1233,6 @@ func uploadRequestWithParts(t *testing.T, parts []uploadPart) *http.Request {
 	return request
 }
 
-// hiddenLengthBody hides the length of the request body, so a handler cannot lean on the size metadata a client sent.
 type hiddenLengthBody struct {
 	reader io.Reader
 }
@@ -1260,7 +1241,6 @@ func (h hiddenLengthBody) Read(p []byte) (int, error) {
 	return h.reader.Read(p)
 }
 
-// withoutContentLength serves a request whose body length is unknown, the way a client that streams its request does.
 func withoutContentLength(request *http.Request) *http.Request {
 	request.Body = io.NopCloser(hiddenLengthBody{reader: request.Body})
 	request.ContentLength = -1
@@ -1268,7 +1248,6 @@ func withoutContentLength(request *http.Request) *http.Request {
 	return request
 }
 
-// serveUpload serves a prepared multipart request for the seeded identity.
 func serveUpload(t *testing.T, engine *gin.Engine, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -1282,14 +1261,12 @@ func serveRequest(engine *gin.Engine, request *http.Request) *httptest.ResponseR
 	return recorder
 }
 
-// serveSeedDocumentRead reads a document for the seeded identity.
 func serveSeedDocumentRead(t *testing.T, engine *gin.Engine, documentID string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	return serveDocumentReadAs(t, engine, uploadTestUser.String(), documentID)
 }
 
-// serveDocumentReadAs reads a document as another user, which is how a cross-user read is served.
 func serveDocumentReadAs(t *testing.T, engine *gin.Engine, userID, documentID string) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -1302,7 +1279,6 @@ func serveDocumentReadAs(t *testing.T, engine *gin.Engine, userID, documentID st
 	return recorder
 }
 
-// serveDocumentListAs lists the documents of one user, which is how a cross-user list is served.
 func serveDocumentListAs(t *testing.T, engine *gin.Engine, userID string) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -1315,7 +1291,6 @@ func serveDocumentListAs(t *testing.T, engine *gin.Engine, userID string) *httpt
 	return recorder
 }
 
-// pdfUpload builds a minimal PDF: the ISO 32000 header, the trailer keyword, and the EOF marker at the end.
 func pdfUpload() []byte {
 	return []byte("%PDF-1.7\n" +
 		"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
@@ -1323,7 +1298,6 @@ func pdfUpload() []byte {
 		"startxref\n123\n%%EOF\n")
 }
 
-// pdfUploadOfSize pads a valid PDF with comment lines so it holds exactly total bytes.
 func pdfUploadOfSize(t *testing.T, total int) []byte {
 	t.Helper()
 
@@ -1339,12 +1313,10 @@ func pdfUploadOfSize(t *testing.T, total int) []byte {
 	return []byte(header + strings.Repeat("%", padding-1) + "\n" + trailer)
 }
 
-// invalidPDFUpload passes the pre-upload checks but carries no trailer, so the stored check fails it after the object is written.
 func invalidPDFUpload() []byte {
 	return []byte("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n")
 }
 
-// fakeRepository is an in-memory documentRepository that keeps the states of the guarded transitions.
 type fakeRepository struct {
 	documents    map[uuid.UUID]*documents.Document
 	reserveError error
@@ -1365,7 +1337,6 @@ func (f *fakeRepository) Reserve(_ context.Context, params documents.ReservePara
 		ID:               documentID,
 		UserID:           params.UserID,
 		OriginalFilename: params.OriginalFilename,
-		// The key scheme mirrors the repository's, so the object names its owner and its document.
 		StorageKey:       "users/" + params.UserID.String() + "/" + documentID.String(),
 		MIMEType:         params.MIMEType,
 		FileExtension:    params.FileExtension,
@@ -1389,7 +1360,6 @@ func (f *fakeRepository) CompleteUpload(_ context.Context, userID, documentID uu
 		return false, nil
 	}
 
-	// The companion write holds no transaction here, so a failure it returns is the one a case induces.
 	if complete != nil {
 		if err := complete(context.Background(), nil); err != nil {
 			return false, err
@@ -1440,7 +1410,6 @@ func (f *fakeRepository) ListByUser(_ context.Context, userID uuid.UUID) ([]*doc
 	return result, nil
 }
 
-// fakeJobQueue is an in-memory jobQueue that records the jobs an upload enqueued and can be made to refuse one.
 type fakeJobQueue struct {
 	enqueued     []uuid.UUID
 	enqueueError error
@@ -1459,7 +1428,6 @@ func (f *fakeJobQueue) Enqueue(_ context.Context, _ pgx.Tx, documentID uuid.UUID
 	return nil
 }
 
-// fakeStore is an in-memory ObjectStorage that enforces the size limit and can be made to fail, so a test can induce a storage failure.
 type fakeStore struct {
 	objects        map[string][]byte
 	deleteCalls    []string
@@ -1507,13 +1475,11 @@ func (f *fakeStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(object)), nil
 }
 
-// failEveryDelete makes every delete fail with err, which is a store that never lets an orphan go.
 func (f *fakeStore) failEveryDelete(err error) {
 	f.deleteError = err
 	f.deleteFailures = discardAttempts
 }
 
-// Delete fails the first deleteFailures attempts, so a test can drive the bounded retry without touching a real store.
 func (f *fakeStore) Delete(_ context.Context, key string) error {
 	f.deleteCalls = append(f.deleteCalls, key)
 	if len(f.deleteCalls) <= f.deleteFailures {
@@ -1530,7 +1496,6 @@ func (f *fakeStore) Exists(_ context.Context, key string) (bool, error) {
 	return ok, nil
 }
 
-// disconnectingStore ends the request context after the first failed delete, which is how a client that disconnects reaches the retry loop.
 type disconnectingStore struct {
 	*fakeStore
 	disconnect context.CancelFunc
