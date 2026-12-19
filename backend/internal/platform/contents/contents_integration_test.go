@@ -16,13 +16,10 @@ import (
 )
 
 const (
-	// integrationMigrationsDir is the repository migrations directory, relative to this package.
 	integrationMigrationsDir = "../../../migrations"
 
-	// placeholderFileHash is a stand-in for the digest of a stored object.
 	placeholderFileHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	// rollbackTestLockTimeout bounds a replacement that blocks on a row another transaction holds, so the test fails fast instead of hanging.
 	rollbackTestLockTimeout = 250 * time.Millisecond
 )
 
@@ -175,7 +172,6 @@ func TestSaveRollsBackWhenTheTransactionFails(t *testing.T) {
 		t.Fatalf("Save() first error = %v", err)
 	}
 
-	// Another transaction holds the stored result row, so the replacement blocks on the delete of that row and the deadline fails the whole transaction.
 	blocker, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin locking transaction error = %v", err)
@@ -305,7 +301,6 @@ func TestStoredChunksStartAtOne(t *testing.T) {
 		t.Errorf("stored chunk indexes = %v, want the repository to number the first chunk at one", got)
 	}
 
-	// The one-based numbering the repository writes is what the schema constraint enforces, so a zero index is rejected even by a direct statement.
 	if _, err := pool.Exec(
 		ctx,
 		`INSERT INTO document_content_chunks (document_id, chunk_index, page_number, text, character_count)
@@ -370,7 +365,6 @@ func TestSaveRejectsAnUnknownDocument(t *testing.T) {
 	}
 }
 
-// newTestRepository builds the repository under test over an established pool.
 func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	t.Helper()
 
@@ -382,7 +376,6 @@ func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	return repository
 }
 
-// newContentTestPool creates a dedicated database on the test server, applies the repository migrations to it, and drops it afterwards.
 func newContentTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -400,7 +393,6 @@ func newContentTestPool(t *testing.T) *pgxpool.Pool {
 	defer adminPool.Close()
 
 	name := "content_repository_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatalf("create content repository test database %s error = %v", name, err)
 	}
@@ -425,7 +417,6 @@ func newContentTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// dropContentTestDatabase removes the scratch database a test created, terminating any connection still attached to it.
 func dropContentTestDatabase(t *testing.T, baseURL, name string) {
 	t.Helper()
 
@@ -445,13 +436,11 @@ func dropContentTestDatabase(t *testing.T, baseURL, name string) {
 	); err != nil {
 		t.Errorf("terminate connections to %s error = %v", name, err)
 	}
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := pool.Exec(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
 		t.Errorf("drop test database %s error = %v", name, err)
 	}
 }
 
-// applyContentMigrations brings the scratch database to the latest repository migration.
 func applyContentMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -482,7 +471,6 @@ func applyContentMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// seedUser inserts a user the document and content rows can reference.
 func seedUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	t.Helper()
 
@@ -498,7 +486,6 @@ func seedUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	return id
 }
 
-// seedDocument inserts a document row the content rows can reference.
 func seedDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, filename string) uuid.UUID {
 	t.Helper()
 
@@ -512,21 +499,18 @@ func seedDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, filename s
 	return id
 }
 
-// countResultRows reads the number of stored result rows of a document, so the assertions do not depend on the repository's own queries.
 func countResultRows(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) int {
 	t.Helper()
 
 	return countRows(t, pool, "SELECT count(*) FROM document_contents WHERE document_id = $1", documentID)
 }
 
-// countChunkRows reads the number of stored chunk rows of a document.
 func countChunkRows(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) int {
 	t.Helper()
 
 	return countRows(t, pool, "SELECT count(*) FROM document_content_chunks WHERE document_id = $1", documentID)
 }
 
-// chunkIndexes reads the stored chunk numbers of a document in the order the table returns them.
 func chunkIndexes(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) []int {
 	t.Helper()
 
@@ -555,7 +539,6 @@ func chunkIndexes(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) []int 
 	return indexes
 }
 
-// countRows runs a counting statement that returns exactly one row.
 func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
 	t.Helper()
 
@@ -567,7 +550,6 @@ func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int 
 	return rows
 }
 
-// assertStoredResultChunks compares the read chunks in order, including the page numbers they carry.
 func assertStoredResultChunks(t *testing.T, got []Chunk, want []Chunk) {
 	t.Helper()
 
@@ -593,7 +575,6 @@ func assertStoredResultChunks(t *testing.T, got []Chunk, want []Chunk) {
 	}
 }
 
-// isCheckViolation reports a rejected value against a CHECK constraint.
 func isCheckViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23514"
