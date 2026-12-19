@@ -7,7 +7,6 @@ import (
 	"io"
 )
 
-// HashReader passes bytes through while computing their SHA-256 digest, so an upload is hashed and handed to the store in one streaming pass.
 type HashReader struct {
 	source io.Reader
 	digest hash.Hash
@@ -21,7 +20,6 @@ func NewHashReader(source io.Reader) *HashReader {
 // Read fills p from the wrapped source and hashes the bytes it returns.
 func (h *HashReader) Read(p []byte) (int, error) {
 	read, err := h.source.Read(p)
-	// SHA-256 hashing has no failure state, so the digest stays usable.
 	_, _ = h.digest.Write(p[:read])
 
 	return read, err
