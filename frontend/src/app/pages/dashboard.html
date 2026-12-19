@@ -21,50 +21,49 @@
     }
   </header>
 
-  @if (status() === 'loading') {
-    <p
-      role="status"
-      class="flex items-center gap-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-muted shadow-card"
-    >
-      <svg
-        class="size-4 animate-spin"
-        xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-      </svg>
-      Checking your session…
-    </p>
-  }
-
-  @if (identity() !== null) {
-    @if (isLoadingDocuments()) {
-      <p
-        role="status"
-        class="flex items-center gap-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-muted shadow-card"
-      >
-        <svg
-          class="size-4 animate-spin"
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-        </svg>
+  @if (status() === 'loading' || (identity() !== null && isLoadingDocuments())) {
+    <p role="status" class="sr-only">
+      @if (status() === 'loading') {
+        Checking your session…
+      } @else {
         Loading document overview…
-      </p>
-    } @else if (documentsError(); as message) {
+      }
+    </p>
+    <div class="space-y-6" aria-busy="true" aria-hidden="true" inert>
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        @for (card of [1, 2, 3, 4, 5, 6]; track card) {
+          <div class="rounded-2xl border border-line bg-surface p-4 shadow-card">
+            <div class="skeleton-bone h-3.5 w-28 rounded"></div>
+            <div class="skeleton-bone mt-2.5 h-9 w-12 rounded-md"></div>
+          </div>
+        }
+      </div>
+
+      <div class="rounded-2xl border border-line bg-surface p-5 shadow-card sm:p-6">
+        <div class="flex items-start gap-3">
+          <div class="skeleton-bone mt-0.5 size-5 shrink-0 rounded"></div>
+          <div class="min-w-0 flex-1 space-y-2">
+            <div class="skeleton-bone h-5 w-44 max-w-full rounded"></div>
+            <div class="skeleton-bone h-4 w-64 max-w-full rounded"></div>
+          </div>
+        </div>
+        <div class="mt-5 space-y-4">
+          <div class="space-y-2">
+            <div class="skeleton-bone h-4 w-20 rounded"></div>
+            <div class="skeleton-bone h-4 w-56 max-w-full rounded"></div>
+            <div class="skeleton-bone mt-2 h-12 w-full rounded-xl"></div>
+          </div>
+          <div class="skeleton-bone h-12 w-full rounded-xl sm:w-36"></div>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-line bg-surface p-4 shadow-card">
+        <div class="skeleton-bone h-4 w-72 max-w-full rounded"></div>
+        <div class="skeleton-bone mt-3 h-10 w-52 max-w-full rounded-xl"></div>
+      </div>
+    </div>
+  } @else if (identity() !== null) {
+    @if (documentsError(); as message) {
       <div role="alert" class="rounded-xl border border-danger bg-danger-bg p-4 text-danger-fg">
         <p class="font-medium">Could not load document overview</p>
         <p class="mt-1 text-sm">{{ message }}</p>
