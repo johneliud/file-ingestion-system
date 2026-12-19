@@ -19,6 +19,12 @@ import {
   DocumentUploadStatus,
   isDocumentError,
 } from '../documents/documents.models';
+import {
+  LIVE_STATUS_DOT_CLASSES,
+  LIVE_STATUS_LABELS,
+  DocumentsLiveService,
+  LiveUpdateStatus,
+} from '../documents/documents-live.service';
 import { AuthService } from '../auth/auth.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -29,6 +35,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 })
 export class DocumentLibrary implements AfterViewInit {
   private readonly documentsService = inject(DocumentsService);
+  private readonly liveUpdates = inject(DocumentsLiveService);
   private readonly auth = inject(AuthService);
   private readonly notifications = inject(NotificationsService);
   private readonly destroyRef = inject(DestroyRef);
@@ -37,6 +44,7 @@ export class DocumentLibrary implements AfterViewInit {
   protected readonly isLoading = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly documents = this.documentsService.documents;
+  protected readonly liveStatus = this.liveUpdates.liveStatus;
 
   protected readonly authStatus = this.auth.authStatus;
   protected readonly identity = this.auth.currentUser;
@@ -105,6 +113,14 @@ export class DocumentLibrary implements AfterViewInit {
 
   protected retryLoad(): void {
     this.loadDocuments();
+  }
+
+  protected liveStatusLabel(status: LiveUpdateStatus): string {
+    return LIVE_STATUS_LABELS[status];
+  }
+
+  protected liveStatusDotClass(status: LiveUpdateStatus): string {
+    return LIVE_STATUS_DOT_CLASSES[status];
   }
 
   protected formatFileSize(bytes: number): string {
