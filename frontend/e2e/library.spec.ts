@@ -51,7 +51,10 @@ for (const viewport of [
         buffer: PDF_BUFFER,
       });
       await page.getByRole('button', { name: 'Upload PDF' }).click();
-      await expect(page.getByRole('status')).toContainText('uploaded successfully');
+      // The live update status line is a second status region, so the notice is read from its own.
+      await expect(page.locator('app-notifications').getByRole('status')).toContainText(
+        'uploaded successfully',
+      );
       await expect(page.getByText('Total documents')).toBeVisible();
       await page.screenshot({
         path: `../artifacts/screenshots/issue-094/implementation/${viewport.name}/dashboard-populated.png`,
