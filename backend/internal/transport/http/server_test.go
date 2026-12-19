@@ -109,7 +109,6 @@ func TestServerServesAndShutsDownGracefully(t *testing.T) {
 	if err != nil {
 		t.Fatalf("http.Get() error = %v", err)
 	}
-	// The status assertion below needs only the response head, so a body close failure cannot change the test outcome.
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
@@ -227,11 +226,9 @@ func testConfig(t *testing.T) config.APIConfig {
 
 	return config.APIConfig{
 		Shared: config.SharedConfig{
-			// Production mode keeps Gin quiet so the tests do not depend on global debug output.
 			Environment: "production",
 			Log:         config.LogConfig{Level: "INFO", Format: "text"},
 		},
-		// The base URL is the allowed Origin of a pre-session request, so it matches the authenticator built in the test engines.
 		Auth: config.AuthConfig{
 			Secret:  registrationTestSecret,
 			BaseURL: testAuthBaseURL,
