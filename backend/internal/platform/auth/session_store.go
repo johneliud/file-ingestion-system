@@ -15,7 +15,6 @@ import (
 	"github.com/thecodearcher/limen"
 )
 
-// sessionStore persists opaque sessions in the approved `sessions` table, storing only the SHA-256 hash of a session token (never the raw token).
 type sessionStore struct {
 	db *sql.DB
 }
@@ -24,7 +23,6 @@ func newSessionStore(db *sql.DB) *sessionStore {
 	return &sessionStore{db: db}
 }
 
-// Get loads the active session of a raw token; expiry is enforced by Limen's session manager, not here.
 func (s *sessionStore) Get(ctx context.Context, token string) (*limen.Session, error) {
 	if token == "" {
 		return nil, limen.ErrRecordNotFound
@@ -60,7 +58,6 @@ func (s *sessionStore) Get(ctx context.Context, token string) (*limen.Session, e
 	}, nil
 }
 
-// Set persists a session, upserting by token hash; Limen's session metadata is dropped because the approved schema has no metadata column.
 func (s *sessionStore) Set(ctx context.Context, data any) error {
 	session, err := sessionFromStoreData(data)
 	if err != nil {
@@ -108,7 +105,6 @@ func (s *sessionStore) Set(ctx context.Context, data any) error {
 	return nil
 }
 
-// Delete revokes the session of a raw token; the row is kept for auditing, so the call is idempotent.
 func (s *sessionStore) Delete(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
@@ -129,7 +125,6 @@ func (s *sessionStore) DeleteByUserID(ctx context.Context, userID any) error {
 	return nil
 }
 
-// ListByUserID lists a user's active sessions; raw tokens stay empty because only hashes are stored.
 func (s *sessionStore) ListByUserID(ctx context.Context, userID any) ([]limen.Session, error) {
 	const query = `
 		SELECT id, user_id, created_at, expires_at, last_seen_at
@@ -142,7 +137,6 @@ func (s *sessionStore) ListByUserID(ctx context.Context, userID any) ([]limen.Se
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	// rows.Err() reports iteration failures below, so a deferred close error has nothing left to add.
 
 	sessions := make([]limen.Session, 0)
 	for rows.Next() {
@@ -236,7 +230,6 @@ func sessionID(session *limen.Session) (string, error) {
 	return id, nil
 }
 
-// placeholderCSRFHash fills the NOT NULL csrf_token_hash column with a random hash; a real token comes from IssueCSRFToken.
 func placeholderCSRFHash() (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
