@@ -8,7 +8,6 @@ const envFile = new URL('../.env', import.meta.url);
 
 main();
 
-/** Single-quoted TypeScript literal, because prettier formats the generated file with single quotes. */
 function literal(value) {
   return `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
 }
@@ -27,7 +26,6 @@ function renderEnvFile(production, apiBaseUrl) {
   return [
     "import type { AppEnvironment } from './app-environment';",
     '',
-    '/** Generated configuration from environment variables or .env; empty apiBaseUrl keeps requests same-origin. */',
     'export const environment: AppEnvironment = {',
     `  production: ${production},`,
     `  apiBaseUrl: ${literal(apiBaseUrl)},`,
