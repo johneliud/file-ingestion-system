@@ -16,8 +16,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
-// These tests follow the TEST_DATABASE_URL and STORAGE_* conventions: they run only when both are exported, and skip with a clear message when they are not. The summary rows are written through the repository the API serves, so the read path is exercised against a row Save would have stored.
-
 func TestSummaryEndpointAnswersTheOwner(t *testing.T) {
 	engine, pool, store := newDocumentTestEngine(t, nil)
 
@@ -54,7 +52,6 @@ func TestSummaryEndpointAnswersTheOwner(t *testing.T) {
 	if len(summaryFields) != 5 {
 		t.Errorf("summary fields = %v, want the five documented ones", summaryFields)
 	}
-	// The provider, model and token columns of the stored row never reach the client.
 	for _, secret := range []string{"provider", "model", "token", "openrouter", "users/"} {
 		if strings.Contains(body, secret) {
 			t.Errorf("body = %s, must not carry %q", body, secret)
@@ -92,7 +89,6 @@ func TestSummaryEndpointKeepsEmptyArraysPresent(t *testing.T) {
 	if download.Code != http.StatusOK {
 		t.Fatalf("download status = %d, want %d, body = %s", download.Code, http.StatusOK, download.Body.String())
 	}
-	// Every field keeps its heading in the text, and the arrays without an entry carry none.
 	for _, heading := range []string{"Overview", "Key points", "Important findings", "Conclusions", "Notable details"} {
 		if !strings.Contains(download.Body.String(), heading+"\n\n") {
 			t.Errorf("text = %q, want the %q heading", download.Body.String(), heading)
@@ -146,7 +142,6 @@ func TestSummaryDownloadEndpointAnswersTheTextAttachment(t *testing.T) {
 	engine, pool, store := newDocumentTestEngine(t, nil)
 
 	cookie, token := documentTestSession(t, engine)
-	// The upload flow reduces the client filename to display metadata, so the derived download name carries neither the path nor the characters a header cannot hold.
 	documentID := uploadSummaryDocument(t, engine, pool, store, cookie, token, `../../etc/password report.pdf`)
 	seedStoredSummary(t, pool, mustParseUUID(t, documentRowByID(t, pool, documentID).userID), documentID)
 
@@ -210,7 +205,6 @@ func TestSummaryEndpointsRequireAuthenticationAndTheAPIVersion(t *testing.T) {
 	})
 }
 
-// uploadSummaryDocument stores one document through the upload endpoint and returns its id.
 func uploadSummaryDocument(t *testing.T, engine *gin.Engine, pool *pgxpool.Pool, store storage.ObjectStorage, cookie *http.Cookie, token, filename string) uuid.UUID {
 	t.Helper()
 
@@ -227,7 +221,6 @@ func uploadSummaryDocument(t *testing.T, engine *gin.Engine, pool *pgxpool.Pool,
 	return documentID
 }
 
-// seedStoredSummary stores a summary with one entry in every array for a document, through the repository the API serves.
 func seedStoredSummary(t *testing.T, pool *pgxpool.Pool, userID, documentID uuid.UUID) {
 	t.Helper()
 
@@ -240,7 +233,6 @@ func seedStoredSummary(t *testing.T, pool *pgxpool.Pool, userID, documentID uuid
 	})
 }
 
-// seedStoredSummaryFields stores one summary payload for a document through the repository the API serves, so the read path answers a row Save would have written.
 func seedStoredSummaryFields(t *testing.T, pool *pgxpool.Pool, userID, documentID uuid.UUID, summary summaries.StructuredSummary) {
 	t.Helper()
 
@@ -265,7 +257,6 @@ func seedStoredSummaryFields(t *testing.T, pool *pgxpool.Pool, userID, documentI
 	}
 }
 
-// documentSummaryRequest builds a request for one summary route carrying the session and the API version.
 func documentSummaryRequest(t *testing.T, cookie *http.Cookie, documentID, path string) *http.Request {
 	t.Helper()
 
@@ -278,7 +269,6 @@ func documentSummaryRequest(t *testing.T, cookie *http.Cookie, documentID, path 
 	return request
 }
 
-// serveDocumentSummary serves one summary route for the session that asked for it.
 func serveDocumentSummary(t *testing.T, engine *gin.Engine, cookie *http.Cookie, documentID, path string) *httptest.ResponseRecorder {
 	t.Helper()
 
