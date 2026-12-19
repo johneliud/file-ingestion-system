@@ -1,6 +1,5 @@
 import { Injectable } from '@angular/core';
 
-/** Every message on this channel only announces *that* auth state changed; never a session or a token. */
 const AUTH_STATE_CHANGED = { type: 'auth-state-changed' } as const;
 const CHANNEL_NAME = 'auth-state';
 
