@@ -1,6 +1,3 @@
-/** BroadcastChannel stand-in: jsdom lacks the API and the cross-tab service requires it. */
-
-/** BroadcastChannel semantics the tests rely on: every peer of the same name but the sender. */
 const peers = new Map<string, Set<FakeBroadcastChannel>>();
 
 export class FakeBroadcastChannel {

@@ -73,7 +73,6 @@ export class Register {
   );
   protected readonly passwordClasses = computed(() => passwordFieldClasses(this.passwordInvalid()));
 
-  /** View state for the password visibility toggle; not part of the form model. */
   protected readonly passwordVisible = signal(false);
 
   protected togglePasswordVisibility(): void {
@@ -84,7 +83,6 @@ export class Register {
     const { email, password } = this.model();
     try {
       const identity = await firstValueFrom(this.auth.register(email, password));
-      // The backend does not sign the user in, so registration ends on the sign-in screen.
       void this.router.navigate(['/login'], { queryParams: { registered: identity.email } });
       return undefined;
     } catch (error: unknown) {

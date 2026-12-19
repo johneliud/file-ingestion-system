@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// MaxRetainedDocuments is the five-document retention limit the specification sets per user account.
 const MaxRetainedDocuments = 5
 
 // MarkSummarizing moves a document from the extraction stage into summarization, reporting whether the guarded transition applied; a document another user owns, under deletion, or whose upload never settled keeps its status.
@@ -43,8 +42,6 @@ func (r *Repository) CompleteProcessing(ctx context.Context, tx pgx.Tx, userID, 
 		return false, errors.New("complete processing: document id is required")
 	}
 
-	// The write locks the document row, so the retention pass that follows it and a concurrent completion of the same document serialize onto one row order.
-	// The summarization gate keeps the completion on the forward path the specification draws, so a document that never reached summarization is never completed without a validated summary.
 	const query = `UPDATE documents
 	   SET processing_status = 'completed', completed_at = now(), updated_at = now()
 	 WHERE id = $1 AND user_id = $2 AND deletion_status = 'active'
@@ -67,7 +64,6 @@ func (r *Repository) EnforceRetention(ctx context.Context, tx pgx.Tx, userID uui
 		return 0, fmt.Errorf("enforce retention: retention limit %d must be positive", limit)
 	}
 
-	// The retention specification requires the user-row lock first, so two completions of the same account apply the retention limit one after the other instead of both passing the same newest document.
 	var locked int
 	if err := tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&locked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -77,7 +73,6 @@ func (r *Repository) EnforceRetention(ctx context.Context, tx pgx.Tx, userID uui
 		return 0, fmt.Errorf("lock user %s for the retention pass: %w", userID, err)
 	}
 
-	// A document under deletion is excluded from the retention order, and its status columns stay untouched if it is already past the limit.
 	const excessQuery = `WITH excess AS (
 		SELECT id, storage_key FROM documents
 		 WHERE user_id = $1 AND processing_status = 'completed' AND deletion_status = 'active'
@@ -96,7 +91,6 @@ func (r *Repository) EnforceRetention(ctx context.Context, tx pgx.Tx, userID uui
 	}
 	defer rows.Close()
 
-	// The rows are read out before the cleanup jobs are written, because one connection cannot carry an open result and another statement at once.
 	type excess struct {
 		documentID uuid.UUID
 		storageKey string
@@ -118,7 +112,6 @@ func (r *Repository) EnforceRetention(ctx context.Context, tx pgx.Tx, userID uui
 		VALUES ($1, $2) ON CONFLICT (document_id) DO NOTHING`
 
 	for _, document := range excesses {
-		// The cleanup job carries the storage key, so the deletion target stays available throughout the cleanup process.
 		if _, err := tx.Exec(ctx, cleanupQuery, document.documentID, document.storageKey); err != nil {
 			return 0, fmt.Errorf("record the cleanup job of document %s: %w", document.documentID, err)
 		}

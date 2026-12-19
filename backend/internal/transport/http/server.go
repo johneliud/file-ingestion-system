@@ -21,7 +21,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
-// readinessTimeout bounds a single readiness check so a slow database cannot hold the request open indefinitely.
 const readinessTimeout = 5 * time.Second
 
 type ReadinessCheck func(ctx context.Context) error
@@ -94,7 +93,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-// engineOptions carries optional per-engine seams that production wiring and tests can adjust without disabling the standard guards.
 type engineOptions struct {
 	streamShutdown         context.Context
 	eventPollInterval      time.Duration
@@ -115,17 +113,14 @@ func newEngineWithOptions(options engineOptions, cfg config.APIConfig, logger *s
 	engine.GET("/health/ready", readyHandler(logger, check))
 
 	if authenticator != nil {
-		// The version check runs on the versioned group, so it precedes the CSRF guard and requireAuth; health routes stay outside it.
 		versioned := engine.Group("", apiVersion(), requireCSRFToken(logger, authenticator))
 		api := versioned.Group("/auth")
-		// Registration and login have no session yet, so their Origin header is the only pre-session safeguard.
 		api.POST("/users", requireOrigin(cfg.Auth.BaseURL), registerHandler(logger, authenticator))
 		api.POST("/sessions", requireOrigin(cfg.Auth.BaseURL), loginHandler(logger, authenticator))
 		api.DELETE("/sessions/current", logoutHandler(logger, authenticator))
 		api.GET("/users/me", requireAuth(authenticator), currentUserHandler())
 		api.GET("/csrf", requireAuth(authenticator), csrfTokenHandler(logger, authenticator))
 
-		// The document routes need every collaborator, so an engine built without them keeps its routes unmounted.
 		if repository != nil && jobs != nil && store != nil && summaryRepository != nil {
 			dependencies := documentDependencies{
 				repository:             repository,

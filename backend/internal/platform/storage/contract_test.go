@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// objectStorageContract runs the behaviour every ObjectStorage implementation must provide, against the fake in unit tests and against the real server in integration tests.
 func objectStorageContract(t *testing.T, store ObjectStorage) {
 	t.Helper()
 
@@ -26,7 +25,6 @@ func objectStorageContract(t *testing.T, store ObjectStorage) {
 		}
 		assertStoredObject(t, store, key, content)
 
-		// Overwriting the same key replaces the object instead of failing.
 		const replacement = "replacement content"
 		if err := store.Put(ctx, key, contentType, int64(len(replacement)), strings.NewReader(replacement)); err != nil {
 			t.Fatalf("Put() overwrite error = %v", err)
@@ -101,7 +99,6 @@ func objectStorageContract(t *testing.T, store ObjectStorage) {
 	})
 
 	t.Run("deletes an absent object", func(t *testing.T) {
-		// Idempotency: the object deleted by the previous subtest and a never-stored key must behave the same way.
 		for _, absent := range []string{key, "contract/never-stored.txt"} {
 			if err := store.Delete(ctx, absent); err != nil {
 				t.Errorf("Delete(%q) error = %v, want idempotent success", absent, err)
@@ -131,7 +128,6 @@ func objectStorageContract(t *testing.T, store ObjectStorage) {
 	})
 }
 
-// assertStoredObject verifies the store holds exactly want under key and that reading it back yields those bytes.
 func assertStoredObject(t *testing.T, store ObjectStorage, key string, want string) {
 	t.Helper()
 

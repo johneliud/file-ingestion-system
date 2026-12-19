@@ -14,17 +14,13 @@ import (
 )
 
 const (
-	// maxObjectKeyLength is the longest key the object store accepts.
 	maxObjectKeyLength = 1024
 
-	// maxPartSize bounds the memory the SDK holds per part: the SDK would otherwise default to roughly 537 MiB for an upload of unknown size.
 	maxPartSize int64 = 16 * 1024 * 1024
 
-	// minPartSize is the smallest part the store accepts for any part but the last one.
 	minPartSize int64 = 5 * 1024 * 1024
 )
 
-// MinioStore is an ObjectStorage implementation backed by an S3-compatible MinIO server.
 type MinioStore struct {
 	client         *minio.Client
 	bucket         string
@@ -83,11 +79,9 @@ func (s *MinioStore) Put(ctx context.Context, key string, contentType string, si
 		return fmt.Errorf("object of %d bytes exceeds the configured limit of %d bytes: %w", size, s.maxUploadBytes, ErrObjectTooLarge)
 	}
 
-	// The limited reader is what aborts a stream that did not declare its length: when it fails, the SDK aborts the multipart upload and no object is left in the bucket.
 	_, err := s.client.PutObject(ctx, s.bucket, key, newLimitedReader(reader, s.maxUploadBytes), size, minio.PutObjectOptions{
-		ContentType: contentType,
-		PartSize:    uint64(s.partSize),
-		// A content MD5 would force the SDK to buffer the whole object to compute the digest.
+		ContentType:    contentType,
+		PartSize:       uint64(s.partSize),
 		SendContentMd5: false,
 	})
 	if err != nil {
@@ -114,7 +108,6 @@ func (s *MinioStore) Get(ctx context.Context, key string) (io.ReadCloser, error)
 		return nil, fmt.Errorf("get object: %w", err)
 	}
 
-	// The object can be removed between this call and the first read, so the reader keeps translating a missing object into ErrObjectNotFound.
 	return &objectReader{object: object}, nil
 }
 
@@ -150,7 +143,6 @@ func (s *MinioStore) Exists(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
-// objectReader adapts the SDK's object type to the io.ReadCloser the interface returns, so callers never see a MinIO type.
 type objectReader struct {
 	object *minio.Object
 }
@@ -175,7 +167,6 @@ func (r *objectReader) Close() error {
 	return nil
 }
 
-// uploadPartSize derives the part size from the configured upload limit, so a small limit never asks for a part buffer larger than the object it is allowed to be.
 func uploadPartSize(maxUploadBytes int64) int64 {
 	switch {
 	case maxUploadBytes <= minPartSize:
@@ -187,7 +178,6 @@ func uploadPartSize(maxUploadBytes int64) int64 {
 	}
 }
 
-// validateObjectKey rejects keys that cannot name an object in the store.
 func validateObjectKey(key string) error {
 	if strings.TrimSpace(key) == "" {
 		return errors.New("object key is required")
@@ -199,7 +189,6 @@ func validateObjectKey(key string) error {
 	return nil
 }
 
-// isObjectMissing reports whether err is the object store's "no such key" answer.
 func isObjectMissing(err error) bool {
 	if err == nil {
 		return false

@@ -3,7 +3,6 @@ import { Router, RouterLink, RouterLinkActive } from '@angular/router';
 
 import { AuthService } from '../auth/auth.service';
 
-/** Dashboard navigation rail; icons only below the sm breakpoint, labels beside them from sm up. */
 @Component({
   selector: 'app-sidebar',
   imports: [RouterLink, RouterLinkActive],

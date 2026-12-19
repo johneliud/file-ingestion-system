@@ -15,14 +15,11 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarization"
 )
 
-// validSummaryJSON is a provider answer that satisfies the structured summary contract.
 const validSummaryJSON = `{"overview":"overview","key_points":["point"],"important_findings":["finding"],` +
 	`"conclusions":["conclusion"],"notable_details":["detail"]}`
 
-// maxSummaryEntries mirrors the per-array entry bound the summary repository validates under.
 const maxSummaryEntries = 100
 
-// wantSummary is the normalized form of validSummaryJSON.
 var wantSummary = summaries.StructuredSummary{
 	Overview:          "overview",
 	KeyPoints:         []string{"point"},
@@ -90,7 +87,6 @@ func TestSectionInputBudgetReservesThePromptOutputAndMargin(t *testing.T) {
 		t.Errorf("sectionInputBudget(175, 100, 50, 25) = %d, want 0 once the reserves exceed the budget", got)
 	}
 
-	// At the boundary the content is one section, and one estimated token more forces a split.
 	within, err := splitSections([]Chunk{chunk(1, nil, strings.Repeat("a", 413)), chunk(2, nil, strings.Repeat("b", 412))},
 		825, 1, DefaultMaxSections)
 	if err != nil {
@@ -151,7 +147,6 @@ func TestSplitSectionsKeepsChunkOrderAndNeverDropsContent(t *testing.T) {
 }
 
 func TestSplitSectionsBreaksAtAPageBoundaryItAlreadyReaches(t *testing.T) {
-	// The budget stops after two chunks, which is the boundary between page one and page two.
 	sections, err := splitSections(pagedChunksOfLength(8, 1, 1, 2, 2, 2), 25, 1, DefaultMaxSections)
 	if err != nil {
 		t.Fatalf("splitSections() error = %v", err)
@@ -162,7 +157,6 @@ func TestSplitSectionsBreaksAtAPageBoundaryItAlreadyReaches(t *testing.T) {
 }
 
 func TestSplitSectionsMovesABreakInsideAPageBackToThePage(t *testing.T) {
-	// The budget stops inside page two, so page two travels whole instead of being cut in half.
 	sections, err := splitSections(pagedChunksOfLength(8, 1, 2, 2, 2), 25, 1, DefaultMaxSections)
 	if err != nil {
 		t.Fatalf("splitSections() error = %v", err)
@@ -393,7 +387,6 @@ func TestSummarizeRestartsWhenTheStoredSectionsDoNotBackThePlan(t *testing.T) {
 }
 
 func TestSummarizeRejectsInvalidProviderOutput(t *testing.T) {
-	// One entry past the per-field bound, which normalization counts after deduplication.
 	overLimit := make([]string, 0, maxSummaryEntries+1)
 	for index := 1; index <= maxSummaryEntries+1; index++ {
 		overLimit = append(overLimit, fmt.Sprintf("point-%d", index))
@@ -610,7 +603,6 @@ func TestSummarizeFailsContentBeyondTheMaximumSectionsWithoutAProviderCall(t *te
 }
 
 func TestSummarizeFailsAnOversizedChunkBeforeTheProviderCall(t *testing.T) {
-	// The budget leaves 825 usable input tokens at one character per token, which a 2000-character chunk cannot fit on any path.
 	for name, chunks := range map[string][]Chunk{
 		"a lone oversized chunk": {chunk(1, page(1), strings.Repeat("x", 2000))},
 		"an oversized chunk beside a small one": {
@@ -640,7 +632,6 @@ func TestSummarizeFailsAnOversizedChunkBeforeTheProviderCall(t *testing.T) {
 }
 
 func TestSummarizeRunsContentThatFillsTheUsableInputBudget(t *testing.T) {
-	// The budget leaves 825 usable input tokens at one character per token, so the boundary content travels whole and one character more fails pre-flight.
 	fitting := strings.Repeat("x", 825)
 	provider := &fakeProvider{script: []scriptedCall{{result: providerResult(validSummaryJSON, nil)}}}
 	store := &fakeRunStore{}
@@ -747,7 +738,6 @@ func TestNewEngineAppliesTheNamedDefaults(t *testing.T) {
 	}
 }
 
-// testConfig bounds one attempt with one character per token, which keeps the budget arithmetic legible.
 func testConfig() Config {
 	return Config{
 		MaxInputTokens:      1000,
@@ -761,7 +751,6 @@ func testConfig() Config {
 	}
 }
 
-// newTestEngine builds an engine over the fake collaborators, failing the test when the configuration is refused.
 func newTestEngine(t *testing.T, provider summarization.Provider, runs RunStore, config Config) *Engine {
 	t.Helper()
 
@@ -773,7 +762,6 @@ func newTestEngine(t *testing.T, provider summarization.Provider, runs RunStore,
 	return engine
 }
 
-// testRequest is the identity of one attempt, with chunks for its content.
 func testRequest(chunks ...Chunk) Request {
 	return Request{
 		DocumentID:      uuid.MustParse("11111111-1111-1111-1111-111111111111"),
@@ -783,17 +771,14 @@ func testRequest(chunks ...Chunk) Request {
 	}
 }
 
-// chunk builds one chunk of text, numbered from one and naming its page when it has one.
 func chunk(index int, page *int, text string) Chunk {
 	return Chunk{Index: index, PageNumber: page, Text: text}
 }
 
-// page returns the page number of a chunk from a paged format.
 func page(number int) *int {
 	return &number
 }
 
-// pagedChunksOfLength builds one chunk per page, each holding the given number of characters.
 func pagedChunksOfLength(length int, pages ...int) []Chunk {
 	chunks := make([]Chunk, 0, len(pages))
 	for position, number := range pages {
@@ -803,7 +788,6 @@ func pagedChunksOfLength(length int, pages ...int) []Chunk {
 	return chunks
 }
 
-// sectionedProvider scripts one provider answer per section and one for the combination.
 func sectionedProvider() *fakeProvider {
 	return &fakeProvider{script: []scriptedCall{
 		{result: providerResult("note one", nil)},
@@ -813,7 +797,6 @@ func sectionedProvider() *fakeProvider {
 	}}
 }
 
-// providerResult is one normalized provider answer.
 func providerResult(text string, counts []*int32) summarization.Result {
 	result := summarization.Result{Text: text, Model: "test-model"}
 	if len(counts) == 3 {
@@ -823,7 +806,6 @@ func providerResult(text string, counts []*int32) summarization.Result {
 	return result
 }
 
-// tokenCounts returns the token counts of one provider answer, where nil records a count the provider did not report.
 func tokenCounts(values ...int32) []*int32 {
 	if len(values) == 0 {
 		return nil
@@ -838,12 +820,10 @@ func tokenCounts(values ...int32) []*int32 {
 	return counts
 }
 
-// tokenCount returns the one pointer a token count travels in.
 func tokenCount(value int32) *int32 {
 	return &value
 }
 
-// sectionTexts joins the section texts, which is the content the sections carry between them.
 func sectionTexts(sections []section) string {
 	texts := make([]string, 0, len(sections))
 	for _, current := range sections {
@@ -853,7 +833,6 @@ func sectionTexts(sections []section) string {
 	return strings.Join(texts, "\n\n")
 }
 
-// sectionIndices lists the chunk indices every section covers.
 func sectionIndices(sections []section) [][]int32 {
 	indices := make([][]int32, 0, len(sections))
 	for _, current := range sections {
@@ -863,7 +842,6 @@ func sectionIndices(sections []section) [][]int32 {
 	return indices
 }
 
-// assertPromptDelimitsText reports whether a prompt wraps the text it carries in the untrusted-data markers, in that order.
 func assertPromptDelimitsText(t *testing.T, prompt, text string) {
 	t.Helper()
 
@@ -877,18 +855,15 @@ func assertPromptDelimitsText(t *testing.T, prompt, text string) {
 	}
 }
 
-// storedSection is one section summary a previous attempt stored.
 func storedSection(index int, chunkIndices []int32, text string) summaries.SectionSummary {
 	return summaries.SectionSummary{SectionIndex: index, SourceChunkIndices: chunkIndices, SummaryText: text}
 }
 
-// scriptedCall is one outcome the fake provider answers with.
 type scriptedCall struct {
 	result summarization.Result
 	err    error
 }
 
-// fakeProvider answers the calls of one attempt from a script, recording every request it received.
 type fakeProvider struct {
 	script []scriptedCall
 	calls  []summarization.Request
@@ -904,7 +879,6 @@ func (f *fakeProvider) Summarize(_ context.Context, request summarization.Reques
 	return f.script[position].result, f.script[position].err
 }
 
-// fakeRunStore mirrors the run repository rules the engine relies on: one run per processing job, contiguous section indices, and a settled run that accepts no appends.
 type fakeRunStore struct {
 	run        *summaries.Run
 	sections   []summaries.SectionSummary
@@ -990,7 +964,6 @@ func (s *fakeRunStore) Restart(_ context.Context, params summaries.CreateRunPara
 	return s.run, nil
 }
 
-// newFakeRun is the stored run a job starts from.
 func newFakeRun(params summaries.CreateRunParams) *summaries.Run {
 	return &summaries.Run{
 		ID:                 uuid.New(),
@@ -1002,7 +975,6 @@ func newFakeRun(params summaries.CreateRunParams) *summaries.Run {
 	}
 }
 
-// seededRunStore is a store holding the run and sections a previous attempt left behind.
 func seededRunStore(t *testing.T, fingerprint string, sections ...summaries.SectionSummary) *fakeRunStore {
 	t.Helper()
 
@@ -1018,7 +990,6 @@ func seededRunStore(t *testing.T, fingerprint string, sections ...summaries.Sect
 		t.Fatalf("CreateOrLoad() error = %v", err)
 	}
 
-	// The sections are seeded as stored rows, because a gap or a misaligned coverage is a state the repository itself would never append.
 	for _, section := range sections {
 		section.RunID = run.ID
 		store.sections = append(store.sections, section)

@@ -33,7 +33,6 @@ func TestNew(t *testing.T) {
 	}
 }
 
-// buildApplicationDependencies holds the logger and the lazily-connected pool a startup build runs over; no statement ever reaches the pool because a refused build fails before one does.
 func buildApplicationDependencies(t *testing.T) *platformapp.Dependencies {
 	t.Helper()
 
@@ -53,7 +52,6 @@ func buildApplicationDependencies(t *testing.T) *platformapp.Dependencies {
 	return &platformapp.Dependencies{Logger: logger, Pool: pool}
 }
 
-// startupWorkerConfig is the configuration a valid worker startup carries, with the summarization settings the case replaces.
 func startupWorkerConfig() config.WorkerConfig {
 	return config.WorkerConfig{
 		Storage: config.StorageConfig{
@@ -153,7 +151,6 @@ func TestRunStopsAfterCancellation(t *testing.T) {
 		done <- app.Run(ctx)
 	}()
 
-	// The first pass reached the queue and got its answer, so the run loop is under way before the case shuts it down.
 	waitForClaims(t, f, 1)
 	cancel()
 
@@ -185,7 +182,6 @@ func TestRunProcessesEveryJobBeforeItStops(t *testing.T) {
 	}()
 
 	waitForClaims(t, f, queuedJobs)
-	// Every queued job settles before the cancellation, so the case cannot shut a job in flight down.
 	waitForCompletions(t, f, queuedJobs)
 	cancel()
 
@@ -235,7 +231,6 @@ func TestRunKeepsWorkingAfterAClaimFailure(t *testing.T) {
 		done <- app.Run(ctx)
 	}()
 
-	// The wait returns only once a pass observed the claim failure, so the case never shuts the worker down before the failure happened.
 	waitForClaimFailure(t, f, claimErr)
 	cancel()
 
@@ -273,7 +268,6 @@ func TestRunOnceRunsOneClaimedJobAndStopsThere(t *testing.T) {
 	if err := app.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce() error = %v", err)
 	}
-	// A second pass finds the queue empty, because the settled job left it.
 	if err := app.RunOnce(context.Background()); !errors.Is(err, jobs.ErrNoEligibleJob) {
 		t.Errorf("RunOnce() second error = %v, want jobs.ErrNoEligibleJob", err)
 	}
@@ -301,7 +295,6 @@ func TestRunOnceStopsBeforeAClaimWhenTheContextIsCancelled(t *testing.T) {
 	}
 }
 
-// application builds the application under test over the fakes, with a pool no statement ever reaches.
 func (f *fixture) application(t *testing.T, concurrency int) *Application {
 	t.Helper()
 
@@ -322,7 +315,6 @@ func (f *fixture) application(t *testing.T, concurrency int) *Application {
 	}
 }
 
-// waitForClaims waits until the queue answered the number of claims the case expects, so a wait cannot return before a pass received the answer a claim gave.
 func waitForClaims(t *testing.T, f *fixture, want int) {
 	t.Helper()
 
@@ -336,7 +328,6 @@ func waitForClaims(t *testing.T, f *fixture, want int) {
 	t.Fatalf("the queue answered %d claims, want at least %d", len(f.jobs.answeredClaims()), want)
 }
 
-// waitForCompletions waits until the pipeline settled the number of jobs the case expects, so a wait cannot return while a job is still in flight.
 func waitForCompletions(t *testing.T, f *fixture, want int) {
 	t.Helper()
 
@@ -351,7 +342,6 @@ func waitForCompletions(t *testing.T, f *fixture, want int) {
 		len(f.summarization.completions.recordedCompletions()), want)
 }
 
-// waitForClaimFailure waits until the queue answered a claim with the error the case configured, so a wait cannot return before a pass observed the claim failure.
 func waitForClaimFailure(t *testing.T, f *fixture, cause error) {
 	t.Helper()
 

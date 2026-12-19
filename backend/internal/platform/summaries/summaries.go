@@ -15,24 +15,19 @@ import (
 )
 
 var (
-	// ErrNotFound reports that the requesting user has no stored summary for the requested document.
 	ErrNotFound = errors.New("document summary not found")
 
-	// ErrDocumentNotFound reports that no document with the requested id belongs to the requesting user.
 	ErrDocumentNotFound = errors.New("document not found")
 )
 
-// maxProviderLength and maxModelLength mirror the VARCHAR widths of provider and model, and maxEntriesPerField is the per-array limit.
 const (
 	maxProviderLength  = 64
 	maxModelLength     = 128
 	maxEntriesPerField = 100
 
-	// StatusCompleted is the only status a summary row holds for a validated result, because a failed regeneration never overwrites a stored summary.
 	StatusCompleted = "completed"
 )
 
-// StructuredSummary is the validated summary payload stored as JSONB, with every field present.
 type StructuredSummary struct {
 	Overview          string   `json:"overview"`
 	KeyPoints         []string `json:"key_points"`
@@ -41,7 +36,6 @@ type StructuredSummary struct {
 	NotableDetails    []string `json:"notable_details"`
 }
 
-// Summary is one stored document_summaries row, the current summary of a document.
 type Summary struct {
 	DocumentID           uuid.UUID
 	Summary              StructuredSummary
@@ -57,7 +51,6 @@ type Summary struct {
 	UpdatedAt            time.Time
 }
 
-// SaveParams carries a completed summarization result for one document, before validation and normalization.
 type SaveParams struct {
 	Summary              StructuredSummary
 	Provider             string
@@ -69,7 +62,6 @@ type SaveParams struct {
 	Status               string
 }
 
-// Repository reads and writes document summaries, and every statement it issues binds its values as parameters.
 type Repository struct {
 	pool *pgxpool.Pool
 }
@@ -85,7 +77,6 @@ func NewRepository(pool *pgxpool.Pool) (*Repository, error) {
 
 // Save stores a completed summary for a document, replacing the current row in one upsert so a save is never partial.
 func (r *Repository) Save(ctx context.Context, userID, documentID uuid.UUID, params SaveParams) error {
-	// The guards and the validation answer before the transaction opens, so a rejected call never reaches a nil or unreachable pool.
 	validated, summaryJSON, err := prepareSave(userID, documentID, params)
 	if err != nil {
 		return err
@@ -106,7 +97,6 @@ func (r *Repository) SaveInTx(ctx context.Context, tx pgx.Tx, userID, documentID
 	return r.saveSummary(ctx, tx, userID, documentID, validated, summaryJSON)
 }
 
-// prepareSave validates one save and encodes its normalized summary, so both entry points refuse a bad result before any statement runs.
 func prepareSave(userID, documentID uuid.UUID, params SaveParams) (SaveParams, []byte, error) {
 	if userID == uuid.Nil {
 		return SaveParams{}, nil, errors.New("save summary: user id is required")
@@ -120,7 +110,6 @@ func prepareSave(userID, documentID uuid.UUID, params SaveParams) (SaveParams, [
 		return SaveParams{}, nil, fmt.Errorf("save summary for document %s: %w", documentID, err)
 	}
 
-	// Marshaling the normalized summary keeps every array present, because a nil slice would encode as JSON null.
 	summaryJSON, err := json.Marshal(validated.Summary)
 	if err != nil {
 		return SaveParams{}, nil, fmt.Errorf("encode summary of document %s: %w", documentID, err)
@@ -129,7 +118,6 @@ func prepareSave(userID, documentID uuid.UUID, params SaveParams) (SaveParams, [
 	return validated, summaryJSON, nil
 }
 
-// saveSummary writes one validated summary inside the caller's transaction.
 func (r *Repository) saveSummary(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -137,7 +125,6 @@ func (r *Repository) saveSummary(
 	validated SaveParams,
 	summaryJSON []byte,
 ) error {
-	// Ownership is confirmed before the upsert, so a save for another user's document never overwrites its summary.
 	const ownerQuery = `SELECT 1 FROM documents WHERE id = $1 AND user_id = $2`
 	var owned int
 	if err := tx.QueryRow(ctx, ownerQuery, documentID, userID).Scan(&owned); err != nil {
@@ -205,7 +192,6 @@ func (r *Repository) Read(ctx context.Context, userID, documentID uuid.UUID) (*S
 		return nil, fmt.Errorf("decode summary of document %s: %w", documentID, err)
 	}
 
-	// A row written outside Save can hold a summary Save would reject, so the stored payload is re-validated before it is returned.
 	normalized, err := summary.Summary.Normalize()
 	if err != nil {
 		return nil, fmt.Errorf("validate stored summary of document %s: %w", documentID, err)
@@ -248,7 +234,6 @@ func (s StructuredSummary) Normalize() (StructuredSummary, error) {
 	}, nil
 }
 
-// normalizeEntries trims one summary array, drops blank and duplicate entries, and keeps the result non-nil so it encodes as a present array.
 func normalizeEntries(entries []string, field string) ([]string, error) {
 	if entries == nil {
 		return nil, fmt.Errorf("summary %s is required", field)
@@ -274,9 +259,7 @@ func normalizeEntries(entries []string, field string) ([]string, error) {
 	return normalized, nil
 }
 
-// validateSaveParams rejects a result the summary row cannot hold, returning the normalized values to persist.
 func validateSaveParams(params SaveParams) (SaveParams, error) {
-	// Only a completed result may overwrite, so a failed regeneration can never replace a stored summary.
 	if params.Status != StatusCompleted {
 		return SaveParams{}, fmt.Errorf("summary status %q is not completed", params.Status)
 	}
@@ -319,7 +302,6 @@ func validateSaveParams(params SaveParams) (SaveParams, error) {
 	return params, nil
 }
 
-// validateTokenCount rejects a negative token count, which the nullable columns reserve NULL to express as unknown.
 func validateTokenCount(name string, tokens *int32) error {
 	if tokens != nil && *tokens < 0 {
 		return fmt.Errorf("%s must not be negative", name)

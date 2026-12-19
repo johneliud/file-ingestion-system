@@ -12,7 +12,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 )
 
-// memoryObjectStorage is an in-memory ObjectStorage that records the largest buffer any pass asked for, which is what shows verification reads a stored object in bounded chunks.
 type memoryObjectStorage struct {
 	objects  map[string][]byte
 	maxRead  int
@@ -23,7 +22,6 @@ func newMemoryObjectStorage() *memoryObjectStorage {
 	return &memoryObjectStorage{objects: make(map[string][]byte)}
 }
 
-// storeObject keeps the content under the key an upload would have used.
 func (m *memoryObjectStorage) storeObject(t *testing.T, key string, content []byte) {
 	t.Helper()
 
@@ -47,7 +45,6 @@ func (m *memoryObjectStorage) Get(_ context.Context, key string) (io.ReadCloser,
 
 	content, ok := m.objects[key]
 	if !ok {
-		// The real store reports an absent object on the first read rather than from Get, so the fake follows the same contract.
 		return io.NopCloser(failingReader{err: fmt.Errorf("get object: %w", storage.ErrObjectNotFound)}), nil
 	}
 
@@ -66,7 +63,6 @@ func (m *memoryObjectStorage) Exists(_ context.Context, key string) (bool, error
 	return ok, nil
 }
 
-// recordingReadCloser records the largest buffer a caller asked for while it reads a stored object.
 type recordingReadCloser struct {
 	reader *bytes.Reader
 	store  *memoryObjectStorage
@@ -84,7 +80,6 @@ func (r *recordingReadCloser) Close() error {
 	return nil
 }
 
-// failingStorage fails the first read the way a store reports a missing object, so verification surfaces a store failure rather than a validation failure.
 type failingStorage struct {
 	err error
 }
@@ -105,7 +100,6 @@ func (f *failingStorage) Exists(context.Context, string) (bool, error) {
 	return false, nil
 }
 
-// failingReader fails every read with the same error, the way a store surfaces a missing object lazily.
 type failingReader struct {
 	err error
 }
@@ -217,7 +211,6 @@ func TestVerifyStoredEnforcesTheStoredSizeBoundary(t *testing.T) {
 }
 
 func TestVerifyStoredHandlesContentThatSpansSeveralChunks(t *testing.T) {
-	// The trailer search holds state across chunk boundaries, so the marker may be split by the tail window.
 	oversizedPDF := pdfWithSize(t, streamChunkBytes*3)
 	store := newMemoryObjectStorage()
 	const key = "documents/large.pdf"

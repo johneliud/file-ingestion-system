@@ -8,20 +8,14 @@ import { DocumentsService } from './documents.service';
 import { DocumentMetadata, isDocumentError, parseDocumentEvent } from './documents.models';
 import { EventStreamFailure, StreamEvent, readEventStream } from './documents-events-stream';
 
-/** Backend route of the authenticated document event stream; the version travels in the header. */
 const EVENTS_PATH = '/documents/events';
 const API_VERSION_HEADER = 'API-Version';
 const API_VERSION_VALUE = '1';
-/** First reconnect wait; every later failed attempt doubles it. */
 const RECONNECT_BASE_DELAY_MS = 1000;
-/** Bound of the reconnect wait, so a stream that never comes back cannot hammer the server. */
 const RECONNECT_MAX_DELAY_MS = 30000;
-/** Consecutive failed connection attempts after which the client falls back to bounded polling. */
 const POLLING_FALLBACK_AFTER_FAILURES = 3;
-/** Bounded cadence of the authoritative reads the fallback runs. */
 const POLLING_INTERVAL_MS = 5000;
 
-/** What the shared live update client is doing, so views can show it without owning the lifecycle. */
 export type LiveUpdateStatus = 'idle' | 'connecting' | 'live' | 'polling';
 
 export const LIVE_STATUS_LABELS: Readonly<Record<LiveUpdateStatus, string>> = {
@@ -51,7 +45,6 @@ export class DocumentsLiveService {
 
   private readonly status = signal<LiveUpdateStatus>('idle');
 
-  /** Connection state of the shared client; views render it, they never drive it. */
   readonly liveStatus = this.status.asReadonly();
 
   private running = false;
@@ -85,7 +78,6 @@ export class DocumentsLiveService {
     this.baselineRecorded = false;
   }
 
-  /** Abandons the connection without forgetting what was already announced. */
   private release(): void {
     this.running = false;
     this.paused = false;
@@ -142,7 +134,6 @@ export class DocumentsLiveService {
     await this.reconcile();
   }
 
-  /** Reads the authoritative list, because a reconnect may have missed events. */
   private async reconcile(): Promise<void> {
     if (!this.running) {
       return;
@@ -151,14 +142,12 @@ export class DocumentsLiveService {
       await firstValueFrom(this.documents.refresh());
       this.reportChanges();
     } catch (error: unknown) {
-      // A failed read keeps the last known state, and the events that follow still apply on top of it.
       if (needsSessionEnd(error)) {
         throw error;
       }
     }
   }
 
-  /** The first authoritative read is the baseline, so only a later transition is announced. */
   private reportChanges(): void {
     if (!this.baselineRecorded) {
       this.baselineRecorded = true;
@@ -192,7 +181,6 @@ export class DocumentsLiveService {
     this.reportChanges();
   }
 
-  /** Announces a processing outcome once per document through the shared notification region. */
   private announce(document: DocumentMetadata, outcome: ProcessingOutcome): void {
     const filename = document.original_filename;
     switch (outcome) {
@@ -212,7 +200,6 @@ export class DocumentsLiveService {
     if (!this.running) {
       return;
     }
-    // The view keeps saying the client is reconnecting while it waits, because the stream is gone.
     this.status.set('connecting');
     this.attempts += 1;
     if (this.attempts >= POLLING_FALLBACK_AFTER_FAILURES) {
@@ -253,18 +240,14 @@ export class DocumentsLiveService {
     }
   }
 
-  /** The stream lost its session, so the shared session handling runs and the client stops. */
   private async endSession(): Promise<void> {
     this.stop();
-    // A refused read already ran the shared session handling, and a revalidation still running
-    // answers the same question, so neither is duplicated here.
     if (this.auth.currentUser() === null || this.auth.authStatus() === 'loading') {
       return;
     }
     await firstValueFrom(this.auth.revalidate());
   }
 
-  /** A hidden tab has nothing to show, so the connection is released until the tab returns. */
   private releaseWhileHidden(): void {
     if (typeof document === 'undefined') {
       return;
@@ -282,10 +265,6 @@ export class DocumentsLiveService {
     );
   }
 
-  /**
-   * The announcements of the paused session stay remembered, so the read the return opens with
-   * still reports what changed while the tab was hidden instead of absorbing it silently.
-   */
   private pause(): void {
     if (!this.running) {
       return;
@@ -320,7 +299,6 @@ function processingOutcome(document: DocumentMetadata): ProcessingOutcome | null
   return null;
 }
 
-/** A refused stream and a refused read both mean the session is over. */
 function needsSessionEnd(error: unknown): boolean {
   if (isDocumentError(error)) {
     return error.kind === 'session-expired';

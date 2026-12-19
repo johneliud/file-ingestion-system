@@ -22,7 +22,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// integrationMigrationsDir is the repository migrations directory, relative to this package.
 const integrationMigrationsDir = "../../../migrations"
 
 func TestIntegrationSessionTokenStoredAsHash(t *testing.T) {
@@ -72,7 +71,6 @@ func TestIntegrationSessionStoreAcceptsLimenFieldPayload(t *testing.T) {
 	token := "payload-session-token-" + uuid.NewString()
 	now := time.Now()
 
-	// Limen's session-creation payload shape; metadata has no column and must be ignored.
 	err := store.Set(context.Background(), map[limen.SchemaField]any{
 		limen.SessionSchemaTokenField:      token,
 		limen.SessionSchemaUserIDField:     userID,
@@ -125,7 +123,6 @@ func TestIntegrationSessionStoreUpsertKeepsCSRFHash(t *testing.T) {
 		t.Fatalf("IssueCSRFToken() error = %v", err)
 	}
 
-	// An activity write must not replace the issued CSRF token.
 	session.LastAccess = now.Add(time.Minute)
 	if err := store.Set(context.Background(), session); err != nil {
 		t.Fatalf("Set() update error = %v", err)
@@ -307,7 +304,6 @@ func TestIntegrationInactiveSessionIsRejected(t *testing.T) {
 	token := "inactive-session-token-" + uuid.NewString()
 
 	now := time.Now()
-	// Absolute expiry is still in the future, but the session has been idle past the inactivity timeout.
 	seedSession(t, pool, userID, token, now.Add(-sessionIdleTimeout-time.Hour), now.Add(sessionDuration), now.Add(-sessionIdleTimeout-time.Minute))
 
 	if _, err := authenticator.GetSession(sessionRequest(token)); err == nil {
@@ -323,7 +319,6 @@ func TestIntegrationLastSeenUpdatedAfterActivityInterval(t *testing.T) {
 	t.Run("within the activity interval", func(t *testing.T) {
 		token := "recent-session-token-" + uuid.NewString()
 		now := time.Now()
-		// PostgreSQL stores microseconds, so the expectation is truncated too.
 		lastSeen := now.Add(-time.Minute).Truncate(time.Microsecond)
 		seedSession(t, pool, userID, token, now, now.Add(sessionDuration), lastSeen)
 
@@ -463,7 +458,6 @@ func TestIntegrationCSRFTokenRejectedForInactiveSessions(t *testing.T) {
 	})
 }
 
-// newIntegrationPool returns a pool against the test database with migrations applied and the test tables emptied.
 func newIntegrationPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -587,7 +581,6 @@ func readLastSeen(t *testing.T, pool *pgxpool.Pool, tokenHash string) time.Time 
 	return lastSeen
 }
 
-// sessionRequest builds a request carrying a signed session cookie (raw token . base64 raw URL HMAC-SHA256 signature).
 func sessionRequest(rawToken string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
 	request.AddCookie(&http.Cookie{

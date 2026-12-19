@@ -43,7 +43,6 @@ const COMPLETED: DocumentMetadata = {
   updated_at: '2026-12-17T10:05:00Z',
 };
 
-/** One stream attempt the test feeds by hand; nothing real is connected. */
 interface StreamAttempt {
   readonly signal: AbortSignal;
   push(chunk: string): void;
@@ -52,11 +51,8 @@ interface StreamAttempt {
 
 interface FetchDouble {
   readonly attempts: readonly StreamAttempt[];
-  /** Every connection the client attempted, including the ones that never opened. */
   connections(): number;
-  /** Makes every later attempt fail the way an unreachable server does. */
   breakConnection(): void;
-  /** Lets the client connect again, the way a server that came back does. */
   restoreConnection(): void;
 }
 
@@ -85,7 +81,6 @@ function installFetch(): FetchDouble {
         controller.close();
       },
     });
-    // A real request stops answering once its signal aborts, so the double behaves the same way.
     init.signal.addEventListener('abort', () => {
       controller.error(new DOMException('The stream was aborted.', 'AbortError'));
     });
@@ -116,7 +111,6 @@ function installFetch(): FetchDouble {
   };
 }
 
-/** Drains the microtasks the stream and the reconcile chain run on. */
 async function settle(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);
   for (let turn = 0; turn < 10; turn += 1) {
@@ -169,7 +163,6 @@ describe('DocumentsLiveService', () => {
     await revalidation;
   }
 
-  /** Starts the client and settles the authoritative read the connection opens with. */
   async function startWithList(list: readonly DocumentMetadata[]): Promise<void> {
     service.start();
     await settle();
@@ -182,7 +175,6 @@ describe('DocumentsLiveService', () => {
     await settle();
   }
 
-  /** Answers every authoritative read the fallback and the reconnects issued. */
   async function flushPendingReads(list: readonly DocumentMetadata[] = [PENDING]): Promise<void> {
     for (const request of httpMock.match('/documents')) {
       request.flush({ documents: list });
@@ -204,7 +196,6 @@ describe('DocumentsLiveService', () => {
     const attempt = fetchDouble.attempts[0];
     expect(attempt).toBeDefined();
     expect(fetchDouble.attempts).toHaveLength(1);
-    // The authoritative read is still in flight, so nothing is applied before it answers.
     expect(documents.documents()).toEqual([]);
     expect(service.liveStatus()).toBe('live');
 
@@ -331,7 +322,6 @@ describe('DocumentsLiveService', () => {
     await advance(1);
     expect(fetchDouble.connections()).toBe(6);
 
-    // The wait keeps growing, but never past the bound.
     await advance(29999);
     expect(fetchDouble.connections()).toBe(6);
     await advance(1);
@@ -349,7 +339,6 @@ describe('DocumentsLiveService', () => {
     expect(fetchDouble.connections()).toBe(4);
     expect(service.liveStatus()).toBe('polling');
 
-    // The fallback reads authoritative state on a bounded cadence instead of hammering the server.
     await advance(4999);
     await flushPendingReads();
     expect(documents.documents()).toEqual([PENDING]);

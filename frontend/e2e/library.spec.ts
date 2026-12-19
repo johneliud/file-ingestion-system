@@ -51,7 +51,6 @@ for (const viewport of [
         buffer: PDF_BUFFER,
       });
       await page.getByRole('button', { name: 'Upload PDF' }).click();
-      // The live update status line is a second status region, so the notice is read from its own.
       await expect(page.locator('app-notifications').getByRole('status')).toContainText(
         'uploaded successfully',
       );
@@ -83,7 +82,6 @@ for (const viewport of [
       await page.getByRole('link', { name: 'View details for issue-094.pdf' }).click();
       await expect(page.getByRole('heading', { name: 'Document details' })).toBeFocused();
       await expect(page.getByText('issue-094.pdf').first()).toBeVisible();
-      // With no worker running in e2e, the uploaded PDF stays pending, so details state that plainly.
       await expect(
         page.getByText('A summary will appear once processing completes.'),
       ).toBeVisible();

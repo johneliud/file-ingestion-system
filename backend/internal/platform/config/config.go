@@ -52,24 +52,20 @@ const (
 	defaultStorageUploadStaleAfter = 10 * time.Minute
 )
 
-// DatabaseConfig holds the database connection settings shared by the API and the worker.
 type DatabaseConfig struct {
 	URL string
 }
 
-// LogConfig holds the logging level and output format shared by the API and the worker.
 type LogConfig struct {
 	Level  string
 	Format string
 }
 
-// AuthConfig holds the API authentication secret and public base URL.
 type AuthConfig struct {
 	Secret  string
 	BaseURL string
 }
 
-// StorageConfig holds the S3-compatible object storage settings used to store uploaded documents.
 type StorageConfig struct {
 	Endpoint         string
 	AccessKey        string
@@ -80,7 +76,6 @@ type StorageConfig struct {
 	UploadStaleAfter time.Duration
 }
 
-// SharedConfig holds the configuration both the API and the worker load independently.
 type SharedConfig struct {
 	Environment string
 	Database    DatabaseConfig
@@ -88,7 +83,6 @@ type SharedConfig struct {
 	Jobs        JobsConfig
 }
 
-// APIConfig is the fully validated configuration the API process loads at startup.
 type APIConfig struct {
 	Shared            SharedConfig
 	Auth              AuthConfig
@@ -105,7 +99,6 @@ func (c APIConfig) Address() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 }
 
-// WorkerConfig is the fully validated configuration the worker process loads at startup.
 type WorkerConfig struct {
 	Shared        SharedConfig
 	Storage       StorageConfig
@@ -229,7 +222,6 @@ func loadAuthConfig() (AuthConfig, error) {
 	return AuthConfig{Secret: secret, BaseURL: baseURL}, nil
 }
 
-// loadStorageConfig loads the object storage configuration, which both processes need: the API stores uploads with it and the worker extracts from the stored objects.
 func loadStorageConfig() (StorageConfig, error) {
 	endpoint, err := loadStorageEndpoint()
 	if err != nil {
@@ -304,7 +296,6 @@ func loadStorageEndpoint() (string, error) {
 	return endpoint, nil
 }
 
-// loadStorageCredential reads a storage credential.
 func loadStorageCredential(variable string) (string, error) {
 	value, ok := os.LookupEnv(variable)
 	if !ok {
@@ -399,13 +390,11 @@ func loadWorker(envFile string) (WorkerConfig, error) {
 		return WorkerConfig{}, err
 	}
 
-	// Extraction reads the stored object, so the worker process cannot start without the storage configuration.
 	storageConfig, err := loadStorageConfig()
 	if err != nil {
 		return WorkerConfig{}, err
 	}
 
-	// Summarization reads no stored object, but a worker without a provider cannot complete the documents it extracts.
 	summarizationConfig, err := LoadOpenRouterConfig()
 	if err != nil {
 		return WorkerConfig{}, err

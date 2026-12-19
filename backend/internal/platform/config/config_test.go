@@ -811,7 +811,6 @@ func setRequiredStorage(t *testing.T) {
 	t.Setenv(storageBucketVariable, testStorageBucket)
 }
 
-// setRequiredSummarization supplies the provider credentials the worker process cannot start without.
 func setRequiredSummarization(t *testing.T) {
 	t.Helper()
 	t.Setenv(openRouterAPIKeyVariable, testOpenRouterAPIKey)

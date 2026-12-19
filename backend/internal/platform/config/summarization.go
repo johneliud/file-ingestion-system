@@ -23,7 +23,6 @@ const (
 	defaultOpenRouterMaxOutputTokens = 2048
 )
 
-// OpenRouterConfig holds the OpenRouter settings the summarization provider needs; the API key is a secret that never reaches logs.
 type OpenRouterConfig struct {
 	APIKey          string
 	BaseURL         string
@@ -78,7 +77,6 @@ func LoadOpenRouterConfig() (OpenRouterConfig, error) {
 	}, nil
 }
 
-// loadOpenRouterCredential reads a required credential; the message never carries the value, so the secret stays out of startup errors.
 func loadOpenRouterCredential(variable string) (string, error) {
 	value, ok := os.LookupEnv(variable)
 	if !ok {

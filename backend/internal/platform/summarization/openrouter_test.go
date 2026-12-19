@@ -32,7 +32,6 @@ func testConfig(baseURL string) config.OpenRouterConfig {
 	}
 }
 
-// capturedRequest is what the fake OpenRouter server records of one call.
 type capturedRequest struct {
 	Model          string          `json:"model"`
 	MaxTokens      int             `json:"max_tokens"`
@@ -387,7 +386,6 @@ func TestOpenRouterProviderHonorsContextCancellation(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("Summarize() ran for %s after cancellation, want it to stop immediately", elapsed)
 	}
-	// A canceled context means the caller is gone, so the failure is not one a retry can resolve.
 	if IsRetryable(err) {
 		t.Errorf("error = %v, want permanent, not retryable", err)
 	}
@@ -486,7 +484,6 @@ func TestOpenRouterProviderValidatesTheRequestBudgets(t *testing.T) {
 }
 
 func TestOpenRouterProviderClassifiesMidBodyTransportFailures(t *testing.T) {
-	// The provider answers a partial body and then stops, so the failure happens while the client reads.
 	stall := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -548,7 +545,6 @@ func TestOpenRouterProviderClassifiesMidBodyTransportFailures(t *testing.T) {
 	})
 }
 
-// providerExcerpt pulls the sanitized provider message out of the wrapped status error.
 func providerExcerpt(t *testing.T, message string) string {
 	t.Helper()
 
@@ -562,7 +558,6 @@ func providerExcerpt(t *testing.T, message string) string {
 }
 
 func TestOpenRouterProviderSanitizesTheProviderErrorMessage(t *testing.T) {
-	// The message runs past maxErrorMessageChars, so the length assertion below can fail when truncation stops.
 	noisy := "\x1b[31mrate limited\nsecond\tline\x00 " + strings.Repeat("x", 400)
 	encoded, err := json.Marshal(noisy)
 	if err != nil {
@@ -589,7 +584,6 @@ func TestOpenRouterProviderSanitizesTheProviderErrorMessage(t *testing.T) {
 	if strings.ContainsAny(message, "\x1b\n\t\r\x00") {
 		t.Errorf("error = %q, want provider control characters stripped", message)
 	}
-	// The cap is spelled out instead of read from maxErrorMessageChars, so raising the provider bound must fail this test.
 	excerpt := providerExcerpt(t, message)
 	if got := utf8.RuneCountInString(excerpt); got > 200+len("...") {
 		t.Errorf("provider excerpt = %d characters (%q), want at most 200 plus the ellipsis", got, excerpt)

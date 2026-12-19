@@ -55,7 +55,6 @@ describe('AppSidebar', () => {
     await revalidation;
     await router.navigate(['/dashboard']);
     fixture.detectChanges();
-    // RouterLinkActive applies its classes and aria-current in a queued microtask.
     await new Promise((resolve) => setTimeout(resolve, 0));
     fixture.detectChanges();
   }

@@ -17,10 +17,8 @@ import (
 )
 
 const (
-	// integrationMigrationsDir is the repository migrations directory, relative to this package.
 	integrationMigrationsDir = "../../../migrations"
 
-	// storedDigest is a stand-in for the SHA-256 digest of a stored object.
 	storedDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
@@ -376,7 +374,6 @@ func TestMarkExtractingMovesTheDocumentIntoTheExtractionStage(t *testing.T) {
 		t.Errorf("stored lifecycles = (%q, %q), want (uploaded, extracting)", upload, processing)
 	}
 
-	// An attempt that already reached the extraction stage re-enters it, because summarisation has not run yet.
 	applied, err = repository.MarkExtracting(ctx, userID, document.ID)
 	if err != nil {
 		t.Fatalf("MarkExtracting() repeated error = %v", err)
@@ -394,7 +391,6 @@ func TestMarkExtractingLeavesAnUploadThatHasNotSettled(t *testing.T) {
 	repository := newTestRepository(t, pool)
 	userID := seedUser(t, pool, "still-uploading@example.com")
 	ctx := context.Background()
-	// A reserved upload has no stored object yet, so it stays on the pending placeholder.
 	document := reserveTestDocument(t, repository, userID, "still-uploading.pdf")
 
 	if applied, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil || applied {
@@ -463,7 +459,6 @@ func TestMarkExtractingScopesTheTransitionToTheOwner(t *testing.T) {
 }
 
 func TestMarkExtractingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
-	// The empty pool field proves the guard answers before any statement is issued.
 	repository := &Repository{}
 
 	if _, err := repository.MarkExtracting(context.Background(), uuid.Nil, uuid.New()); err == nil {
@@ -490,7 +485,6 @@ func TestMarkExtractingKeepsADocumentThatAlreadySummarizes(t *testing.T) {
 		t.Fatalf("MarkSummarizing() error = %v", err)
 	}
 
-	// An attempt whose extraction result is already stored re-enters the attempt where it left off, so a retry never regresses the document onto an earlier stage.
 	applied, err := repository.MarkExtracting(ctx, userID, document.ID)
 	if err != nil {
 		t.Fatalf("MarkExtracting() repeated error = %v", err)
@@ -534,7 +528,6 @@ func TestMarkSummarizingMovesTheDocumentIntoTheSummarizationStage(t *testing.T) 
 		t.Errorf("completed_at = %v, want it kept NULL until the summary succeeds", read.CompletedAt)
 	}
 
-	// An attempt that already reached the summarization stage stays in it, because its extraction result is stored.
 	applied, err = repository.MarkSummarizing(ctx, userID, document.ID)
 	if err != nil {
 		t.Fatalf("MarkSummarizing() repeated error = %v", err)
@@ -575,7 +568,6 @@ func TestMarkSummarizingLeavesAnUploadThatHasNotSettled(t *testing.T) {
 	repository := newTestRepository(t, pool)
 	userID := seedUser(t, pool, "summarizing-uploading@example.com")
 	ctx := context.Background()
-	// A reserved upload has no stored object yet, so it stays on the pending placeholder.
 	document := reserveTestDocument(t, repository, userID, "summarizing-uploading.pdf")
 
 	if applied, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil || applied {
@@ -631,7 +623,6 @@ func TestMarkSummarizingScopesTheTransitionToTheOwner(t *testing.T) {
 }
 
 func TestMarkSummarizingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
-	// The empty pool field proves the guard answers before any statement is issued.
 	repository := &Repository{}
 
 	if _, err := repository.MarkSummarizing(context.Background(), uuid.Nil, uuid.New()); err == nil {
@@ -673,7 +664,6 @@ func TestCompleteProcessingCompletesASummarizingDocumentAndStampsItsTime(t *test
 		t.Error("completed_at = nil, want the completion stamped with the transition")
 	}
 
-	// The completed state is terminal, so a second write of the same transaction changes nothing.
 	if completeProcessing(t, pool, repository, userID, document.ID) {
 		t.Error("CompleteProcessing() repeated = true, want a completed document left terminal")
 	}
@@ -692,7 +682,6 @@ func TestCompleteProcessingLeavesADocumentThatNeverSummarized(t *testing.T) {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
 
-	// Extraction content alone never completes a document, because the specification requires the summarization stage to have run.
 	if completeProcessing(t, pool, repository, userID, document.ID) {
 		t.Error("CompleteProcessing() = true, want a document still extracting refused")
 	}
@@ -731,7 +720,6 @@ func TestCompleteProcessingRefusesADocumentUnderDeletion(t *testing.T) {
 }
 
 func TestCompleteProcessingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
-	// The empty pool field proves the guard answers before any statement is issued.
 	repository := &Repository{}
 
 	if _, err := repository.CompleteProcessing(context.Background(), nil, uuid.Nil, uuid.New()); err == nil {
@@ -742,7 +730,6 @@ func TestCompleteProcessingGuardsMissingIdentifiersBeforeItQueries(t *testing.T)
 	}
 }
 
-// completeProcessing runs the guarded completion write inside one transaction, the way the success transaction does.
 func completeProcessing(t *testing.T, pool *pgxpool.Pool, repository *Repository, userID, documentID uuid.UUID) bool {
 	t.Helper()
 
@@ -760,7 +747,6 @@ func completeProcessing(t *testing.T, pool *pgxpool.Pool, repository *Repository
 	return applied
 }
 
-// setProcessingStatus moves a row onto the processing state a case names.
 func setProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, status string) {
 	t.Helper()
 
@@ -774,14 +760,12 @@ func setProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID,
 	}
 }
 
-// failProcessingStatus moves a row into the terminal processing state, the way an exhausted job does.
 func failProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
 	setProcessingStatus(t, pool, documentID, "failed")
 }
 
-// newTestRepository builds the repository under test over an established pool.
 func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	t.Helper()
 
@@ -793,7 +777,6 @@ func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	return repository
 }
 
-// newDocumentTestPool creates a dedicated database on the test server, applies the repository migrations to it, and drops it afterwards.
 func newDocumentTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -811,7 +794,6 @@ func newDocumentTestPool(t *testing.T) *pgxpool.Pool {
 	defer adminPool.Close()
 
 	name := "document_repository_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatalf("create document repository test database %s error = %v", name, err)
 	}
@@ -836,7 +818,6 @@ func newDocumentTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// dropTestDatabase removes the scratch database a test created, terminating any connection still attached to it.
 func dropTestDatabase(t *testing.T, baseURL, name string) {
 	t.Helper()
 
@@ -856,13 +837,11 @@ func dropTestDatabase(t *testing.T, baseURL, name string) {
 	); err != nil {
 		t.Errorf("terminate connections to %s error = %v", name, err)
 	}
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := pool.Exec(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
 		t.Errorf("drop test database %s error = %v", name, err)
 	}
 }
 
-// applyRepositoryMigrations brings the scratch database to the latest repository migration.
 func applyRepositoryMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -893,7 +872,6 @@ func applyRepositoryMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// seedUser inserts a user the document rows can reference.
 func seedUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	t.Helper()
 
@@ -909,7 +887,6 @@ func seedUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	return id
 }
 
-// reserveTestDocument reserves an upload for userID and fails the test when the row cannot be created.
 func reserveTestDocument(t *testing.T, repository *Repository, userID uuid.UUID, filename string) *Document {
 	t.Helper()
 
@@ -927,7 +904,6 @@ func reserveTestDocument(t *testing.T, repository *Repository, userID uuid.UUID,
 	return document
 }
 
-// documentStatuses reads the lifecycle columns straight from the table, so the assertions do not depend on the repository's own queries.
 func documentStatuses(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) (upload, processing, deletion string) {
 	t.Helper()
 
@@ -943,7 +919,6 @@ func documentStatuses(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) (u
 	return upload, processing, deletion
 }
 
-// countDocuments reads the number of stored document rows.
 func countDocuments(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 
@@ -955,7 +930,6 @@ func countDocuments(t *testing.T, pool *pgxpool.Pool) int {
 	return rows
 }
 
-// isNotFound reports whether err is the repository's not-found answer.
 func isNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound)
 }

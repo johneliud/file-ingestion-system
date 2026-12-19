@@ -7,7 +7,6 @@ import (
 	"net/http"
 )
 
-// ErrLogout wraps revocation failures whose details must not leave the process.
 var ErrLogout = errors.New("logout failed")
 
 // Logout revokes exactly the session carried by r: a session that cannot be validated (absent, expired, revoked) answers (false, nil), so logout stays idempotent, hides why validation failed, and never logs a token or cookie value.
@@ -17,7 +16,6 @@ func (a *Authenticator) Logout(ctx context.Context, r *http.Request) (bool, erro
 		return false, nil
 	}
 
-	// Only this session is revoked: other sessions of the same user stay valid, and the store keeps the row for auditing.
 	if err := a.RevokeSession(ctx, validated.Session.Token); err != nil {
 		return false, fmt.Errorf("%w: revoke session: %w", ErrLogout, err)
 	}

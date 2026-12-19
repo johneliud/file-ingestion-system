@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// concurrentRunCreators is how many first creates race for one processing job.
 const concurrentRunCreators = 4
 
 func TestCreateOrLoadCreatesOneRunPerJobAndLoadsItAgain(t *testing.T) {
@@ -54,7 +53,6 @@ func TestCreateOrLoadCreatesOneRunPerJobAndLoadsItAgain(t *testing.T) {
 			created.StartedAt, created.CreatedAt, created.UpdatedAt)
 	}
 
-	// The stored run wins over the parameters a retry would record, so a job never gains a second run.
 	reloadParams := params
 	reloadParams.Attempt = 3
 	reloadParams.ContentFingerprint = fingerprintHex("changed")
@@ -251,7 +249,6 @@ func TestAppendSectionAppendsTheNextContiguousSection(t *testing.T) {
 		t.Errorf("AppendSection() the second section tokens = (%v, %v), want (40, 12)", second.InputTokens, second.OutputTokens)
 	}
 
-	// The rows are rewritten in reverse physical order, so a read that dropped ORDER BY would return the second section first.
 	want := []SectionSummary{
 		{SectionIndex: 1, SummaryText: "first section", SourceChunkIndices: []int32{1, 2}},
 		{
@@ -304,7 +301,6 @@ func TestAppendSectionRejectsOutOfOrderAndDuplicateAppends(t *testing.T) {
 	ctx := context.Background()
 	runID := seedRun(t, pool, repository)
 
-	// The first section of a run is index one, so anything before it is out of order.
 	if _, err := repository.AppendSection(ctx, sectionParams(runID, 2)); !errors.Is(err, ErrSectionOutOfOrder) {
 		t.Errorf("AppendSection() before any section error = %v, want summaries.ErrSectionOutOfOrder", err)
 	}
@@ -480,7 +476,6 @@ func TestFailRecordsTheCauseAndRejectsRepeatSettling(t *testing.T) {
 	if run.ErrorMessage == nil || *run.ErrorMessage != "provider timeout" {
 		t.Errorf("LoadByJob() error message = %v, want the trimmed cause", run.ErrorMessage)
 	}
-	// Spec 4.8 reserves completed_at for a successful completion, so a failed run keeps the column NULL.
 	if run.CompletedAt != nil {
 		t.Errorf("LoadByJob() completed at = %v, want NULL for a failed run", *run.CompletedAt)
 	}
@@ -552,7 +547,6 @@ func TestRestartReplacesTheRunAndDiscardsItsSections(t *testing.T) {
 			t.Fatalf("AppendSection() section %d error = %v", index, err)
 		}
 	}
-	// The discarded run is failed with its cause first, which is the order the summarization engine restarts in.
 	if err := repository.Fail(ctx, discarded.ID, errors.New("extracted content changed since the run was recorded")); err != nil {
 		t.Fatalf("Fail() error = %v", err)
 	}
@@ -594,7 +588,6 @@ func TestRestartReplacesTheRunAndDiscardsItsSections(t *testing.T) {
 	if rows := countSectionRows(t, pool, fresh.ID); rows != 0 {
 		t.Errorf("stored section rows of the fresh run = %d, want 0", rows)
 	}
-	// The fresh run accepts appends from one again, which is what makes a restart resumable.
 	if _, err := repository.AppendSection(ctx, sectionParams(fresh.ID, 1)); err != nil {
 		t.Errorf("AppendSection() to the fresh run error = %v", err)
 	}
@@ -638,7 +631,6 @@ func TestRestartRejectsInvalidAndUnknownReferences(t *testing.T) {
 	}
 }
 
-// newRunTestRepository builds the run repository under test over an established pool.
 func newRunTestRepository(t *testing.T, pool *pgxpool.Pool) *RunRepository {
 	t.Helper()
 
@@ -650,7 +642,6 @@ func newRunTestRepository(t *testing.T, pool *pgxpool.Pool) *RunRepository {
 	return repository
 }
 
-// seedRun seeds a document with its processing job and the running summarization run of that job, returning the run id.
 func seedRun(t *testing.T, pool *pgxpool.Pool, repository *RunRepository) uuid.UUID {
 	t.Helper()
 
@@ -672,7 +663,6 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, repository *RunRepository) uuid.U
 	return run.ID
 }
 
-// sectionParams returns the append parameters of one section index of a run.
 func sectionParams(runID uuid.UUID, sectionIndex int) AppendSectionParams {
 	return AppendSectionParams{
 		RunID:              runID,
@@ -682,7 +672,6 @@ func sectionParams(runID uuid.UUID, sectionIndex int) AppendSectionParams {
 	}
 }
 
-// seedProcessingJob inserts the queued processing job of a document, returning its id.
 func seedProcessingJob(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) uuid.UUID {
 	t.Helper()
 
@@ -694,7 +683,6 @@ func seedProcessingJob(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) u
 	return id
 }
 
-// documentOfJob reads the document a seeded processing job belongs to.
 func documentOfJob(t *testing.T, pool *pgxpool.Pool, jobID uuid.UUID) uuid.UUID {
 	t.Helper()
 
@@ -706,7 +694,6 @@ func documentOfJob(t *testing.T, pool *pgxpool.Pool, jobID uuid.UUID) uuid.UUID 
 	return documentID
 }
 
-// jobOfRun reads the processing job a run belongs to.
 func jobOfRun(t *testing.T, pool *pgxpool.Pool, runID uuid.UUID) uuid.UUID {
 	t.Helper()
 
@@ -718,7 +705,6 @@ func jobOfRun(t *testing.T, pool *pgxpool.Pool, runID uuid.UUID) uuid.UUID {
 	return jobID
 }
 
-// countRunRows reads the number of stored runs of a processing job, so the assertions do not depend on the repository's own queries.
 func countRunRows(t *testing.T, pool *pgxpool.Pool, jobID uuid.UUID) int {
 	t.Helper()
 
@@ -730,7 +716,6 @@ func countRunRows(t *testing.T, pool *pgxpool.Pool, jobID uuid.UUID) int {
 	return rows
 }
 
-// countSectionRows reads the number of stored sections of a run.
 func countSectionRows(t *testing.T, pool *pgxpool.Pool, runID uuid.UUID) int {
 	t.Helper()
 
@@ -742,7 +727,6 @@ func countSectionRows(t *testing.T, pool *pgxpool.Pool, runID uuid.UUID) int {
 	return rows
 }
 
-// fingerprintHex returns a stand-in content fingerprint that is distinct per seed.
 func fingerprintHex(seed string) string {
 	digest := uuid.NewSHA1(uuid.Nil, []byte(seed)).String()
 	repeat := 64/len(digest) + 1

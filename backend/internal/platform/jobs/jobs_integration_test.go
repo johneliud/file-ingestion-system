@@ -17,25 +17,17 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
 )
 
-// These tests follow the TEST_DATABASE_URL convention: they run only when it is exported, they create their own database per case, and they drop it afterwards, so a pass only ever sees the rows it reserved.
-
 const (
-	// integrationMigrationsDir is the repository migrations directory, relative to this package.
 	integrationMigrationsDir = "../../../migrations"
 
-	// storedDigest is a stand-in for the SHA-256 digest of a stored object.
 	storedDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	// pdfExtension is the only format with an implemented extractor, so it is the one the upload flow enqueues.
 	pdfExtension = ".pdf"
 
-	// claimTolerance bounds how far a timestamp a case reads back may sit from the delay the repository configured.
 	claimTolerance = 5 * time.Second
 
-	// storedFileSizeBytes is the size of the objects the seeded documents carry.
 	storedFileSizeBytes = 2048
 
-	// shortLeaseDuration is how far a shortened lease sits from the database clock.
 	shortLeaseDuration = 30 * time.Second
 )
 
@@ -78,7 +70,6 @@ func TestClaimReturnsTheEarliestEligibleJob(t *testing.T) {
 		t.Errorf("stored job attempt bound = %d, want %d", stored.maxAttempts, testOptions().MaxAttempts)
 	}
 
-	// The queue keeps its second job, so another worker still has work.
 	next, err := repository.Claim(ctx)
 	if err != nil {
 		t.Fatalf("Claim() second error = %v", err)
@@ -158,7 +149,6 @@ func TestClaimLeavesAJobThatExhaustedItsAttempts(t *testing.T) {
 	if _, err := repository.Claim(ctx); !errors.Is(err, ErrNoEligibleJob) {
 		t.Error("Claim() error = nil, want the exhausted row to stay outside the eligible queue")
 	}
-	// Claiming the row would push its attempts past its bound, which the attempt boundary constraint forbids.
 	if stored := storedJobOf(t, pool, document.ID); stored.attempts != stored.maxAttempts {
 		t.Errorf("stored job attempts = %d, want the %d the case wrote", stored.attempts, stored.maxAttempts)
 	}
@@ -173,7 +163,6 @@ func TestClaimSkipsTheRowAnotherWorkerHolds(t *testing.T) {
 	locked := seedQueuedJob(t, repository, seedEligibleDocument(t, pool, userID, "locked.pdf"))
 	open := seedQueuedJob(t, repository, seedEligibleDocument(t, pool, userID, "open.pdf"))
 	ageJob(t, pool, locked)
-	// Another worker holds the row lock of the oldest job, the way a claim in flight does.
 	holdJobLock(t, pool, locked)
 
 	job, err := repository.Claim(ctx)
@@ -198,7 +187,6 @@ func TestTwoWorkersClaimingTheSameQueueTakeDifferentJobs(t *testing.T) {
 		queue = append(queue, document.ID)
 	}
 
-	// More claimers than jobs, so every outcome is either a distinct lease or an empty queue.
 	const claimers = 4
 	type claim struct {
 		documentID uuid.UUID
@@ -256,7 +244,6 @@ func TestCompleteRequiresTheLeaseThatClaimedTheJob(t *testing.T) {
 		t.Fatalf("Claim() error = %v", err)
 	}
 
-	// A token that never claimed the job writes nothing.
 	applied, err := repository.Complete(ctx, document.ID, uuid.New())
 	if err != nil {
 		t.Fatalf("Complete() with a stale token error = %v", err)
@@ -283,7 +270,6 @@ func TestCompleteRequiresTheLeaseThatClaimedTheJob(t *testing.T) {
 	if stored.leaseToken == nil || *stored.leaseToken != job.LeaseToken {
 		t.Errorf("job lease = %v, want the token it completed under, for diagnostics", stored.leaseToken)
 	}
-	// The completed job leaves the eligible queue, so a repeated settle reports nothing applied.
 	again, err := repository.Complete(ctx, document.ID, job.LeaseToken)
 	if err != nil {
 		t.Fatalf("Complete() repeated error = %v", err)
@@ -293,7 +279,6 @@ func TestCompleteRequiresTheLeaseThatClaimedTheJob(t *testing.T) {
 	}
 }
 
-// shortLease shortens the lease of a job, so a renewal that extends it is visible without waiting out the configured duration.
 func shortLease(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
@@ -480,7 +465,6 @@ func TestFailRequeuesAJobThatStillHasAttempts(t *testing.T) {
 		t.Errorf("processing status = %q, want it untouched while attempts remain", processing)
 	}
 
-	// The requeued job is claimable again once its delay elapses, and it keeps its attempt count.
 	releaseJob(t, pool, storedJobKey(t, pool, document.ID))
 	requeued, err := repository.Claim(ctx)
 	if err != nil {
@@ -553,7 +537,6 @@ func TestFailFollowsTheRetryScheduleUntilTheAttemptsRunOut(t *testing.T) {
 		}
 	}
 
-	// A failed job leaves the queue, so nothing claims it again.
 	if _, err := repository.Claim(ctx); !errors.Is(err, ErrNoEligibleJob) {
 		t.Error("Claim() error = nil, want the exhausted job out of the queue")
 	}
@@ -618,7 +601,6 @@ func TestFailRecordsNoCauseAsNull(t *testing.T) {
 			t.Fatalf("Claim() on step %d error = %v", step+1, err)
 		}
 
-		// A worker may settle a job without a cause, and the row must keep NULL rather than store an empty failure.
 		applied, err := repository.Fail(ctx, document.ID, job.LeaseToken, nil)
 		if err != nil {
 			t.Fatalf("Fail() on step %d error = %v", step+1, err)
@@ -681,7 +663,6 @@ func TestEnqueueRecordsOneQueuedJobPerDocument(t *testing.T) {
 	userID := seedUser(t, pool, "enqueue@example.com")
 	document := seedEligibleDocument(t, pool, userID, "enqueue.pdf")
 
-	// A retried completion enqueues the same document again, which the unique document_id must absorb.
 	for attempt := 1; attempt <= 2; attempt++ {
 		if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 			return repository.Enqueue(ctx, tx, document.ID)
@@ -737,7 +718,6 @@ func TestCompleteUploadEnqueuesInTheSameTransaction(t *testing.T) {
 	userID := seedUser(t, pool, "settle@example.com")
 	document := seedUploadingDocument(t, pool, userID, "settle.pdf")
 
-	// The enqueue runs inside the transaction of the guarded transition, which is the seam the upload flow uses.
 	applied, err := documents.CompleteUpload(ctx, userID, document.ID, storedFileSizeBytes, storedDigest, func(ctx context.Context, tx pgx.Tx) error {
 		return jobs.Enqueue(ctx, tx, document.ID)
 	})
@@ -790,7 +770,6 @@ func TestAFailedEnqueueRollsTheUploadTransitionBack(t *testing.T) {
 	}
 }
 
-// newTestRepository builds the repository under test over an established pool.
 func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	t.Helper()
 
@@ -802,7 +781,6 @@ func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	return repository
 }
 
-// newJobTestPool creates a dedicated database on the test server, applies the repository migrations to it, and drops it afterwards.
 func newJobTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -820,7 +798,6 @@ func newJobTestPool(t *testing.T) *pgxpool.Pool {
 	defer adminPool.Close()
 
 	name := "job_coordination_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatalf("create job coordination test database %s error = %v", name, err)
 	}
@@ -845,7 +822,6 @@ func newJobTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// dropJobTestDatabase removes the scratch database a test created, terminating any connection still attached to it.
 func dropJobTestDatabase(t *testing.T, baseURL, name string) {
 	t.Helper()
 
@@ -865,13 +841,11 @@ func dropJobTestDatabase(t *testing.T, baseURL, name string) {
 	); err != nil {
 		t.Errorf("terminate connections to %s error = %v", name, err)
 	}
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := pool.Exec(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
 		t.Errorf("drop test database %s error = %v", name, err)
 	}
 }
 
-// applyJobMigrations brings the scratch database to the latest repository migration.
 func applyJobMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -902,14 +876,12 @@ func applyJobMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// jobKey is the identity of one stored processing job.
 type jobKey struct {
 	id         uuid.UUID
 	documentID uuid.UUID
 	storageKey string
 }
 
-// seedUser inserts a user the document and job rows can reference.
 func seedUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	t.Helper()
 
@@ -925,21 +897,18 @@ func seedUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	return id
 }
 
-// seedEligibleDocument inserts a stored PDF of the user, which is the only lifecycle a claim may take.
 func seedEligibleDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, filename string) *documents.Document {
 	t.Helper()
 
 	return seedJobDocument(t, pool, userID, filename, "uploaded", "active")
 }
 
-// seedUploadingDocument inserts a reserved upload that has not settled yet.
 func seedUploadingDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, filename string) *documents.Document {
 	t.Helper()
 
 	return seedJobDocument(t, pool, userID, filename, "uploading", "active")
 }
 
-// seedJobDocument inserts one document row with the lifecycle columns the case needs, so a case can arrange a document no claim may take.
 func seedJobDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, filename, uploadStatus, deletionStatus string) *documents.Document {
 	t.Helper()
 
@@ -967,7 +936,6 @@ func seedJobDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, filenam
 	}
 }
 
-// seedQueuedJob enqueues the processing job of a document the way the upload flow does, and returns its identity.
 func seedQueuedJob(t *testing.T, repository *Repository, document *documents.Document) jobKey {
 	t.Helper()
 
@@ -991,7 +959,6 @@ func seedQueuedJob(t *testing.T, repository *Repository, document *documents.Doc
 	return key
 }
 
-// storedJobKey reads the identity of the stored job of a document.
 func storedJobKey(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) jobKey {
 	t.Helper()
 
@@ -1008,35 +975,30 @@ func storedJobKey(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) jobKey
 	return key
 }
 
-// releaseJob moves a queued job to the head of the queue, so a case does not wait out a retry delay.
 func releaseJob(t *testing.T, pool *pgxpool.Pool, key jobKey) {
 	t.Helper()
 
 	updateJobColumn(t, pool, key.documentID, "available_at = now()")
 }
 
-// ageJob moves a queued job into the past, so it is unambiguously the oldest one in the queue.
 func ageJob(t *testing.T, pool *pgxpool.Pool, key jobKey) {
 	t.Helper()
 
 	updateJobColumn(t, pool, key.documentID, "available_at = now() - interval '5 minutes'")
 }
 
-// delayJob moves a queued job into the future, so its retry delay has not elapsed.
 func delayJob(t *testing.T, pool *pgxpool.Pool, key jobKey) {
 	t.Helper()
 
 	updateJobColumn(t, pool, key.documentID, "available_at = now() + interval '5 minutes'")
 }
 
-// exhaustJobRow writes an attempt count that leaves the job no attempt, the way an exhausted job row reads.
 func exhaustJobRow(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
 	updateJobColumn(t, pool, documentID, "attempts = max_attempts")
 }
 
-// updateJobColumn rewrites one column of a job row; the column expression comes from this file alone, and the document id stays a parameter.
 func updateJobColumn(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, assignment string) {
 	t.Helper()
 
@@ -1049,7 +1011,6 @@ func updateJobColumn(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, ass
 	}
 }
 
-// markDeleting moves a document into the deletion lifecycle without touching its status columns.
 func markDeleting(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
@@ -1062,7 +1023,6 @@ func markDeleting(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	}
 }
 
-// holdJobLock holds the row lock of a job the way another worker's claim in flight does, until the test ends.
 func holdJobLock(t *testing.T, pool *pgxpool.Pool, key jobKey) {
 	t.Helper()
 
@@ -1083,7 +1043,6 @@ func holdJobLock(t *testing.T, pool *pgxpool.Pool, key jobKey) {
 	}
 }
 
-// storedJob is one processing_jobs row, read straight from the table so the assertions do not depend on the repository's own queries.
 type storedJob struct {
 	status         string
 	attempts       int
@@ -1093,7 +1052,6 @@ type storedJob struct {
 	lastError      *string
 }
 
-// storedJobOf reads the processing job row of a document.
 func storedJobOf(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) storedJob {
 	t.Helper()
 
@@ -1109,7 +1067,6 @@ func storedJobOf(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) storedJ
 	return job
 }
 
-// countJobs reads the number of stored job rows of a document, so a retried enqueue is visible.
 func countJobs(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) int {
 	t.Helper()
 
@@ -1125,7 +1082,6 @@ func countJobs(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) int {
 	return rows
 }
 
-// remainingDelay reads how far a timestamp column of a job sits from the database clock that wrote it.
 func remainingDelay(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, column string) time.Duration {
 	t.Helper()
 
@@ -1135,7 +1091,6 @@ func remainingDelay(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, colu
 		t.Fatalf("column %q is not a timestamp of a job", column)
 	}
 
-	// The column name comes from this file alone, so no statement is built from anything a caller supplies.
 	var remaining time.Duration
 	if err := pool.QueryRow(
 		context.Background(),
@@ -1148,7 +1103,6 @@ func remainingDelay(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, colu
 	return remaining
 }
 
-// documentUploadStatus reads the upload lifecycle column of a document straight from the table.
 func documentUploadStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) string {
 	t.Helper()
 
@@ -1164,7 +1118,6 @@ func documentUploadStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID
 	return upload
 }
 
-// documentProcessingStatus reads the processing lifecycle column of a document straight from the table.
 func documentProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) string {
 	t.Helper()
 
@@ -1180,7 +1133,6 @@ func documentProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.
 	return processing
 }
 
-// withinTolerance reports whether a delay the case configured landed where it should.
 func withinTolerance(remaining, want time.Duration) bool {
 	return remaining > want-claimTolerance && remaining < want+claimTolerance
 }

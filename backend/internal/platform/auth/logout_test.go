@@ -40,7 +40,6 @@ func TestLogoutRevokesOnlyTheCurrentSession(t *testing.T) {
 	if _, err := authenticator.GetSession(logoutRequest(first)); err != nil {
 		t.Errorf("GetSession() error = %v, want the other device's session to stay valid", err)
 	}
-	// The row is kept for auditing: only revoked_at changes.
 	if !sessionRevoked(t, pool, rawSessionToken(t, second)) {
 		t.Error("revoked_at = NULL for the logged-out session, want a revocation timestamp")
 	}
@@ -173,7 +172,6 @@ func TestLogoutRevocationFailureReturnsErrLogout(t *testing.T) {
 		t.Fatalf("Login() error = %v", err)
 	}
 
-	// A cancelled revocation context fails the write only after the session was validated, so the failure must surface instead of answering "no session".
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 

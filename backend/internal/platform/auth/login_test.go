@@ -91,7 +91,6 @@ func TestLoginCreatesSession(t *testing.T) {
 		t.Errorf("rows containing the raw token = %d, want 0", rawTokenRows)
 	}
 
-	// The approved 30-day session policy plus a one-minute tolerance covers clock and write latency (PostgreSQL stores microseconds).
 	wantExpiry := before.Add(sessionDuration)
 	if expiresAt.Before(wantExpiry.Add(-time.Minute)) || expiresAt.After(wantExpiry.Add(time.Minute)) {
 		t.Errorf("expires_at = %v, want about %v", expiresAt, wantExpiry)
@@ -100,7 +99,6 @@ func TestLoginCreatesSession(t *testing.T) {
 		t.Errorf("last_seen_at = %v, want a timestamp about now", lastSeenAt)
 	}
 
-	// The CSRF column holds the placeholder hash; a real token is minted by IssueCSRFToken.
 	if len(csrfHash) != 64 {
 		t.Errorf("csrf_token_hash length = %d, want 64", len(csrfHash))
 	} else if _, decodeErr := hex.DecodeString(csrfHash); decodeErr != nil {
@@ -179,7 +177,6 @@ func TestLoginRejectsUnknownEmail(t *testing.T) {
 
 	const unknownEmail = "unknown.login@example.com"
 	result, user, err := attemptLogin(authenticator, unknownEmail, registrationPassword)
-	// Unknown email and wrong password must map to the same sentinel so no caller can enumerate accounts.
 	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("Login() error = %v, want %v (the same sentinel as a wrong password)", err, ErrInvalidCredentials)
 	}

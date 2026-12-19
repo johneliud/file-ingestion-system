@@ -11,16 +11,13 @@ const UNAUTHENTICATED = { error: 'authentication required' };
 const TOKEN = 'synchronizer-token-of-the-current-session';
 const STALE_TOKEN = 'token-the-server-already-replaced';
 const FRESH_TOKEN = 'token-the-server-just-issued';
-/** The only payload the cross-tab channel may carry; anything else would leak session state. */
 const ANNOUNCEMENT = { type: 'auth-state-changed' };
 const CHANNEL_NAME = 'auth-state';
 
-/** A hidden tab keeps its last answer; only the tab the visitor returns to re-checks. */
 function setVisibility(value: DocumentVisibilityState): void {
   Object.defineProperty(document, 'visibilityState', { configurable: true, value });
 }
 
-/** Everything another tab's channel received, so a test can prove what was (not) announced. */
 function observePeer(): unknown[] {
   const peer = new FakeBroadcastChannel(CHANNEL_NAME);
   const received: unknown[] = [];
@@ -28,7 +25,6 @@ function observePeer(): unknown[] {
   return received;
 }
 
-/** Establishes a session and the synchronizer token that belongs to it. */
 async function establishSession(
   service: AuthService,
   httpMock: HttpTestingController,
@@ -67,13 +63,11 @@ describe('AuthService', () => {
       const pending = httpMock.expectOne('/auth/users');
       expect(pending.request.method).toBe('POST');
       expect(pending.request.headers.get('API-Version')).toBe('1');
-      // No session exists yet, so the backend guards this request by Origin and no token is sent.
       expect(pending.request.headers.get('X-CSRF-Token')).toBeNull();
       expect(pending.request.body).toEqual(CREDENTIALS);
       pending.flush(IDENTITY, { status: 201, statusText: 'Created' });
 
       await expect(registration).resolves.toEqual(IDENTITY);
-      // The backend does not sign the user in, so registration never adopts an identity.
       expect(service.authStatus()).toBe('unauthenticated');
       expect(service.currentUser()).toBeNull();
     });
@@ -153,7 +147,6 @@ describe('AuthService', () => {
       const posted = httpMock.expectOne('/auth/sessions');
       expect(posted.request.method).toBe('POST');
       expect(posted.request.headers.get('API-Version')).toBe('1');
-      // No session exists yet, so the backend guards this request by Origin and no token is sent.
       expect(posted.request.headers.get('X-CSRF-Token')).toBeNull();
       expect(posted.request.body).toEqual(CREDENTIALS);
       posted.flush(IDENTITY, { status: 201, statusText: 'Created' });
@@ -163,7 +156,6 @@ describe('AuthService', () => {
       expect(revalidated.request.headers.get('API-Version')).toBe('1');
       revalidated.flush(IDENTITY);
 
-      // The confirmed session owns a synchronizer token, so one is issued immediately.
       const token = httpMock.expectOne('/auth/csrf');
       expect(token.request.method).toBe('GET');
       expect(token.request.headers.get('API-Version')).toBe('1');
@@ -203,7 +195,6 @@ describe('AuthService', () => {
 
       await expect(login).rejects.toMatchObject({ kind: 'contract' });
       expect(service.currentUser()).toBeNull();
-      // A login the server could not confirm must not tell the other tabs anything.
       expect(received).toEqual([]);
     });
   });
@@ -226,7 +217,6 @@ describe('AuthService', () => {
 
       await expect(logout).resolves.toBeUndefined();
       expect(service.currentUser()).toBeNull();
-      // A signed-out visitor gets no notice: they are the one who signed out.
       expect(service.error()).toBeNull();
     });
 
@@ -288,7 +278,6 @@ describe('AuthService', () => {
         .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
 
       await expect(logout).rejects.toMatchObject({ kind: 'contract' });
-      // Exactly one refetch and one retry: no further request of either kind is made.
       httpMock.expectNone('/auth/csrf');
       httpMock.expectNone('/auth/sessions/current');
       expect(service.isAuthenticated()).toBe(true);
@@ -304,10 +293,8 @@ describe('AuthService', () => {
         .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
 
       await expect(registration).rejects.toMatchObject({ kind: 'contract' });
-      // A pre-session rejection can only be an Origin rejection, so retrying would repeat it identically.
       httpMock.expectNone('/auth/csrf');
       httpMock.expectNone('/auth/users');
-      // The wording never distinguishes a token rejection from an Origin one.
       expect(service.error()?.message).toBe('The server rejected this request (HTTP 403).');
     });
   });
@@ -319,7 +306,6 @@ describe('AuthService', () => {
       expect(pending.request.headers.get('API-Version')).toBe('1');
       pending.flush(IDENTITY);
 
-      // The confirmed session owns a token, so the revalidation issues one for it.
       httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
 
       await expect(revalidation).resolves.toEqual(IDENTITY);
@@ -333,7 +319,6 @@ describe('AuthService', () => {
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
       httpMock.expectOne('/auth/csrf').flush(UNAUTHENTICATED, { status: 401, statusText: '' });
 
-      // A failed token issue costs the token only: the identity the server reported stays.
       await expect(revalidation).resolves.toEqual(IDENTITY);
       expect(service.authStatus()).toBe('authenticated');
       expect(service.currentUser()).toEqual(IDENTITY);
@@ -350,7 +335,6 @@ describe('AuthService', () => {
       await expect(revalidation).resolves.toBeNull();
       expect(service.currentUser()).toBeNull();
       expect(service.authStatus()).toBe('unauthenticated');
-      // A first-time visitor is simply signed out; they never had a session to lose.
       expect(service.error()).toBeNull();
     });
 
@@ -428,7 +412,6 @@ describe('AuthService', () => {
       expect(revalidated.request.method).toBe('GET');
       revalidated.flush(UNAUTHENTICATED, { status: 401, statusText: '' });
 
-      // The announcement carried no credentials, so the only way the tab learned the state was the server.
       expect(service.currentUser()).toBeNull();
     });
 
@@ -472,7 +455,6 @@ describe('AuthService', () => {
       setVisibility('visible');
       document.dispatchEvent(new Event('visibilitychange'));
       httpMock.expectOne('/auth/users/me').flush(IDENTITY);
-      // Every confirmed session gets a token of its own, so the reissued one replaces the stored one.
       httpMock.expectOne('/auth/csrf').flush({ csrf_token: FRESH_TOKEN });
     });
   });

@@ -26,7 +26,6 @@
       role="status"
       class="flex items-center gap-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-muted shadow-card"
     >
-      <!-- lucide-static: loader-circle -->
       <svg
         class="size-4 animate-spin"
         xmlns="http://www.w3.org/2000/svg"
@@ -47,7 +46,6 @@
       role="status"
       class="flex items-center gap-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-muted shadow-card"
     >
-      <!-- lucide-static: loader-circle -->
       <svg
         class="size-4 animate-spin"
         xmlns="http://www.w3.org/2000/svg"
@@ -73,7 +71,6 @@
         class="mt-3 inline-flex items-center gap-2 rounded-lg bg-danger px-3 py-2 text-sm font-semibold text-danger-fg hover:bg-danger/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         Try again
-        <!-- lucide-static: rotate-ccw -->
         <svg
           class="size-4"
           xmlns="http://www.w3.org/2000/svg"
@@ -92,7 +89,6 @@
     </div>
   } @else if (documents().length === 0) {
     <div class="rounded-2xl border border-line bg-surface p-8 text-center shadow-card">
-      <!-- lucide-static: file-text -->
       <svg
         class="mx-auto size-12 text-muted"
         xmlns="http://www.w3.org/2000/svg"
@@ -117,7 +113,6 @@
         class="mt-4 inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-sm hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         Upload a document
-        <!-- lucide-static: upload -->
         <svg
           class="size-4"
           xmlns="http://www.w3.org/2000/svg"
@@ -197,7 +192,6 @@
             <tr class="hover:bg-surface-muted transition-colors">
               <td class="px-4 py-3">
                 <div class="flex items-center gap-3 min-w-0">
-                  <!-- lucide-static: file-text -->
                   <svg
                     class="shrink-0 size-5 text-muted"
                     xmlns="http://www.w3.org/2000/svg"
@@ -250,7 +244,6 @@
                   aria-label="View details for {{ document.original_filename }}"
                 >
                   View details
-                  <!-- lucide-static: chevron-right -->
                   <svg
                     class="size-4"
                     xmlns="http://www.w3.org/2000/svg"
@@ -270,7 +263,6 @@
             @if (getProcessingNote(document); as note) {
               <tr class="bg-warning-bg/50">
                 <td colspan="7" class="px-4 py-2 text-sm text-warning-fg">
-                  <!-- lucide-static: info -->
                   <svg
                     class="inline size-3.5 shrink-0"
                     xmlns="http://www.w3.org/2000/svg"

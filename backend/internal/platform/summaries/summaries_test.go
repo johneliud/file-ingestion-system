@@ -96,7 +96,6 @@ func TestNormalizeRejectsInvalidSummaries(t *testing.T) {
 
 func TestNormalizeCountsTheLimitAfterDeduplication(t *testing.T) {
 	summary := validSummary()
-	// Duplicates do not count toward the limit, because normalization removes them before the bound applies.
 	summary.KeyPoints = append(numberedEntries(maxEntriesPerField), numberedEntries(maxEntriesPerField)...)
 
 	normalized, err := summary.Normalize()
@@ -158,7 +157,6 @@ func TestValidateSaveParamsNormalizesTheSummaryAndTrimsProviderAndModel(t *testi
 
 func TestValidateSaveParamsAcceptsMultibyteValuesAtTheColumnLimits(t *testing.T) {
 	params := validSaveParams()
-	// Each value holds more bytes than its limit but no more runes, so only a rune count accepts it.
 	params.Provider = strings.Repeat("é", maxProviderLength)
 	params.Model = strings.Repeat("→", maxModelLength)
 
@@ -181,7 +179,6 @@ func TestNewRepositoryRejectsAMissingPool(t *testing.T) {
 }
 
 func TestRepositoryGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
-	// The empty pool field proves the guards and validation answer before any statement is issued.
 	repository := &Repository{}
 	userID, documentID := uuid.New(), uuid.New()
 
@@ -209,7 +206,6 @@ func TestRepositoryGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
 	}
 }
 
-// validSummary returns a summary holding one entry in every field.
 func validSummary() StructuredSummary {
 	return StructuredSummary{
 		Overview:          "overview",
@@ -220,7 +216,6 @@ func validSummary() StructuredSummary {
 	}
 }
 
-// validSaveParams returns a completed save the columns can hold.
 func validSaveParams() SaveParams {
 	return SaveParams{
 		Summary:              validSummary(),
@@ -234,7 +229,6 @@ func validSaveParams() SaveParams {
 	}
 }
 
-// numberedEntries returns distinct entries entry-1 through entry-count.
 func numberedEntries(count int) []string {
 	entries := make([]string, 0, count)
 	for i := 1; i <= count; i++ {
@@ -244,7 +238,6 @@ func numberedEntries(count int) []string {
 	return entries
 }
 
-// int32Pointer returns the token count the way a provider reports it.
 func int32Pointer(value int32) *int32 {
 	return &value
 }

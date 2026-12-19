@@ -17,13 +17,10 @@ import (
 )
 
 const (
-	// maxResponseBodyBytes bounds the provider answer held in memory.
 	maxResponseBodyBytes = 1 << 20
 
-	// maxErrorBodyBytes bounds the provider error read from the network for diagnostics.
 	maxErrorBodyBytes = 512
 
-	// maxErrorMessageChars bounds the sanitized provider message embedded in errors.
 	maxErrorMessageChars = 200
 
 	chatCompletionsPath = "/chat/completions"
@@ -31,7 +28,6 @@ const (
 	summarySchemaName = "document_summary"
 )
 
-// OpenRouterProvider is a Provider that calls the OpenRouter chat completions endpoint with the standard HTTP client.
 type OpenRouterProvider struct {
 	apiKey     string
 	model      string
@@ -121,7 +117,6 @@ func (p *OpenRouterProvider) Summarize(ctx context.Context, request Request) (Re
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBodyBytes))
 	if err != nil {
-		// A mid-body failure means the connection died, so it is a transport failure a retry can resolve, not a malformed answer.
 		return Result{}, classifyTransportError(err)
 	}
 
@@ -133,7 +128,6 @@ func openRouterEndpoint(baseURL string) (string, error) {
 	if err != nil || !parsed.IsAbs() || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
 		return "", fmt.Errorf("openrouter provider: base URL must be an absolute http or https URL with a host: %w (%w)", ErrInvalidConfig, ErrPermanent)
 	}
-	// The endpoint is a naive path join, so userinfo, a query, or a fragment would be lost or leak into the request.
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", fmt.Errorf("openrouter provider: base URL must not carry userinfo, a query, or a fragment: %w (%w)", ErrInvalidConfig, ErrPermanent)
 	}
@@ -178,7 +172,6 @@ type chatResponse struct {
 	} `json:"usage"`
 }
 
-// structuredResponseFormat asks the provider for the structured summary schema; its field names mirror the structured summary the application stores.
 func structuredResponseFormat() chatResponseFormat {
 	return chatResponseFormat{
 		Type: "json_schema",
@@ -207,7 +200,6 @@ func summarySchema() map[string]any {
 	}
 }
 
-// normalizeChatResponse decodes one successful provider answer, reporting ErrMalformedResponse when the answer leaves the documented contract.
 func normalizeChatResponse(body []byte) (Result, error) {
 	var decoded chatResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
@@ -240,7 +232,6 @@ func classifyTransportError(err error) error {
 
 	switch {
 	case errors.Is(err, context.Canceled):
-		// A canceled context means the caller is gone, so a retry can only burn attempts.
 		return fmt.Errorf("openrouter request canceled by the caller: %w (%w)", err, ErrPermanent)
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout():
 		return fmt.Errorf("openrouter request timed out: %w: %w (%w)", err, ErrTimeout, ErrRetryable)
@@ -274,7 +265,6 @@ func classifyStatusError(status int, body []byte) error {
 	}
 }
 
-// excerptProviderError keeps a short excerpt of the provider's own error message, since the provider controls that text.
 func excerptProviderError(body []byte) string {
 	var providerError struct {
 		Error struct {
@@ -288,7 +278,6 @@ func excerptProviderError(body []byte) string {
 	return ": " + sanitizeProviderMessage(providerError.Error.Message)
 }
 
-// sanitizeProviderMessage strips control characters, collapses whitespace, and bounds the length so provider-controlled text cannot forge log lines or flood an error.
 func sanitizeProviderMessage(message string) string {
 	var printable strings.Builder
 	for _, letter := range message {

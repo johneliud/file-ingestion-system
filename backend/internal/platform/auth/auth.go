@@ -18,7 +18,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// Session policy approved in docs/database-design-specification.md (section 4.2).
 const (
 	sessionDuration              = 30 * 24 * time.Hour
 	sessionIdleTimeout           = 7 * 24 * time.Hour
@@ -30,7 +29,6 @@ type Authenticator struct {
 	*limen.Limen
 	db     *sql.DB
 	config *limen.Config
-	// bridge holds the core captured by the core-bridge plugin, the only way to reach LimenCore.CreateSession.
 	bridge *coreBridge
 }
 
@@ -44,9 +42,7 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 	limenConfig := &limen.Config{
 		BaseURL:  cfg.BaseURL,
 		Database: sqladapter.NewPostgreSQL(db),
-		// Email verification stays disabled: the approved schema has no verifications table and it is out of scope.
-		Email: limen.NewDefaultEmailConfig(limen.WithEmailVerification(limen.WithDisableEmailVerification())),
-		// Password policy and Argon2id parameters follow docs/database-design-specification.md (section 4.1).
+		Email:    limen.NewDefaultEmailConfig(limen.WithEmailVerification(limen.WithDisableEmailVerification())),
 		Plugins: []limen.Plugin{
 			credentialpassword.New(
 				credentialpassword.WithPasswordMinLength(15),
@@ -61,7 +57,6 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 				credentialpassword.WithAutoSignInOnSignUp(false),
 				credentialpassword.WithRequireEmailVerification(false),
 			),
-			// Captures LimenCore because limen.Limen exposes no CreateSession; see core_bridge.go.
 			bridge,
 		},
 		CLI:    &limen.CLIConfig{Enabled: false},
@@ -88,11 +83,9 @@ func New(cfg config.AuthConfig, pool *pgxpool.Pool) (*Authenticator, error) {
 		HTTP: limen.NewDefaultHTTPConfig(
 			limen.WithHTTPSessionCookieName(sessionCookieName),
 			limen.WithHTTPCookiePath("/"),
-			// __Host- cookie prefixes require Secure and a host-only scope.
 			limen.WithHTTPCookieSecure(true),
 			limen.WithHTTPCookieHTTPOnly(true),
 			limen.WithHTTPCookieSameSite(http.SameSiteLaxMode),
-			// Limen's CSRF/origin middleware is disabled: the synchronizer-token design is application-owned.
 			limen.WithHTTPCSRFProtection(false),
 			limen.WithHTTPOriginCheck(false),
 		),

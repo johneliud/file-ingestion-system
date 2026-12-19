@@ -16,13 +16,10 @@ import (
 )
 
 const (
-	// integrationMigrationsDir is the repository migrations directory, relative to this package.
 	integrationMigrationsDir = "../../../migrations"
 
-	// placeholderFileHash is a stand-in for the digest of a stored object.
 	placeholderFileHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	// rollbackTestLockTimeout bounds an upsert that blocks on a row another transaction holds, so the test fails fast instead of hanging.
 	rollbackTestLockTimeout = 250 * time.Millisecond
 )
 
@@ -235,7 +232,6 @@ func TestSaveRollsBackWhenTheUpsertFails(t *testing.T) {
 		t.Fatalf("Save() first error = %v", err)
 	}
 
-	// Another transaction holds the stored summary row, so the upsert blocks on the conflict update and the deadline fails it.
 	blocker, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin locking transaction error = %v", err)
@@ -298,7 +294,6 @@ func TestReadRejectsAStoredInvalidSummary(t *testing.T) {
 	userID := seedUser(t, pool, "stored-invalid@example.com")
 	ctx := context.Background()
 
-	// Rows seeded directly bypass Save, so Read must re-validate instead of returning a summary Save would have rejected.
 	invalidPayloads := []struct {
 		name     string
 		filename string
@@ -360,7 +355,6 @@ func TestSaveScopesToTheOwningUser(t *testing.T) {
 	}
 }
 
-// newTestRepository builds the repository under test over an established pool.
 func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	t.Helper()
 
@@ -372,7 +366,6 @@ func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	return repository
 }
 
-// newSummaryTestPool creates a dedicated database on the test server, applies the repository migrations to it, and drops it afterwards.
 func newSummaryTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -390,7 +383,6 @@ func newSummaryTestPool(t *testing.T) *pgxpool.Pool {
 	defer adminPool.Close()
 
 	name := "summary_repository_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatalf("create summary repository test database %s error = %v", name, err)
 	}
@@ -415,7 +407,6 @@ func newSummaryTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// dropSummaryTestDatabase removes the scratch database a test created, terminating any connection still attached to it.
 func dropSummaryTestDatabase(t *testing.T, baseURL, name string) {
 	t.Helper()
 
@@ -435,13 +426,11 @@ func dropSummaryTestDatabase(t *testing.T, baseURL, name string) {
 	); err != nil {
 		t.Errorf("terminate connections to %s error = %v", name, err)
 	}
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := pool.Exec(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
 		t.Errorf("drop test database %s error = %v", name, err)
 	}
 }
 
-// applySummaryMigrations brings the scratch database to the latest repository migration.
 func applySummaryMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -472,7 +461,6 @@ func applySummaryMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// seedUser inserts a user the document and summary rows can reference.
 func seedUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	t.Helper()
 
@@ -488,7 +476,6 @@ func seedUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	return id
 }
 
-// seedDocument inserts a document row the summary row can reference.
 func seedDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, filename string) uuid.UUID {
 	t.Helper()
 
@@ -502,7 +489,6 @@ func seedDocument(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, filename s
 	return id
 }
 
-// countSummaryRows reads the number of stored summary rows of a document, so the assertions do not depend on the repository's own queries.
 func countSummaryRows(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) int {
 	t.Helper()
 

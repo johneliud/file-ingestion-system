@@ -1,4 +1,3 @@
-/** Identity shape returned by every backend authentication endpoint. */
 export interface UserIdentity {
   readonly id: string;
   readonly email: string;
@@ -15,17 +14,14 @@ export type AuthErrorKind =
   | 'server'
   | 'network';
 
-/** User-facing failure; the message is what the UI may show, so it never carries internal detail. */
 export interface AuthError {
   readonly kind: AuthErrorKind;
   readonly message: string;
 }
 
-/** Password policy mirrored from the backend; the server stays authoritative (docs/database-design-specification.md, section 4.1). */
 export const PASSWORD_MIN_LENGTH = 15;
 export const PASSWORD_MAX_LENGTH = 128;
 
-/** Wording of every failure the application may show; it never carries internal detail. */
 export const MESSAGES = {
   sessionExpired: 'Your session has expired. Please sign in again.',
   invalidCredentials: 'Incorrect email or password.',
@@ -35,7 +31,6 @@ export const MESSAGES = {
   invalidSubmission: 'The server would not accept those details.',
 } as const;
 
-/** Shown when a failure escapes the service's own error mapping. */
 export const UNMAPPED_FAILURE: AuthError = {
   kind: 'contract',
   message: MESSAGES.invalidSubmission,
