@@ -13,7 +13,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 )
 
-// testAuthBaseURL is the allowed Origin of a pre-session request, shared by the engine and the authenticator of the test engines.
 const testAuthBaseURL = "http://localhost:8080"
 
 func TestCSRFTokenEndpointIssuesTokenAfterLogin(t *testing.T) {
@@ -43,7 +42,6 @@ func TestCSRFTokenEndpointIssuesTokenAfterLogin(t *testing.T) {
 		t.Errorf("body = %q, want the raw token exactly once", body)
 	}
 
-	// Only the SHA-256 hash of the issued token is persisted.
 	var storedHash string
 	err := pool.QueryRow(context.Background(),
 		"SELECT csrf_token_hash FROM sessions WHERE token_hash = $1", sessionTokenHash(rawCookieToken(cookie))).
@@ -128,7 +126,6 @@ func TestStateChangingRequestRequiresTheCSRFToken(t *testing.T) {
 			}
 			assertGenericRejection(t, recorder)
 
-			// A rejected state-changing request must not consume the session.
 			if current := serveCurrentUser(engine, cookie); current.Code != http.StatusOK {
 				t.Errorf("current user status = %d, want %d after a rejected request, body = %s",
 					current.Code, http.StatusOK, current.Body.String())
@@ -155,7 +152,6 @@ func TestStateChangingRequestAcceptsTheValidCSRFToken(t *testing.T) {
 func TestStateChangingRequestWithoutASessionStaysUnaffected(t *testing.T) {
 	engine, _, _ := newLoginTestEngine(t)
 
-	// Logout is idempotent for a client with no session at all, so the CSRF guard must not turn it into a rejection.
 	recorder := serveLogout(engine, nil)
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusNoContent, recorder.Body.String())
@@ -191,7 +187,6 @@ func TestPreSessionOriginGuard(t *testing.T) {
 		want   int
 	}{
 		{name: "allowed origin", origin: testAuthBaseURL, want: http.StatusCreated},
-		// A non-browser client sends no Origin header and must not be rejected for that alone.
 		{name: "absent origin", origin: "", want: http.StatusCreated},
 		{name: "disallowed origin", origin: "http://evil.example", want: http.StatusForbidden},
 		{name: "disallowed scheme", origin: "https://localhost:8080", want: http.StatusForbidden},
@@ -268,7 +263,6 @@ func TestRejectionBodiesDoNotDiscloseTheFailedCheck(t *testing.T) {
 		}
 	}
 
-	// The valid token still works after the rejections.
 	if recorder := serveLogoutWithToken(engine, cookie, token); recorder.Code != http.StatusNoContent {
 		t.Errorf("status = %d, want %d for the valid token, body = %s", recorder.Code, http.StatusNoContent, recorder.Body.String())
 	}
@@ -306,7 +300,6 @@ func TestSafeMethodsAreUnaffectedByTheCSRFGuard(t *testing.T) {
 		}
 	}
 
-	// The same route under a state-changing method requires the token, sent under any header casing.
 	token := csrfToken(t, engine, cookie)
 	request := apiRouteRequest(http.MethodPost, "/probe", "")
 	request.AddCookie(cookie)
@@ -326,7 +319,6 @@ func TestCSRFTokenValidationStoreFailureFailsClosed(t *testing.T) {
 	_, cookie := registerAndLogin(t, engine, "csrf.store.failure@example.com")
 	token := csrfToken(t, engine, cookie)
 
-	// requireAuth establishes the session first, so only the token lookup that follows reaches the store.
 	probed := engine.Group("", apiVersion(),
 		requireAuth(authenticator),
 		breakSessionStore(authenticator),
@@ -353,7 +345,6 @@ func TestCSRFTokenEndpointStoreFailureFailsClosed(t *testing.T) {
 	engine, _, authenticator := newLoginTestEngine(t)
 	_, cookie := registerAndLogin(t, engine, "csrf.issue.store.failure@example.com")
 
-	// requireAuth establishes the session first, so only the issue write that follows reaches the store.
 	probed := engine.Group("", apiVersion(),
 		requireAuth(authenticator),
 		breakSessionStore(authenticator),
@@ -376,7 +367,6 @@ func TestCSRFTokenEndpointStoreFailureFailsClosed(t *testing.T) {
 	}
 }
 
-// breakSessionStore closes the store handle so the lookup that follows fails the way a session-store outage would.
 func breakSessionStore(authenticator *auth.Authenticator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := authenticator.Close(); err != nil {
@@ -387,7 +377,6 @@ func breakSessionStore(authenticator *auth.Authenticator) gin.HandlerFunc {
 	}
 }
 
-// csrfToken serves the token endpoint for the given session cookie.
 func csrfToken(t *testing.T, engine *gin.Engine, cookie *http.Cookie) string {
 	t.Helper()
 
@@ -417,7 +406,6 @@ func decodeCSRFToken(t *testing.T, recorder *httptest.ResponseRecorder) string {
 	return response[csrfTokenField]
 }
 
-// assertGenericRejection checks one rejection body against the single message every CSRF and Origin failure answers.
 func assertGenericRejection(t *testing.T, recorder *httptest.ResponseRecorder) {
 	t.Helper()
 
@@ -426,7 +414,6 @@ func assertGenericRejection(t *testing.T, recorder *httptest.ResponseRecorder) {
 	}
 }
 
-// serveLoginWithOrigin serves a login carrying the Origin header a browser client would send.
 func serveLoginWithOrigin(engine *gin.Engine, body, origin string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/auth/sessions", strings.NewReader(body))
@@ -439,7 +426,6 @@ func serveLoginWithOrigin(engine *gin.Engine, body, origin string) *httptest.Res
 	return recorder
 }
 
-// serveRegistrationWithOrigin serves a registration carrying the Origin header a browser client would send.
 func serveRegistrationWithOrigin(engine *gin.Engine, body, origin string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/auth/users", strings.NewReader(body))
