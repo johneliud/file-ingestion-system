@@ -128,6 +128,8 @@ describe('Dashboard', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('Checking your session');
+    expect(fixture.nativeElement.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('svg.animate-spin')).toBeNull();
     expect(fixture.nativeElement.querySelector('dd')).toBeNull();
 
     httpMock.expectOne('/auth/users/me').flush(IDENTITY);
@@ -216,6 +218,8 @@ describe('Dashboard', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('Loading document overview');
+    expect(fixture.nativeElement.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('svg.animate-spin')).toBeNull();
     const docRequest = httpMock.expectOne('/documents');
     docRequest.flush({ documents: DOCUMENTS });
     fixture.detectChanges();
