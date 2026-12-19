@@ -19,8 +19,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// These tests follow the TEST_DATABASE_URL convention: they run only when the storage environment is exported, and skip with a clear message when it is not.
-
 const (
 	storageEndpointVariable  = "STORAGE_ENDPOINT"
 	storageAccessKeyVariable = "STORAGE_ACCESS_KEY"
@@ -28,11 +26,9 @@ const (
 	storageBucketVariable    = "STORAGE_BUCKET"
 	storageUseSSLVariable    = "STORAGE_USE_SSL"
 
-	// integrationTestRegion is the region the test bucket is created in; MinIO accepts it without a bucket-location lookup.
 	integrationTestRegion = "us-east-1"
 )
 
-// storageTestConfig builds the storage configuration from the environment and skips the test when it is incomplete.
 func storageTestConfig(t *testing.T) config.StorageConfig {
 	t.Helper()
 
@@ -76,7 +72,6 @@ func storageTestConfig(t *testing.T) config.StorageConfig {
 	}
 }
 
-// newIntegrationStore builds the store under test and makes sure its bucket exists, so the tests are safe to run in CI where it is created by the compose file or by an earlier run.
 func newIntegrationStore(t *testing.T) *MinioStore {
 	t.Helper()
 
@@ -103,7 +98,6 @@ func newIntegrationStore(t *testing.T) *MinioStore {
 	return store
 }
 
-// integrationPrefix returns a key prefix unique to this test run, so the tests never touch objects another run left behind.
 func integrationPrefix() string {
 	return "integration-tests/" + uuid.NewString() + "/"
 }
@@ -232,7 +226,6 @@ func TestMinioStoreStreamsAnUnknownSizeObjectInParts(t *testing.T) {
 func TestMinioStoreAbortsAnOversizedUnknownSizeUpload(t *testing.T) {
 	base := newIntegrationStore(t)
 
-	// A small limit keeps the test fast while still exercising the streaming abort, because the limit is enforced as the parts are read.
 	cfg := storageTestConfig(t)
 	cfg.MaxUploadBytes = 64 * 1024
 
@@ -356,7 +349,6 @@ func TestMinioStoreReportsAMissingObjectFromGet(t *testing.T) {
 	}
 }
 
-// readTestObject reads the whole object stored under key.
 func readTestObject(t *testing.T, store *MinioStore, key string) []byte {
 	t.Helper()
 
@@ -378,7 +370,6 @@ func readTestObject(t *testing.T, store *MinioStore, key string) []byte {
 	return got
 }
 
-// deleteTestObject removes an object a test created and fails the test when it is still there afterwards.
 func deleteTestObject(t *testing.T, store *MinioStore, key string) {
 	t.Helper()
 
@@ -400,7 +391,6 @@ func deleteTestObject(t *testing.T, store *MinioStore, key string) {
 	}
 }
 
-// testPattern is a deterministic byte source used to stream a large object without holding it in memory.
 type testPattern struct {
 	remaining int64
 	offset    int64
@@ -428,7 +418,6 @@ func (p *testPattern) Read(b []byte) (int, error) {
 	return int(n), nil
 }
 
-// testPatternDigest is the digest of the pattern newTestPattern(size) produces.
 func testPatternDigest(t *testing.T, size int64) string {
 	t.Helper()
 
