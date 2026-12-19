@@ -25,7 +25,6 @@ func TestCheckAcceptsAPDF(t *testing.T) {
 		t.Errorf("MediaType = %q, want %q", inspection.MediaType, want)
 	}
 
-	// The returned content continues the stream after the peek, so the caller stores the whole upload.
 	stored, err := io.ReadAll(inspection.Content)
 	if err != nil {
 		t.Fatalf("read continuation error = %v", err)
@@ -56,7 +55,6 @@ func TestCheckRejectsContentThatDisagreesWithTheExtension(t *testing.T) {
 }
 
 func TestCheckRejectsAPDFWithoutTheLeadingSignature(t *testing.T) {
-	// mimetype accepts a line break or a byte-order mark before the signature, so the media check passes those bytes and the signature check rejects them.
 	cases := []struct {
 		name    string
 		content []byte
@@ -166,12 +164,10 @@ func TestVerifyStoredRejectsAnUnusableRequest(t *testing.T) {
 }
 
 func TestStoredObjectSurfacesAStoreFailureOnRead(t *testing.T) {
-	// A store reports an absent object on the first read rather than from Get, so the failure must reach the caller through the read.
 	reader, err := storedObject(context.Background(), &failingStorage{err: storage.ErrObjectNotFound}, "documents/missing.pdf")
 	if err != nil {
 		t.Fatalf("storedObject() error = %v, want a reader that fails on read", err)
 	}
-	// The assertion below reads the failure, so a close failure cannot change the test outcome.
 	defer func() { _ = reader.Close() }()
 
 	if _, err := reader.Read(make([]byte, 8)); !errors.Is(err, storage.ErrObjectNotFound) {
