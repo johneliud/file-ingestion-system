@@ -81,7 +81,6 @@ func TestNewRunRepositoryRejectsAMissingPool(t *testing.T) {
 }
 
 func TestRunRepositoryGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
-	// The empty pool field proves the guards and validation answer before any statement is issued.
 	repository := &RunRepository{}
 
 	if _, err := repository.CreateOrLoad(context.Background(), CreateRunParams{}); err == nil || errors.Is(err, ErrRunNotFound) {
@@ -128,7 +127,6 @@ func TestRecordedErrorStaysNullWhenNoCauseWasGiven(t *testing.T) {
 	}
 }
 
-// validCreateRunParams returns the run parameters one first attempt records.
 func validCreateRunParams() CreateRunParams {
 	return CreateRunParams{
 		DocumentID:         uuid.New(),
@@ -138,7 +136,6 @@ func validCreateRunParams() CreateRunParams {
 	}
 }
 
-// validAppendSectionParams returns the first section of a run, which no token counts were reported for.
 func validAppendSectionParams() AppendSectionParams {
 	return AppendSectionParams{
 		RunID:              uuid.New(),
