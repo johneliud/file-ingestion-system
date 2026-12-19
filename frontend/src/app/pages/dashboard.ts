@@ -16,6 +16,12 @@ import { AuthService } from '../auth/auth.service';
 import { DocumentUpload } from '../documents/document-upload';
 import { DocumentsService } from '../documents/documents.service';
 import { isDocumentError } from '../documents/documents.models';
+import {
+  LIVE_STATUS_DOT_CLASSES,
+  LIVE_STATUS_LABELS,
+  DocumentsLiveService,
+  LiveUpdateStatus,
+} from '../documents/documents-live.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
 @Component({
@@ -27,6 +33,7 @@ export class Dashboard implements AfterViewInit {
   private readonly auth = inject(AuthService);
   private readonly notifications = inject(NotificationsService);
   private readonly documentsService = inject(DocumentsService);
+  private readonly liveUpdates = inject(DocumentsLiveService);
   private readonly heading = viewChild<ElementRef<HTMLElement>>('dashboardHeading');
   private readonly destroyRef = inject(DestroyRef);
 
@@ -38,6 +45,7 @@ export class Dashboard implements AfterViewInit {
   protected readonly documents = this.documentsService.documents;
   protected readonly isLoadingDocuments = signal(false);
   protected readonly documentsError = signal<string | null>(null);
+  protected readonly liveStatus = this.liveUpdates.liveStatus;
 
   protected readonly totalDocuments = computed(() => this.documents().length);
   protected readonly uploadedDocuments = computed(
@@ -105,5 +113,13 @@ export class Dashboard implements AfterViewInit {
 
   protected retryLoadDocuments(): void {
     this.loadDocuments();
+  }
+
+  protected liveStatusLabel(status: LiveUpdateStatus): string {
+    return LIVE_STATUS_LABELS[status];
+  }
+
+  protected liveStatusDotClass(status: LiveUpdateStatus): string {
+    return LIVE_STATUS_DOT_CLASSES[status];
   }
 }

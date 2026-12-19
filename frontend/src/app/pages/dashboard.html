@@ -9,6 +9,16 @@
       Dashboard
     </h1>
     <p class="text-sm text-muted">Overview of your documents and processing.</p>
+    @if (liveStatusLabel(liveStatus()); as label) {
+      <p role="status" class="flex items-center gap-2 text-xs text-muted">
+        <span
+          class="size-2 rounded-full"
+          [class]="liveStatusDotClass(liveStatus())"
+          aria-hidden="true"
+        ></span>
+        {{ label }}
+      </p>
+    }
   </header>
 
   @if (status() === 'loading') {

@@ -322,4 +322,47 @@ describe('DocumentsService', () => {
       message: DOCUMENT_MESSAGES.network,
     });
   });
+
+  it('applies a streamed event that is newer than the state already held', async () => {
+    await establishSession();
+    const refreshed = firstValueFrom(service.refresh());
+    httpMock.expectOne('/documents').flush({ documents: [DOCUMENT] });
+    await refreshed;
+    const event = {
+      ...DOCUMENT,
+      processing_status: 'extracting' as const,
+      updated_at: '2026-12-17T11:00:00Z',
+    };
+
+    service.applyDocument(event);
+
+    expect(service.documents()).toEqual([event]);
+  });
+
+  it('refuses an event that is older than the state already held', async () => {
+    await establishSession();
+    const newer = {
+      ...DOCUMENT,
+      processing_status: 'extracting',
+      updated_at: '2026-12-17T11:00:00Z',
+    };
+    const refreshed = firstValueFrom(service.refresh());
+    httpMock.expectOne('/documents').flush({ documents: [newer] });
+    await refreshed;
+
+    service.applyDocument(DOCUMENT);
+
+    expect(service.documents()).toEqual([newer]);
+  });
+
+  it('adds a streamed document the list did not hold, newest first', async () => {
+    await establishSession();
+    const refreshed = firstValueFrom(service.refresh());
+    httpMock.expectOne('/documents').flush({ documents: [] });
+    await refreshed;
+
+    service.applyDocument(DOCUMENT);
+
+    expect(service.documents()).toEqual([DOCUMENT]);
+  });
 });

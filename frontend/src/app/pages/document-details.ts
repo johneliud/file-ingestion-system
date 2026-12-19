@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   computed,
+  effect,
   inject,
   signal,
   viewChild,
@@ -25,6 +26,7 @@ import {
   SummaryDownload,
   SummaryResponse,
   isDocumentError,
+  isNewerDocument,
   isPdfDocument,
   pipelineFailed,
   processingStages,
@@ -51,10 +53,33 @@ export class DocumentDetails implements AfterViewInit {
   private readonly heading = viewChild<ElementRef<HTMLElement>>('detailsHeading');
 
   private currentId: string | null = null;
+  private summaryRequestedFor: string | null = null;
 
   protected readonly loadStatus = signal<'loading' | 'error' | 'ready'>('loading');
-  protected readonly document = signal<DocumentMetadata | null>(null);
+  private readonly loadedDocument = signal<DocumentMetadata | null>(null);
   protected readonly loadError = signal<DocumentError | null>(null);
+
+  /** The document the shared live state last reported for this route, if it reported one. */
+  private readonly liveDocument = computed<DocumentMetadata | null>(() => {
+    const id = this.currentId;
+    if (id === null || id === '') {
+      return null;
+    }
+    return this.documentsService.documents().find((document) => document.id === id) ?? null;
+  });
+
+  /** Live state only replaces the loaded document while it is newer, so an older event never wins. */
+  protected readonly document = computed<DocumentMetadata | null>(() => {
+    const live = this.liveDocument();
+    const loaded = this.loadedDocument();
+    if (live === null) {
+      return loaded;
+    }
+    if (loaded === null || isNewerDocument(live, loaded)) {
+      return live;
+    }
+    return loaded;
+  });
 
   protected readonly summary = signal<SummaryResponse | null>(null);
   protected readonly summaryStatus = signal<'idle' | 'loading' | 'ready' | 'missing' | 'error'>(
@@ -213,6 +238,18 @@ export class DocumentDetails implements AfterViewInit {
         this.load(id);
       }
     });
+
+    // A document that reaches completion, now or through the live stream, gains its summary.
+    effect(() => {
+      const document = this.document();
+      if (document === null || document.processing_status !== 'completed') {
+        return;
+      }
+      if (this.summaryRequestedFor === document.id) {
+        return;
+      }
+      this.loadSummary(document.id);
+    });
   }
 
   ngAfterViewInit(): void {
@@ -301,12 +338,13 @@ export class DocumentDetails implements AfterViewInit {
   private load(id: string): void {
     this.loadStatus.set('loading');
     this.loadError.set(null);
-    this.document.set(null);
+    this.loadedDocument.set(null);
     this.summary.set(null);
     this.summaryStatus.set('idle');
     this.summaryError.set(null);
     this.downloadStatus.set('idle');
     this.downloadError.set(null);
+    this.summaryRequestedFor = null;
 
     if (id === '') {
       this.loadStatus.set('error');
@@ -319,12 +357,9 @@ export class DocumentDetails implements AfterViewInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (document) => {
-          this.document.set(document);
+          this.loadedDocument.set(document);
           this.loadStatus.set('ready');
           this.focusHeading();
-          if (document.processing_status === 'completed') {
-            this.loadSummary(id);
-          }
         },
         error: (error: unknown) => {
           this.loadStatus.set('error');
@@ -335,6 +370,7 @@ export class DocumentDetails implements AfterViewInit {
   }
 
   private loadSummary(id: string): void {
+    this.summaryRequestedFor = id;
     this.summaryStatus.set('loading');
     this.summaryError.set(null);
 

@@ -57,7 +57,10 @@ scripts: `prebuild`, `pretest` and `prestart` run `generate:env` before `build`,
 
 The dev server proxies `/auth`, `/documents`, and `/health` to `API_PROXY_TARGET` (`proxy.conf.js`),
 so the browser only ever talks to the dev-server origin and the backend address lives in exactly one
-place. The `/documents` entry also covers the `/documents/events` Server-Sent Events stream.
+place. The `/documents` entry also covers the `/documents/events` Server-Sent Events stream: the proxy
+forwards its body byte by byte and flushes the response head as soon as it arrives, because an event
+stream writes no body byte until its first heartbeat, so heartbeats and events reach the browser
+without buffering.
 Production is same-origin as well; `API_BASE_URL` therefore stays empty by default, and that key is
 the single place to change it if the API is ever served from another origin.
 
@@ -121,6 +124,39 @@ download requests and reuses the existing session handling: a `401` runs the sha
 revalidation and expiry path, while a `404` or `403` on a summary read is treated as "no summary
 available" without disclosing whether the document exists. The backend stays authoritative for
 every state; the client never fabricates progress or lifecycle values.
+
+## Live document updates
+
+The dashboard, the library, and the document details view read the one `DocumentsService` state, and
+the shell (`App`) opens one `GET /documents/events` stream for a signed-in session, so no route owns
+a second lifecycle state machine.
+
+Because `EventSource` cannot send the mandatory `API-Version` header, `DocumentsLiveService` opens
+the stream with `fetch` instead: `API-Version: 1`, `Accept: text/event-stream`, `credentials:
+'include'` for the session cookie, and an `AbortController` for cleanup. The explicit parser reads
+`event:`, multi-line `data:`, blank-line dispatch, and comment lines, so `: heartbeat` and unknown
+fields never reach the application, and a payload that is not the safe document view is dropped
+instead of applied.
+
+Every connection opens with an authoritative `GET /documents` read before the first event is
+applied, and the same read happens again after every reconnect. A streamed event only wins while
+its `updated_at` is strictly newer than the entry already held, so a missed, duplicated, or
+out-of-order event can never replace newer authoritative state, while the authoritative read always
+wins. A processing outcome the baseline read did not yet hold is announced once through the
+existing notification region.
+
+- Reconnect: 1 s, then doubling (2 s, 4 s, 8 s, 16 s) up to a 30 s bound.
+- Polling fallback: after three consecutive failed connection attempts the client falls back to the
+  same authoritative `GET /documents` read every 5 s, and it keeps retrying the stream on the bound
+  schedule above, so it returns to the stream as soon as one opens again.
+- Cleanup: the stream, the reconnect wait, and the fallback are released on logout, on a 401 (the
+  shared session revalidation and expiry handling), on service destruction, and whenever the shell
+  is destroyed. A hidden document releases the connection and reconciles again when the tab returns.
+
+`liveStatus` (`idle`, `connecting`, `live`, `polling`) is rendered as a small status line under the
+dashboard and library headings, with `role="status"` on the same pattern the loading states use, so a
+visitor can see when the fallback is in charge. Nothing here invents progress: the backend stays the
+source of truth, and a status the database does not hold is never displayed.
 
 ## Production build
 
@@ -186,8 +222,8 @@ MinIO root credentials and the bucket it creates, so the values above match the 
 `STORAGE_USE_SSL=true` only when the endpoint speaks HTTPS.
 
 The specs (`e2e/auth.spec.ts`, `e2e/security.spec.ts`, `e2e/a11y.spec.ts`,
-`e2e/upload.spec.ts`, `e2e/library.spec.ts`, and `e2e/document-details.spec.ts`, plus
-`e2e/helpers.ts`, all tracked in git) each
+`e2e/upload.spec.ts`, `e2e/library.spec.ts`, `e2e/document-details.spec.ts`, and
+`e2e/document-live.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each
 register a fresh account whose address carries a `crypto.randomUUID()` suffix, so the suite is
 re-runnable against the same database. The upload spec covers success, PDF-only and size
 validation, keyboard submission, and session expiry at desktop and mobile widths. Its screenshots
@@ -198,7 +234,12 @@ failed load with retry at both widths; its screenshots are written to
 pending, non-PDF pending, failed-processing, failed-upload, missing-summary, and refused-not-found
 records directly in the test database, drives detail through the library the way a user does,
 verifies the `.txt` download filename, and checks that no screen overflows horizontally; its
-screenshots are written to `../artifacts/screenshots/issue-095/implementation/`. To verify
+screenshots are written to `../artifacts/screenshots/issue-095/implementation/`. The live updates
+spec registers an account, seeds one document directly in the test database, and then changes the
+persisted state with `psql` while the library stays open, so it asserts that the row updates through
+the stream without a reload, that blocking the stream falls back to the bounded polling read, that
+expiring the session releases the stream, and that a hidden tab reconnects and reconciles on return;
+its screenshots are written to `../artifacts/screenshots/issue-096/implementation/`. To verify
 manually, start the dev server, sign in, and open `/dashboard`, `/library`, and a
 `/documents/:id` detail page at desktop and mobile widths.
 

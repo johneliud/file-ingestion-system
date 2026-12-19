@@ -71,6 +71,19 @@ const FAILED_UPLOAD: DocumentMetadata = {
   completed_at: null,
 };
 
+const PENDING_PDF: DocumentMetadata = {
+  ...PDF_DOCUMENT,
+  processing_status: 'pending',
+  completed_at: null,
+  updated_at: '2026-12-17T10:00:00Z',
+};
+
+const EXTRACTING: DocumentMetadata = {
+  ...PENDING_PDF,
+  processing_status: 'extracting',
+  updated_at: '2026-12-17T11:00:00Z',
+};
+
 describe('DocumentLibrary', () => {
   let fixture: ComponentFixture<DocumentLibrary>;
   let httpMock: HttpTestingController;
@@ -146,6 +159,18 @@ describe('DocumentLibrary', () => {
         'a[href="/documents/f37f7a5f-33f3-4e91-a59b-e5a41b0f84a5"]',
       ),
     ).not.toBeNull();
+  });
+
+  it('applies a streamed document event to the rendered row without a reload', async () => {
+    await renderWithDocuments([PENDING_PDF]);
+
+    TestBed.inject(DocumentsService).applyDocument(EXTRACTING);
+    fixture.detectChanges();
+
+    const rows = fixture.nativeElement.querySelectorAll('table tbody tr');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Extracting');
+    httpMock.expectNone('/documents');
   });
 
   it('shows processing note for non-PDF pending documents', async () => {

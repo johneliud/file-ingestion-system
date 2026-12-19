@@ -53,7 +53,8 @@ for (const viewport of [
       expect(uploadResponse.request().headers()['x-csrf-token']).toBeTruthy();
       await refreshed;
 
-      await expect(page.getByRole('status')).toHaveText(
+      // The live update status line is a second status region, so the notice is read from its own.
+      await expect(page.locator('app-notifications').getByRole('status')).toHaveText(
         'issue-093.pdf uploaded successfully. Processing starts next.',
       );
       await expect(page.getByRole('button', { name: 'Upload PDF' })).toBeEnabled();
@@ -152,7 +153,7 @@ for (const viewport of [
 
       await page.getByRole('button', { name: 'Upload PDF' }).click();
 
-      await expect(page.getByRole('status')).toHaveText(
+      await expect(page.locator('app-notifications').getByRole('status')).toHaveText(
         'Your session has expired. Please sign in again.',
       );
       await expect(page.getByText('Your session has ended.')).toBeVisible();
