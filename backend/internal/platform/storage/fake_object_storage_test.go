@@ -8,7 +8,6 @@ import (
 	"io"
 )
 
-// fakeObjectStorage is an in-memory ObjectStorage that enforces the same documented rules as the MinIO adapter.
 type fakeObjectStorage struct {
 	objects        map[string]fakeObject
 	maxUploadBytes int64
@@ -63,7 +62,6 @@ func (f *fakeObjectStorage) Get(_ context.Context, key string) (io.ReadCloser, e
 
 	object, ok := f.objects[key]
 	if !ok {
-		// The real store issues the request lazily, so the failure surfaces on the first read.
 		return errorReadCloser{err: fmt.Errorf("get object: %w", ErrObjectNotFound)}, nil
 	}
 
@@ -90,7 +88,6 @@ func (f *fakeObjectStorage) Exists(_ context.Context, key string) (bool, error) 
 	return ok, nil
 }
 
-// errorReadCloser fails every read with the same error.
 type errorReadCloser struct {
 	err error
 }
