@@ -30,29 +30,21 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
-// These tests follow the TEST_DATABASE_URL and STORAGE_* conventions: they run only when both are exported, and skip with a clear message when they are not. Every case gets its own database, so a pass only ever sees the rows it reserved.
-
 const (
-	// extractionMigrationsDir is the repository migrations directory, relative to this package.
 	extractionMigrationsDir = "../../../migrations"
 
-	// extractionMaxPDFBytes and extractionMaxPages bound the extraction the worker under test runs.
 	extractionMaxPDFBytes int64 = 1 << 20
 	extractionMaxPages          = 100
 
-	// extractionTimeout bounds one extraction, and extractionRenewalInterval is how often the worker under test renews a lease.
 	extractionTimeout         = 30 * time.Second
 	extractionRenewalInterval = 30 * time.Second
 
-	// extractionMaxAttempts is the attempt bound the upload writes onto a job.
 	extractionMaxAttempts = 3
 
-	// summarizationModel is the model the fake provider answers with, and summarizationStatus the status the stored summary carries.
 	summarizationModel  = "test-summarization-model"
 	summarizationStatus = "completed"
 )
 
-// summarizationAnswer is the structured summary the fake provider answers every call with.
 var summarizationAnswer = map[string]any{
 	"overview":           "The document reports revenue for two quarters.",
 	"key_points":         []string{"Quarter one revenue"},
@@ -61,7 +53,6 @@ var summarizationAnswer = map[string]any{
 	"notable_details":    []string{"Two pages of revenue figures."},
 }
 
-// firstPageLine and secondPageLine are the known text the uploaded document carries on each of its pages.
 const (
 	firstPageLine  = "Quarter one revenue"
 	secondPageLine = "Quarter two revenue"
@@ -91,10 +82,8 @@ func TestWorkerPassExtractsTheUploadedDocumentAndCompletesTheJob(t *testing.T) {
 		t.Fatalf("RunOnce() error = %v", err)
 	}
 
-	// The stored result is read straight from the tables, so the assertions do not depend on the repository that wrote it.
 	assertStoredExtraction(t, pool, contentRepository, documentID, row.userID)
 
-	// Both the extraction and the summarization stage ran, so the document is completed and its completion time is stamped.
 	processing, completedAt := documentLifecycle(t, pool, documentID)
 	if processing != "completed" {
 		t.Errorf("processing status = %q, want completed", processing)
@@ -111,7 +100,6 @@ func TestWorkerPassExtractsTheUploadedDocumentAndCompletesTheJob(t *testing.T) {
 		t.Errorf("job lease = %v, want the token it completed under kept for diagnostics", job.leaseToken)
 	}
 
-	// The summary, the run and its sections are read straight from the tables, so the assertions do not depend on the repositories that wrote them.
 	assertStoredSummary(t, pool, documentID, row.userID)
 	if rows := countRows(t, pool, "summarization_runs", documentID); rows != 1 {
 		t.Errorf("stored run rows = %d, want 1", rows)
@@ -120,7 +108,6 @@ func TestWorkerPassExtractsTheUploadedDocumentAndCompletesTheJob(t *testing.T) {
 		t.Errorf("stored summary rows = %d, want 1", rows)
 	}
 
-	// The job already completed, so a second pass claims no job and leaves the stored result unchanged.
 	if err := workerApplication.RunOnce(ctx); !errors.Is(err, jobs.ErrNoEligibleJob) {
 		t.Errorf("RunOnce() second error = %v, want jobs.ErrNoEligibleJob", err)
 	}
@@ -134,7 +121,6 @@ func TestWorkerPassExtractsTheUploadedDocumentAndCompletesTheJob(t *testing.T) {
 	}
 }
 
-// assertStoredSummary checks the stored summary of a document against the answer the fake provider gave.
 func assertStoredSummary(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, userID string) {
 	t.Helper()
 
@@ -200,7 +186,6 @@ func assertStoredSummary(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID,
 		t.Error("summarization run completed_at = nil, want the completion stamped")
 	}
 
-	// The owner reads the summary back through the repository, so the stored row answers the read path too.
 	repository := newSummaryRepository(t, pool)
 	summary, err := repository.Read(ctx, owner, documentID)
 	if err != nil {
@@ -211,7 +196,6 @@ func assertStoredSummary(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID,
 	}
 }
 
-// newSummaryRepository builds the document summary repository the stored summaries are read with.
 func newSummaryRepository(t *testing.T, pool *pgxpool.Pool) *summaries.Repository {
 	t.Helper()
 
@@ -265,7 +249,6 @@ func TestWorkerPassExhaustsTheAttemptsOfAMalformedDocument(t *testing.T) {
 	ctx := context.Background()
 
 	cookie, token := documentTestSession(t, engine)
-	// The upload flow accepts the document, because its bytes carry the PDF structure the streaming check looks for.
 	recorder := serveDocumentUpload(t, engine, cookie, token, "malformed.pdf", pdfUpload())
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
@@ -314,13 +297,11 @@ func TestWorkerPassExhaustsTheAttemptsOfAMalformedDocument(t *testing.T) {
 	if rows := countRows(t, pool, "document_contents", documentID); rows != 0 {
 		t.Errorf("stored result rows = %d, want none for a malformed document", rows)
 	}
-	// The stored object stays untouched, so a later recovery pass can read it again.
 	if !objectStored(t, store, row.storageKey) {
 		t.Error("the object of the malformed document was removed, want it kept")
 	}
 }
 
-// newExtractionTestEngine builds the upload endpoint over the pool and store of one case.
 func newExtractionTestEngine(t *testing.T, pool *pgxpool.Pool, store storage.ObjectStorage) *gin.Engine {
 	t.Helper()
 
@@ -358,7 +339,6 @@ func newExtractionTestEngine(t *testing.T, pool *pgxpool.Pool, store storage.Obj
 	return newEngine(cfg, testLogger(t), func(ctx context.Context) error { return nil }, authenticator, repository, jobRepository, store, summaryRepository)
 }
 
-// newExtractionWorker builds the worker application that runs one pass over the same database the upload endpoint wrote to.
 func newExtractionWorker(t *testing.T, poolURL string) *worker.Application {
 	t.Helper()
 
@@ -391,7 +371,6 @@ func newExtractionWorker(t *testing.T, poolURL string) *worker.Application {
 	return application
 }
 
-// summarizationConfiguration answers the provider settings the worker under test summarizes with, pointed at a fake provider that answers with one structured summary.
 func summarizationConfiguration(t *testing.T) config.OpenRouterConfig {
 	t.Helper()
 
@@ -405,7 +384,6 @@ func summarizationConfiguration(t *testing.T) config.OpenRouterConfig {
 	}
 }
 
-// fakeSummarizationProvider serves the OpenRouter chat completions contract the provider adapter reads, so the worker under test never reaches the network.
 func fakeSummarizationProvider(t *testing.T) *httptest.Server {
 	t.Helper()
 
@@ -440,7 +418,6 @@ func fakeSummarizationProvider(t *testing.T) *httptest.Server {
 	return server
 }
 
-// assertStoredExtraction checks the stored result of a document against the ordered chunks and page numbers its pages carry.
 func assertStoredExtraction(t *testing.T, pool *pgxpool.Pool, repository *contents.Repository, documentID uuid.UUID, userID string) {
 	t.Helper()
 
@@ -480,7 +457,6 @@ func assertStoredExtraction(t *testing.T, pool *pgxpool.Pool, repository *conten
 		}
 	}
 
-	// The chunk rows are read straight from the table, so the stored order is confirmed independently of the read query.
 	rows, err := pool.Query(ctx, `SELECT chunk_index, page_number, text FROM document_content_chunks
 		WHERE document_id = $1 ORDER BY chunk_index`, documentID)
 	if err != nil {
@@ -515,7 +491,6 @@ func assertStoredExtraction(t *testing.T, pool *pgxpool.Pool, repository *conten
 	}
 }
 
-// processingJobRow is one processing_jobs row, read straight from the table.
 type processingJobRow struct {
 	status      string
 	attempts    int
@@ -524,7 +499,6 @@ type processingJobRow struct {
 	lastError   *string
 }
 
-// storedProcessingJob reads the processing job row of a document.
 func storedProcessingJob(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) processingJobRow {
 	t.Helper()
 
@@ -540,7 +514,6 @@ func storedProcessingJob(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID)
 	return job
 }
 
-// releaseProcessingJob moves a requeued job to the head of the queue, so a case does not wait out the retry delay.
 func releaseProcessingJob(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
@@ -553,7 +526,6 @@ func releaseProcessingJob(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID
 	}
 }
 
-// markDocumentDeleting moves a row into the deletion lifecycle the way a deletion request does.
 func markDocumentDeleting(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
@@ -566,7 +538,6 @@ func markDocumentDeleting(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID
 	}
 }
 
-// documentLifecycle reads the processing lifecycle columns of a document straight from the table.
 func documentLifecycle(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) (string, *time.Time) {
 	t.Helper()
 
@@ -585,11 +556,9 @@ func documentLifecycle(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) (
 	return processing, completedAt
 }
 
-// countRows counts the rows of one table that belong to a document.
 func countRows(t *testing.T, pool *pgxpool.Pool, table string, documentID uuid.UUID) int {
 	t.Helper()
 
-	// The table name comes from this file alone, and the document id stays a parameter.
 	var rows int
 	if err := pool.QueryRow(
 		context.Background(),
@@ -602,7 +571,6 @@ func countRows(t *testing.T, pool *pgxpool.Pool, table string, documentID uuid.U
 	return rows
 }
 
-// newContentRepository builds the extraction content repository the stored results are read with.
 func newContentRepository(t *testing.T, pool *pgxpool.Pool) *contents.Repository {
 	t.Helper()
 
@@ -614,7 +582,6 @@ func newContentRepository(t *testing.T, pool *pgxpool.Pool) *contents.Repository
 	return repository
 }
 
-// newExtractionTestPool creates a dedicated database on the test server, applies the repository migrations to it, and drops it afterwards; it also answers the URL the worker process connects with.
 func newExtractionTestPool(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 
@@ -632,7 +599,6 @@ func newExtractionTestPool(t *testing.T) (*pgxpool.Pool, string) {
 	defer adminPool.Close()
 
 	name := "extraction_pipeline_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatalf("create the extraction pipeline test database %s error = %v", name, err)
 	}
@@ -658,7 +624,6 @@ func newExtractionTestPool(t *testing.T) (*pgxpool.Pool, string) {
 	return pool, databaseURL(t, baseURL, name)
 }
 
-// databaseURL answers the URL of one scratch database on the test server, written from its name rather than from the parsed configuration, so the worker process connects to the database the upload endpoint wrote to.
 func databaseURL(t *testing.T, baseURL, name string) string {
 	t.Helper()
 
@@ -671,7 +636,6 @@ func databaseURL(t *testing.T, baseURL, name string) string {
 	return parsed.String()
 }
 
-// dropExtractionTestDatabase removes the scratch database a test created, terminating any connection still attached to it.
 func dropExtractionTestDatabase(t *testing.T, baseURL, name string) {
 	t.Helper()
 
@@ -691,13 +655,11 @@ func dropExtractionTestDatabase(t *testing.T, baseURL, name string) {
 	); err != nil {
 		t.Errorf("terminate the connections to %s error = %v", name, err)
 	}
-	// PostgreSQL cannot parameterize DDL, and the name is generated in-process from a UUID, never user input.
 	if _, err := pool.Exec(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
 		t.Errorf("drop the test database %s error = %v", name, err)
 	}
 }
 
-// applyExtractionMigrations brings the scratch database to the latest repository migration.
 func applyExtractionMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
@@ -728,7 +690,6 @@ func applyExtractionMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// twoPagePDF builds a PDF that shows one known line of text on each of its pages, so the extraction the worker performs reads the lines back in page order.
 func twoPagePDF(t *testing.T, lines ...string) []byte {
 	t.Helper()
 
@@ -743,7 +704,7 @@ func twoPagePDF(t *testing.T, lines ...string) []byte {
 	total := firstPageNumber
 	for index := range lines {
 		pageNumbers[index] = total
-		total += 2 // the content stream object follows its page object
+		total += 2
 	}
 
 	var body bytes.Buffer
@@ -772,7 +733,6 @@ func twoPagePDF(t *testing.T, lines ...string) []byte {
 	}
 
 	startOfXref := body.Len()
-	// A bytes.Buffer takes every byte a write offers, so the formatted writes below ignore the errors they report.
 	_, _ = fmt.Fprintf(&body, "xref\n0 %d\n", total)
 	body.WriteString("0000000000 65535 f \n")
 	for number := 1; number < total; number++ {
@@ -783,7 +743,6 @@ func twoPagePDF(t *testing.T, lines ...string) []byte {
 	return body.Bytes()
 }
 
-// pageReferences lists the page objects the page tree inherits, in page order.
 func pageReferences(pageNumbers []int) string {
 	references := make([]string, len(pageNumbers))
 	for index, number := range pageNumbers {
@@ -793,7 +752,6 @@ func pageReferences(pageNumbers []int) string {
 	return strings.Join(references, " ")
 }
 
-// textContent wraps a line in a content stream that shows it, which the plain-text reader returns with the newline the text operator emits.
 func textContent(line string) []byte {
 	var content bytes.Buffer
 	content.WriteString("BT /F1 12 Tf 72 720 Td\n")
