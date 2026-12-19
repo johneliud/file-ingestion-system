@@ -26,7 +26,6 @@ const (
 	defaultJobRecoveryBatchSize    = 50
 )
 
-// JobsConfig holds the processing job timings both processes need: the API writes the configured attempt bound onto every job it enqueues, and the worker claims, leases and requeues jobs by the rest.
 type JobsConfig struct {
 	MaxAttempts          int
 	LeaseDuration        time.Duration
@@ -37,7 +36,6 @@ type JobsConfig struct {
 	RecoveryBatchSize    int
 }
 
-// loadJobsConfig loads the processing job configuration, which both the API and the worker process validate at startup.
 func loadJobsConfig() (JobsConfig, error) {
 	maxAttempts := defaultJobMaxAttempts
 	if value, ok := os.LookupEnv(jobMaxAttemptsVariable); ok {
@@ -93,7 +91,6 @@ func loadJobsConfig() (JobsConfig, error) {
 	}, nil
 }
 
-// loadJobDuration reads one job duration, falling back to the default when the variable is absent.
 func loadJobDuration(variable string, fallback time.Duration) (time.Duration, error) {
 	if value, ok := os.LookupEnv(variable); ok {
 		parsed, err := time.ParseDuration(strings.TrimSpace(value))
