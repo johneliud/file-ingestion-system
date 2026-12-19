@@ -10,8 +10,6 @@ import {
   uniqueEmail,
 } from './helpers';
 
-/** End-to-end coverage of the live document stream against the real backend; nothing is stubbed. */
-
 function runSql(sql: string): void {
   execFileSync('psql', [testDatabaseUrl(), '-v', 'ON_ERROR_STOP=1'], {
     input: sql,
@@ -39,7 +37,6 @@ function seedDocument(email: string, id: string, filename: string): void {
   `);
 }
 
-/** Persisted state changes the way the worker would, so the stream has a real change to report. */
 function moveProcessing(id: string, status: 'extracting' | 'summarizing' | 'completed'): void {
   const completedAt = status === 'completed' ? 'now()' : 'NULL';
   runSql(`
@@ -49,7 +46,6 @@ function moveProcessing(id: string, status: 'extracting' | 'summarizing' | 'comp
   `);
 }
 
-/** Hides and shows the document the way a backgrounded tab does, which the browser will not do. */
 function setVisibility(page: Page, state: 'visible' | 'hidden'): Promise<void> {
   return page.evaluate((visibility) => {
     Object.defineProperty(document, 'visibilityState', {
@@ -114,7 +110,6 @@ for (const viewport of [
       moveProcessing(id, 'extracting');
       await expect(row).toContainText('Extracting');
 
-      // The tab is backgrounded while the persisted state changes, so the return reconciles it.
       await setVisibility(page, 'hidden');
       await expect(page.getByText('Live updates on')).toBeHidden();
       moveProcessing(id, 'completed');
@@ -160,7 +155,6 @@ for (const viewport of [
         fullPage: true,
       });
 
-      // The fallback still reads authoritative state, so a persisted change reaches the row.
       moveProcessing(id, 'extracting');
       await expect(row).toContainText('Extracting');
       await page.unroute('**/documents/events');
@@ -178,7 +172,6 @@ for (const viewport of [
 
       const streamRequests = countEventStreamRequests(page);
       expireUserSessions(email);
-      // An open stream keeps its session server side, so the refusal arrives with the reconnect.
       await setVisibility(page, 'hidden');
       await setVisibility(page, 'visible');
 
