@@ -5,7 +5,6 @@ import {
   readEventStream,
 } from './documents-events-stream';
 
-/** A response body the test feeds by hand, so no real network or timer is involved. */
 interface ControlledStream {
   readonly response: Response;
   push(chunk: string): void;
@@ -33,7 +32,6 @@ function controlledStream(): ControlledStream {
   };
 }
 
-/** Gives the reader loop a turn without depending on wall clock time. */
 async function settle(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
