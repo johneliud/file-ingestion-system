@@ -15,13 +15,10 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
-// ErrNotFound reports that no document with the requested id belongs to the requesting user.
 var ErrNotFound = errors.New("document not found")
 
-// storageKeyPrefix is the prefix every stored document object carries, so a key names its owner without the original filename.
 const storageKeyPrefix = "users/"
 
-// markUploadedQuery and markFailedQuery are the two guarded transitions that leave the uploading state, and neither is reachable from a terminal state.
 const (
 	markUploadedQuery = `UPDATE documents
 	   SET upload_status = 'uploaded', file_size_bytes = $3, sha256 = $4, updated_at = now()
@@ -31,7 +28,6 @@ const (
 	 WHERE id = $1 AND user_id = $2 AND upload_status = 'uploading'`
 )
 
-// Document is one row of the approved documents table, whose three lifecycles are tracked by separate constrained columns.
 type Document struct {
 	ID               uuid.UUID
 	UserID           uuid.UUID
@@ -41,34 +37,25 @@ type Document struct {
 	FileExtension    string
 	FileSizeBytes    int64
 	SHA256           string
-	// UploadStatus is uploading, uploaded or failed, and never returns to uploading once it left it.
-	UploadStatus string
-	// ProcessingStatus is pending, extracting, summarizing, completed or failed, and stays pending while the upload is not uploaded.
+	UploadStatus     string
 	ProcessingStatus string
-	// DeletionStatus is active or deleting, and is independent of both status columns.
-	DeletionStatus string
-	// CompletedAt is set only when processing_status becomes completed.
-	CompletedAt *time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	DeletionStatus   string
+	CompletedAt      *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
-// CompleteUploadFunc is the companion write the upload runs in the same transaction as the guarded upload transition; it runs only when that transition applied.
 type CompleteUploadFunc func(ctx context.Context, tx pgx.Tx) error
 
-// ReserveParams carries the metadata a document row is reserved with, before any bytes of the upload are written.
 type ReserveParams struct {
 	UserID           uuid.UUID
 	OriginalFilename string
 	MIMEType         string
 	FileExtension    string
-	// FileSizeBytes is the size the client declared; MarkUploaded records the size that was actually stored.
-	FileSizeBytes int64
-	// SHA256 is ignored on insert; the column only holds the digest measured once MarkUploaded records it.
-	SHA256 string
+	FileSizeBytes    int64
+	SHA256           string
 }
 
-// Repository reads and writes document rows, and every statement it issues binds its values as parameters.
 type Repository struct {
 	pool *pgxpool.Pool
 }
@@ -106,7 +93,6 @@ func (r *Repository) Reserve(ctx context.Context, params ReserveParams) (*Docume
 		params.MIMEType,
 		params.FileExtension,
 		params.FileSizeBytes,
-		// The digest is unverified until the upload stream is measured and MarkUploaded records it.
 		"",
 	))
 	if err != nil {
@@ -182,7 +168,6 @@ func (r *Repository) MarkExtracting(ctx context.Context, userID, documentID uuid
 		return false, errors.New("mark extracting: document id is required")
 	}
 
-	// An attempt that already reached the extraction stage re-enters it, because summarisation has not run yet; an attempt whose document already reached summarisation stays in that stage, because its extraction result is stored and the run resumes. An upload that has not settled stays on the pending placeholder.
 	const query = `UPDATE documents
 	   SET processing_status = CASE WHEN processing_status = 'summarizing' THEN processing_status ELSE 'extracting' END,
 	       updated_at = now()
@@ -254,13 +239,11 @@ func (r *Repository) ListByUser(ctx context.Context, userID uuid.UUID) ([]*Docum
 	return documents, nil
 }
 
-// maxMIMETypeLength and maxFileExtensionLength mirror the VARCHAR widths of mime_type and file_extension.
 const (
 	maxMIMETypeLength      = 127
 	maxFileExtensionLength = 10
 )
 
-// validateReserveParams rejects the values the documents columns cannot hold, so a bad reservation fails before it reaches the store.
 func validateReserveParams(params ReserveParams) error {
 	if params.UserID == uuid.Nil {
 		return errors.New("reserve document: user id is required")
@@ -290,12 +273,10 @@ func validateReserveParams(params ReserveParams) error {
 	return nil
 }
 
-// storageKey derives the opaque key an upload's object is stored under from the server-generated identifiers alone.
 func storageKey(userID, documentID uuid.UUID) string {
 	return storageKeyPrefix + userID.String() + "/" + documentID.String()
 }
 
-// scanDocument reads one documents row, whatever query produced it.
 func scanDocument(row pgx.Row) (*Document, error) {
 	var document Document
 	err := row.Scan(
@@ -321,7 +302,6 @@ func scanDocument(row pgx.Row) (*Document, error) {
 	return &document, nil
 }
 
-// affectedOne reports whether an UPDATE reached exactly the one row its guard selected.
 func affectedOne(tag pgconn.CommandTag, err error) (bool, error) {
 	if err != nil {
 		return false, err
