@@ -10,7 +10,6 @@ import { Register } from './register';
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
 const LONG_PASSWORD = 'correct horse battery staple';
 
-/** Lets the submission action finish before the template is inspected again. */
 async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
   fixture.detectChanges();
@@ -38,7 +37,6 @@ describe('Register', () => {
   });
 
   afterEach(() => {
-    // Notifications close themselves on timers; clear them so no test leaks into the next.
     const service = TestBed.inject(NotificationsService);
     for (const notification of service.notifications()) {
       service.dismiss(notification.id);
@@ -84,7 +82,6 @@ describe('Register', () => {
   });
 
   it('shows the validation message the server answers with, verbatim', async () => {
-    // The client mirrors the backend policy, so this path covers a server that is stricter than the form.
     const rejection = 'invalid registration input: password must be at least 15 characters';
     fixture.detectChanges();
     page.setField('email', IDENTITY.email);
@@ -167,12 +164,10 @@ describe('Register', () => {
     expect(navigate).toHaveBeenCalledWith(['/login'], {
       queryParams: { registered: IDENTITY.email },
     });
-    // Registration never signs the visitor in.
     expect(TestBed.inject(AuthService).isAuthenticated()).toBe(false);
   });
 
   it('disables the submit button while the server is answering', async () => {
-    // Navigating on success is covered above; here the router must not run.
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
     fixture.detectChanges();
     page.setField('email', IDENTITY.email);
@@ -192,7 +187,6 @@ describe('Register', () => {
   });
 });
 
-/** Small page object so the assertions read like the interaction they describe. */
 class RegisterPage {
   constructor(private readonly fixture: ComponentFixture<Register>) {}
 
