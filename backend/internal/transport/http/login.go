@@ -10,7 +10,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/auth"
 )
 
-// loginHandler authenticates and creates a session; the session token travels only in the cookie, never in the body, and every credential failure answers the same 401.
 func loginHandler(logger *slog.Logger, authenticator *auth.Authenticator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var request struct {
@@ -36,7 +35,6 @@ func loginHandler(logger *slog.Logger, authenticator *auth.Authenticator) gin.Ha
 			return
 		}
 
-		// Never answer 201 without the session cookie.
 		if result == nil || result.Cookie == nil {
 			logger.Error("login produced no session cookie")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "login failed"})
