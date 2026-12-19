@@ -11,7 +11,6 @@ import { DocumentsLiveService } from './documents/documents-live.service';
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
 const TOKEN = 'synchronizer-token-of-the-current-session';
 
-/** A stream that stays open until the shell stops it, so no timestamp is needed. */
 function openStream(): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({ start() {} });
 }
@@ -47,7 +46,6 @@ describe('App', () => {
 
     const revalidation = firstValueFrom(TestBed.inject(AuthService).revalidate());
     TestBed.inject(HttpTestingController).expectOne('/auth/users/me').flush(IDENTITY);
-    // The confirmed session owns a synchronizer token, so one is issued for it.
     TestBed.inject(HttpTestingController).expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
     await revalidation;
     rendered.fixture.detectChanges();
@@ -112,7 +110,6 @@ describe('App', () => {
     );
     const { fixture } = await establishSession();
 
-    // The authoritative read the connection opens with, before any event is applied.
     TestBed.inject(HttpTestingController).expectOne('/documents').flush({ documents: [] });
     fixture.detectChanges();
 
