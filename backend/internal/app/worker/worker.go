@@ -22,10 +22,8 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarizer"
 )
 
-// idleClaimInterval is the pause between two claims of an empty queue, because PostgreSQL LISTEN/NOTIFY is not wired yet and the jobs table stays the source of truth.
 const idleClaimInterval = time.Second
 
-// Application is the worker process: it claims processing jobs and runs the extraction pipeline over them until the context is cancelled.
 type Application struct {
 	logger      *slog.Logger
 	pool        *pgxpool.Pool
@@ -49,7 +47,6 @@ func New(ctx context.Context, cfg config.WorkerConfig) (*Application, error) {
 	return application, nil
 }
 
-// buildApplication assembles the collaborators the extraction pipeline runs over, so a failed build closes the pool the start already opened.
 func buildApplication(dependencies *platformapp.Dependencies, cfg config.WorkerConfig) (*Application, error) {
 	store, err := storage.NewMinioStore(cfg.Storage)
 	if err != nil {
@@ -96,7 +93,6 @@ func buildApplication(dependencies *platformapp.Dependencies, cfg config.WorkerC
 		return nil, err
 	}
 
-	// The token budgets come from the provider configuration; every other engine bound falls back to its documented default.
 	summarizationEngine, err := summarizer.NewEngine(provider, runRepository, summarizer.Config{
 		MaxInputTokens:  cfg.Summarization.MaxInputTokens,
 		MaxOutputTokens: cfg.Summarization.MaxOutputTokens,
@@ -191,7 +187,6 @@ func (a *Application) Run(ctx context.Context) error {
 			a.consume(ctx)
 		})
 	}
-	// In-flight jobs finish or abandon under the cancelled context, so a shutdown leaves no half-written result behind.
 	running.Wait()
 
 	a.pool.Close()
@@ -200,7 +195,6 @@ func (a *Application) Run(ctx context.Context) error {
 	return nil
 }
 
-// consume runs one pass after another until the context is cancelled: a claimed job is followed straight away by the next claim, while an empty queue or a failed one is retried after the idle pause.
 func (a *Application) consume(ctx context.Context) {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -213,7 +207,6 @@ func (a *Application) consume(ctx context.Context) {
 		}
 		switch {
 		case errors.Is(err, jobs.ErrNoEligibleJob):
-			// An empty queue is the documented answer, not a failure an operator has to see.
 		case errors.Is(err, context.Canceled):
 			return
 		default:
@@ -226,7 +219,6 @@ func (a *Application) consume(ctx context.Context) {
 	}
 }
 
-// pause waits out the idle interval, reporting false once the context is cancelled.
 func (a *Application) pause(ctx context.Context) bool {
 	select {
 	case <-ctx.Done():
