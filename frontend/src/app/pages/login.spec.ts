@@ -41,7 +41,6 @@ describe('Login', () => {
   });
 
   afterEach(() => {
-    // Notifications close themselves on timers; clear them so no test leaks into the next.
     const service = TestBed.inject(NotificationsService);
     for (const notification of service.notifications()) {
       service.dismiss(notification.id);
@@ -165,7 +164,6 @@ describe('Login', () => {
   });
 
   it('sends a visitor who was promised another origin to the dashboard instead', async () => {
-    // A browser reads the backslash as a forward slash, so /\evil.com leaves this application.
     queryParams.set('returnUrl', '/\\evil.com');
     const navigateByUrl = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
     fixture.detectChanges();
@@ -197,7 +195,6 @@ describe('Login', () => {
   });
 });
 
-/** Lets the submission action finish before the template is inspected again. */
 async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
   fixture.detectChanges();
