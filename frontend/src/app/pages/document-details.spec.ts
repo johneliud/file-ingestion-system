@@ -63,6 +63,18 @@ const PENDING_NON_PDF: DocumentMetadata = {
   completed_at: null,
 };
 
+const EXTRACTING: DocumentMetadata = {
+  ...COMPLETED,
+  processing_status: 'extracting',
+  completed_at: null,
+  updated_at: '2026-12-17T12:30:00Z',
+};
+
+const COMPLETED_LATER: DocumentMetadata = {
+  ...COMPLETED,
+  updated_at: '2026-12-17T13:00:00Z',
+};
+
 const PENDING_PDF: DocumentMetadata = {
   ...COMPLETED,
   processing_status: 'pending',
@@ -134,6 +146,14 @@ describe('DocumentDetails', () => {
     fixture.detectChanges();
   }
 
+  function stageTexts(): readonly string[] {
+    return Array.from<Element>(fixture.nativeElement.querySelectorAll('ol > li')).map((item) =>
+      `${item.children[0]?.textContent?.trim() ?? ''} ${
+        item.children[1]?.textContent?.trim() ?? ''
+      }`.trim(),
+    );
+  }
+
   function renderCompleted(summary: SummaryResponse = SUMMARY): void {
     fixture.detectChanges();
     flushDocument(COMPLETED);
@@ -145,6 +165,7 @@ describe('DocumentDetails', () => {
     expect(fixture.nativeElement.textContent).toContain('Loading this document');
 
     httpMock.expectOne(`/documents/${ID}`).flush(COMPLETED);
+    fixture.detectChanges();
     httpMock.expectOne(`/documents/${ID}/summary`).flush(SUMMARY);
     fixture.detectChanges();
   });
@@ -313,6 +334,7 @@ describe('DocumentDetails', () => {
     ).find((button) => button.textContent?.includes('Try again'));
     retry?.click();
     httpMock.expectOne(`/documents/${ID}`).flush(COMPLETED);
+    fixture.detectChanges();
     httpMock.expectOne(`/documents/${ID}/summary`).flush(SUMMARY);
     fixture.detectChanges();
 
@@ -393,5 +415,27 @@ describe('DocumentDetails', () => {
       'internal detail that must not surface',
     );
     expect(() => new HttpErrorResponse({ status: 404 })).not.toThrow();
+  });
+
+  it('shows a live document update on the detail view', () => {
+    fixture.detectChanges();
+    flushDocument(PENDING_PDF);
+    TestBed.inject(DocumentsService).applyDocument(EXTRACTING);
+    fixture.detectChanges();
+
+    expect(stageTexts()).toContain('Extracting In progress');
+    httpMock.expectNone(`/documents/${ID}/summary`);
+  });
+
+  it('reads the summary when a live update completes the document', () => {
+    fixture.detectChanges();
+    flushDocument(PENDING_PDF);
+    TestBed.inject(DocumentsService).applyDocument(COMPLETED_LATER);
+    fixture.detectChanges();
+
+    httpMock.expectOne(`/documents/${ID}/summary`).flush(SUMMARY);
+    fixture.detectChanges();
+
+    expect(stageTexts()).toContain('Completed Done');
   });
 });
