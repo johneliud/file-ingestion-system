@@ -13,33 +13,26 @@ import (
 )
 
 var (
-	// ErrRunNotFound reports that no summarization run exists for the requested job or run id.
 	ErrRunNotFound = errors.New("summarization run not found")
 
-	// ErrRunNotRunning reports that a run no longer accepts writes because it already completed or failed.
 	ErrRunNotRunning = errors.New("summarization run is not running")
 
-	// ErrSectionOutOfOrder reports that a section cannot be appended because its index is not the next contiguous one for the run.
 	ErrSectionOutOfOrder = errors.New("section index is not the next contiguous index for the run")
 )
 
-// statusRunning and statusFailed are the remaining run statuses, and StatusCompleted is shared with the summary row.
 const (
 	statusRunning = "running"
 	statusFailed  = "failed"
 )
 
 const (
-	// runColumns lists the run row columns every run statement selects.
 	runColumns = `id, document_id, processing_job_id, attempt, status, content_fingerprint,
 	started_at, completed_at, error_message, created_at, updated_at`
 
-	// sectionColumns lists the section row columns every section statement selects.
 	sectionColumns = `id, summarization_run_id, section_index, source_chunk_indices, summary_text,
 	input_tokens, output_tokens, created_at`
 )
 
-// Run is one stored summarization_runs row: one summarization attempt of a processing job.
 type Run struct {
 	ID                 uuid.UUID
 	DocumentID         uuid.UUID
@@ -54,7 +47,6 @@ type Run struct {
 	UpdatedAt          time.Time
 }
 
-// SectionSummary is one stored section_summaries row: the summary of one section of a run.
 type SectionSummary struct {
 	ID                 uuid.UUID
 	RunID              uuid.UUID
@@ -66,7 +58,6 @@ type SectionSummary struct {
 	CreatedAt          time.Time
 }
 
-// CreateRunParams carries what a new summarization run records before any section is appended.
 type CreateRunParams struct {
 	DocumentID         uuid.UUID
 	ProcessingJobID    uuid.UUID
@@ -74,7 +65,6 @@ type CreateRunParams struct {
 	ContentFingerprint string
 }
 
-// AppendSectionParams carries the next section summary of a run, before validation.
 type AppendSectionParams struct {
 	RunID              uuid.UUID
 	SectionIndex       int
@@ -84,7 +74,6 @@ type AppendSectionParams struct {
 	OutputTokens       *int32
 }
 
-// RunRepository reads and writes summarization runs and their sections, and every statement it issues binds its values as parameters.
 type RunRepository struct {
 	pool *pgxpool.Pool
 }
@@ -104,7 +93,6 @@ func (r *RunRepository) CreateOrLoad(ctx context.Context, params CreateRunParams
 		return nil, fmt.Errorf("create summarization run: %w", err)
 	}
 
-	// The unique job constraint is the one run per job rule, so the loser of a concurrent first create falls through to the load.
 	const insertQuery = `INSERT INTO summarization_runs (document_id, processing_job_id, attempt, content_fingerprint)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (processing_job_id) DO NOTHING
@@ -151,7 +139,6 @@ func (r *RunRepository) Restart(ctx context.Context, params CreateRunParams) (*R
 		return nil, fmt.Errorf("restart summarization run: %w", err)
 	}
 
-	// The insert is unguarded because the delete of the same transaction removed the row the unique job constraint would conflict with.
 	const insertQuery = `INSERT INTO summarization_runs (document_id, processing_job_id, attempt, content_fingerprint)
 		VALUES ($1, $2, $3, $4)
 		RETURNING ` + runColumns
@@ -201,7 +188,6 @@ func (r *RunRepository) AppendSection(ctx context.Context, params AppendSectionP
 
 	section := &SectionSummary{}
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		// The run row is locked first, so two concurrent appends to one run are serialized onto the same next index.
 		var status string
 		if err := tx.QueryRow(ctx, `SELECT status FROM summarization_runs WHERE id = $1 FOR UPDATE`, params.RunID).Scan(&status); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -214,7 +200,6 @@ func (r *RunRepository) AppendSection(ctx context.Context, params AppendSectionP
 			return fmt.Errorf("append section %d to summarization run %s: %w", params.SectionIndex, params.RunID, ErrRunNotRunning)
 		}
 
-		// The next index is the highest stored one plus one, which rejects both a repeat of a stored index and a gap.
 		var nextIndex int
 		if err := tx.QueryRow(ctx,
 			`SELECT COALESCE(max(section_index), 0) + 1 FROM section_summaries WHERE summarization_run_id = $1`,
@@ -248,7 +233,6 @@ func (r *RunRepository) Sections(ctx context.Context, runID uuid.UUID) ([]Sectio
 		return nil, errors.New("load sections: run id is required")
 	}
 
-	// The run is confirmed first, so an unknown id is never reported as a run that simply holds no sections yet.
 	const runQuery = `SELECT 1 FROM summarization_runs WHERE id = $1`
 	var exists int
 	if err := r.pool.QueryRow(ctx, runQuery, runID).Scan(&exists); err != nil {
@@ -285,7 +269,6 @@ func (r *RunRepository) Sections(ctx context.Context, runID uuid.UUID) ([]Sectio
 
 // Complete marks a running run completed, recording when it finished; a run that already settled is rejected.
 func (r *RunRepository) Complete(ctx context.Context, runID uuid.UUID) error {
-	// The guard answers before the transaction opens, so a rejected call never reaches a nil or unreachable pool.
 	if err := validateRunID("complete", runID); err != nil {
 		return err
 	}
@@ -301,7 +284,6 @@ func (r *RunRepository) CompleteInTx(ctx context.Context, tx pgx.Tx, runID uuid.
 		return err
 	}
 
-	// Spec 4.8 reserves completed_at for a successful completion, so only this transition sets it.
 	const query = `UPDATE summarization_runs
 	   SET status = 'completed', completed_at = now(), error_message = NULL, updated_at = now()
 	 WHERE id = $1 AND status = 'running'`
@@ -322,14 +304,12 @@ func (r *RunRepository) Fail(ctx context.Context, runID uuid.UUID, cause error) 
 	return r.settleRun(ctx, "fail", runID, query, runID, recordedError(cause))
 }
 
-// settleRun applies a guarded transition on its own connection and reports why it reached no row: an unknown run, or one that already settled.
 func (r *RunRepository) settleRun(ctx context.Context, action string, runID uuid.UUID, query string, args ...any) error {
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		return r.settleRunInTx(ctx, tx, action, runID, query, args...)
 	})
 }
 
-// settleRunInTx applies a guarded transition inside the caller's transaction and reports why it reached no row: an unknown run, or one that already settled.
 func (r *RunRepository) settleRunInTx(ctx context.Context, tx pgx.Tx, action string, runID uuid.UUID, query string, args ...any) error {
 	tag, err := tx.Exec(ctx, query, args...)
 	if err != nil {
@@ -350,7 +330,6 @@ func (r *RunRepository) settleRunInTx(ctx context.Context, tx pgx.Tx, action str
 	return fmt.Errorf("%s summarization run %s: %w", action, runID, ErrRunNotRunning)
 }
 
-// runStatus reads the status of a stored run, reporting ErrRunNotFound when the run is unknown.
 func (r *RunRepository) runStatus(ctx context.Context, runID uuid.UUID) (string, error) {
 	const query = `SELECT status FROM summarization_runs WHERE id = $1`
 
@@ -366,7 +345,6 @@ func (r *RunRepository) runStatus(ctx context.Context, runID uuid.UUID) (string,
 	return status, nil
 }
 
-// runScanTargets lists the row columns of a run in the order every run statement selects them.
 func runScanTargets(run *Run) []any {
 	return []any{
 		&run.ID, &run.DocumentID, &run.ProcessingJobID, &run.Attempt, &run.Status, &run.ContentFingerprint,
@@ -374,7 +352,6 @@ func runScanTargets(run *Run) []any {
 	}
 }
 
-// sectionScanTargets lists the row columns of a section in the order every section statement selects them.
 func sectionScanTargets(section *SectionSummary) []any {
 	return []any{
 		&section.ID, &section.RunID, &section.SectionIndex, &section.SourceChunkIndices, &section.SummaryText,
@@ -382,7 +359,6 @@ func sectionScanTargets(section *SectionSummary) []any {
 	}
 }
 
-// validateRunID refuses the run identifier a settle needs, so a bad call fails before any statement runs.
 func validateRunID(action string, runID uuid.UUID) error {
 	if runID == uuid.Nil {
 		return fmt.Errorf("%s summarization run: run id is required", action)
@@ -391,7 +367,6 @@ func validateRunID(action string, runID uuid.UUID) error {
 	return nil
 }
 
-// validateCreateRunParams rejects the values the summarization_runs columns cannot hold, so a bad run fails before any statement runs.
 func validateCreateRunParams(params CreateRunParams) error {
 	switch {
 	case params.DocumentID == uuid.Nil:
@@ -407,21 +382,18 @@ func validateCreateRunParams(params CreateRunParams) error {
 	return nil
 }
 
-// validateAppendSectionParams rejects the values the section_summaries columns cannot hold, so a bad section fails before the transaction opens.
 func validateAppendSectionParams(params AppendSectionParams) error {
 	switch {
 	case params.RunID == uuid.Nil:
 		return errors.New("run id is required")
 	case params.SectionIndex < 1:
 		return fmt.Errorf("section index %d is outside the column range", params.SectionIndex)
-	// A nil slice would bind as NULL, which the NOT NULL array column rejects, while an empty array is a value the column holds.
 	case params.SourceChunkIndices == nil:
 		return errors.New("source chunk indices are required")
 	case strings.TrimSpace(params.SummaryText) == "":
 		return errors.New("summary text is required")
 	}
 	for _, index := range params.SourceChunkIndices {
-		// An index below the chunk_index boundary would fail only inside the array column, after the run row was already locked.
 		if index < 1 {
 			return fmt.Errorf("source chunk index %d is outside the column range", index)
 		}
@@ -436,7 +408,6 @@ func validateAppendSectionParams(params AppendSectionParams) error {
 	return nil
 }
 
-// recordedError maps a cause onto the value the run row stores, staying NULL when no cause was given, because an empty string would read as a recorded failure.
 func recordedError(cause error) any {
 	if cause == nil {
 		return nil

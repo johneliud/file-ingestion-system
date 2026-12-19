@@ -24,16 +24,11 @@ func (v Validator) VerifyStored(ctx context.Context, store storage.ObjectStorage
 	switch strings.ToLower(extension) {
 	case ExtensionPDF:
 		return v.verifyPDF(ctx, store, key, wantSHA256)
-	case ExtensionDOCX, ExtensionXLSX, ExtensionPPTX:
-		return v.verifyArchive(ctx, store, key, wantSHA256)
-	case ExtensionTXT:
-		return v.verifyText(ctx, store, key, wantSHA256)
 	default:
 		return fmt.Errorf("%w: %q, want one of %s", ErrUnsupportedExtension, extension, strings.Join(supportedExtensions, ", "))
 	}
 }
 
-// storedObject opens the stored object for reading; the caller must close it.
 func storedObject(ctx context.Context, store storage.ObjectStorage, key string) (io.ReadCloser, error) {
 	reader, err := store.Get(ctx, key)
 	if err != nil {
@@ -43,13 +38,11 @@ func storedObject(ctx context.Context, store storage.ObjectStorage, key string) 
 	return reader, nil
 }
 
-// readAndHash streams the stored object once into the inspectors and returns its hex digest, failing when the object passes the configured size limit.
 func readAndHash(ctx context.Context, store storage.ObjectStorage, key string, maxBytes int64, inspectors ...io.Writer) (string, error) {
 	reader, err := storedObject(ctx, store, key)
 	if err != nil {
 		return "", err
 	}
-	// The copy reports every failure through its error, so a close failure cannot change the verdict.
 	defer func() { _ = reader.Close() }()
 
 	digester := sha256.New()
@@ -67,7 +60,6 @@ func readAndHash(ctx context.Context, store storage.ObjectStorage, key string, m
 	return hex.EncodeToString(digester.Sum(nil)), nil
 }
 
-// compareDigest reports a stored object that does not hash to the digest computed while it streamed into the store.
 func compareDigest(actual, want string) error {
 	if !strings.EqualFold(actual, want) {
 		return fmt.Errorf("%w: the stored object hashes to %s, want %s", ErrIntegrityMismatch, actual, want)
@@ -76,7 +68,6 @@ func compareDigest(actual, want string) error {
 	return nil
 }
 
-// verifyPDF streams the stored PDF once, hashing it while the trailer check runs, and compares the digest first so a corrupted object is an integrity failure.
 func (v Validator) verifyPDF(ctx context.Context, store storage.ObjectStorage, key, wantSHA256 string) error {
 	var trailer pdfTrailer
 	digest, err := readAndHash(ctx, store, key, v.MaxStoredBytes, &trailer)
@@ -88,18 +79,4 @@ func (v Validator) verifyPDF(ctx context.Context, store storage.ObjectStorage, k
 	}
 
 	return trailer.validate()
-}
-
-// verifyText streams the stored text once, hashing it while the UTF-8 and NUL checks run.
-func (v Validator) verifyText(ctx context.Context, store storage.ObjectStorage, key, wantSHA256 string) error {
-	var text textInspector
-	digest, err := readAndHash(ctx, store, key, v.MaxStoredBytes, &text)
-	if err != nil {
-		return err
-	}
-	if err := compareDigest(digest, wantSHA256); err != nil {
-		return err
-	}
-
-	return text.validate()
 }

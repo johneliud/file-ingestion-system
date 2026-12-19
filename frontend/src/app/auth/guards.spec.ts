@@ -18,7 +18,6 @@ const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@examp
 const UNAUTHENTICATED = { error: 'authentication required' };
 const TOKEN = 'synchronizer-token-of-the-current-session';
 
-/** Guards read only the attempted URL; everything else about a snapshot is irrelevant to them. */
 function state(url: string): RouterStateSnapshot {
   return { url } as RouterStateSnapshot;
 }
@@ -27,9 +26,7 @@ function snapshot(): ActivatedRouteSnapshot {
   return {} as ActivatedRouteSnapshot;
 }
 
-/** CanActivateFn covers every asynchronous form; both guards in this suite return an observable. */
 function runGuard(guard: CanActivateFn, url: string): Promise<GuardResult> {
-  // Guards run inside an injection context in the router, so the test has to reproduce it.
   const result = TestBed.runInInjectionContext(() => guard(snapshot(), state(url)));
   return firstValueFrom(result as Observable<GuardResult>);
 }
@@ -56,7 +53,6 @@ describe('route guards', () => {
     httpMock.expectOne('/auth/users/me').flush(body, { status, statusText: '' });
   }
 
-  /** A confirmed session owns a synchronizer token, so the revalidation issues one for it. */
   function answerToken(): void {
     httpMock.expectOne('/auth/csrf').flush({ csrf_token: TOKEN });
   }

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,7 +49,6 @@ func TestLoginEndpointCreatesSession(t *testing.T) {
 	if cookie.SameSite != http.SameSiteLaxMode {
 		t.Errorf("cookie SameSite = %v, want %v", cookie.SameSite, http.SameSiteLaxMode)
 	}
-	// 30-day browser lifetime (2592000s) minus the elapsed request time.
 	if cookie.MaxAge < 2591940 || cookie.MaxAge > 2592000 {
 		t.Errorf("cookie Max-Age = %d, want about 2592000", cookie.MaxAge)
 	}
@@ -82,7 +80,6 @@ func TestLoginEndpointCreatesSession(t *testing.T) {
 		}
 	}
 
-	// The persisted session carries only the SHA-256 hash of the raw token.
 	var tokenHash string
 	if err := pool.QueryRow(context.Background(), "SELECT token_hash FROM sessions").Scan(&tokenHash); err != nil {
 		t.Fatalf("read token_hash error = %v", err)
@@ -203,7 +200,6 @@ func TestLoginEndpointReturnsGeneric500(t *testing.T) {
 	engine, _, authenticator := newLoginTestEngine(t)
 	registerLoginUser(t, engine, loginTestEmail)
 
-	// Closing the authenticator's database handle forces an unexpected failure; the response must stay generic.
 	if err := authenticator.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -240,13 +236,7 @@ func TestLoginRouteRequiresAuthenticator(t *testing.T) {
 	}
 }
 
-// newLoginTestEngine returns an engine with the auth routes mounted over a migrated test database, plus its authenticator.
 func newLoginTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool, *auth.Authenticator) {
-	return newLoginTestEngineWithLogger(t, testLogger(t))
-}
-
-// newLoginTestEngineWithLogger is newLoginTestEngine with a caller-supplied logger, so a test can assert which log lines a route emits.
-func newLoginTestEngineWithLogger(t *testing.T, logger *slog.Logger) (*gin.Engine, *pgxpool.Pool, *auth.Authenticator) {
 	t.Helper()
 
 	url := os.Getenv("TEST_DATABASE_URL")
@@ -279,7 +269,7 @@ func newLoginTestEngineWithLogger(t *testing.T, logger *slog.Logger) (*gin.Engin
 		}
 	})
 
-	engine := newEngine(testConfig(t), logger, func(ctx context.Context) error { return nil }, authenticator, nil, nil, nil)
+	engine := newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error { return nil }, authenticator, nil, nil, nil, nil)
 	return engine, pool, authenticator
 }
 
@@ -292,7 +282,6 @@ func registerLoginUser(t *testing.T, engine *gin.Engine, email string) {
 	}
 }
 
-// serveLogin serves a login the way a non-browser client does, without an Origin header.
 func serveLogin(engine *gin.Engine, body string) *httptest.ResponseRecorder {
 	return serveLoginWithOrigin(engine, body, "")
 }

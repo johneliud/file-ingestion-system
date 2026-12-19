@@ -14,21 +14,17 @@ import (
 )
 
 var (
-	// ErrNotFound reports that the requesting user has no stored extraction result for the requested document.
 	ErrNotFound = errors.New("extraction content not found")
 
-	// ErrDocumentNotFound reports that no document with the requested id belongs to the requesting user.
 	ErrDocumentNotFound = errors.New("document not found")
 )
 
-// maxExtractorLength and maximumPageNumber mirror the widths the extractor and page_number columns can hold, and minimumPageNumber is the lowest value either accepts.
 const (
 	maxExtractorLength = 64
 	maximumPageNumber  = math.MaxInt32
 	minimumPageNumber  = 1
 )
 
-// Result is one stored extraction result of a document, with its chunks in reading order.
 type Result struct {
 	DocumentID     uuid.UUID
 	Extractor      string
@@ -40,7 +36,6 @@ type Result struct {
 	Chunks         []Chunk
 }
 
-// Chunk is one stored chunk of an extraction result, numbered from one in reading order.
 type Chunk struct {
 	Index          int
 	PageNumber     *int
@@ -49,19 +44,16 @@ type Chunk struct {
 	CreatedAt      time.Time
 }
 
-// SaveParams carries what an extractor produced for one document; the caller never supplies counts, the repository numbers the chunks and computes them.
 type SaveParams struct {
 	Extractor string
 	Chunks    []ExtractedChunk
 }
 
-// ExtractedChunk is one chunk as the extractor produced it, before the repository numbers it.
 type ExtractedChunk struct {
 	PageNumber *int
 	Text       string
 }
 
-// Repository reads and writes extraction results and their chunks, and every statement it issues binds its values as parameters.
 type Repository struct {
 	pool *pgxpool.Pool
 }
@@ -89,7 +81,6 @@ func (r *Repository) Save(ctx context.Context, userID, documentID uuid.UUID, par
 		return fmt.Errorf("save extraction result for document %s: %w", documentID, err)
 	}
 
-	// Ownership is confirmed before the transaction opens, so a save for another user's document never deletes the rows it holds.
 	const ownerQuery = `SELECT 1 FROM documents WHERE id = $1 AND user_id = $2`
 	var owned int
 	if err := r.pool.QueryRow(ctx, ownerQuery, documentID, userID).Scan(&owned); err != nil {
@@ -138,7 +129,6 @@ func (r *Repository) Read(ctx context.Context, userID, documentID uuid.UUID) (*R
 		return nil, fmt.Errorf("read extraction result of document %s for user %s: %w", documentID, userID, ErrNotFound)
 	}
 
-	// One statement keeps the result and its chunks in a single snapshot; the chunk columns are NULL for a result without chunks.
 	const query = `SELECT c.document_id, c.extractor, c.page_count, c.chunk_count, c.character_count, c.created_at, c.updated_at,
 			ch.id, ch.chunk_index, ch.page_number, ch.text, ch.character_count, ch.created_at
 		FROM document_contents c
@@ -178,7 +168,6 @@ func (r *Repository) Read(ctx context.Context, userID, documentID uuid.UUID) (*R
 	return result, nil
 }
 
-// resultRow is one read row: the result columns repeat on every chunk row and the chunk columns are NULL when the result has no chunks.
 type resultRow struct {
 	Result
 	chunkID             *uuid.UUID
@@ -189,9 +178,7 @@ type resultRow struct {
 	chunkCreatedAt      *time.Time
 }
 
-// chunk returns the stored chunk of the row, or nil when the LEFT JOIN found no chunk.
 func (row resultRow) chunk() *Chunk {
-	// The chunk id only marks the join, so a NULL id is what separates a zero-chunk result from a stored chunk.
 	if row.chunkID == nil {
 		return nil
 	}
@@ -205,7 +192,6 @@ func (row resultRow) chunk() *Chunk {
 	}
 }
 
-// storedResult is the derived row values of one extraction result, computed from the chunks an extractor produced.
 type storedResult struct {
 	Extractor      string
 	PageCount      int
@@ -214,7 +200,6 @@ type storedResult struct {
 	Chunks         []storedChunk
 }
 
-// storedChunk is one chunk numbered by the repository with the count of characters its text holds.
 type storedChunk struct {
 	Index          int
 	PageNumber     *int
@@ -222,7 +207,6 @@ type storedChunk struct {
 	CharacterCount int
 }
 
-// deriveResult numbers the chunks from one in reading order and computes the counts the columns require.
 func deriveResult(params SaveParams) (storedResult, error) {
 	if err := validateSaveParams(params); err != nil {
 		return storedResult{}, err
@@ -232,13 +216,11 @@ func deriveResult(params SaveParams) (storedResult, error) {
 		Extractor:  params.Extractor,
 		ChunkCount: len(params.Chunks),
 		Chunks:     make([]storedChunk, 0, len(params.Chunks)),
-		// A format without pages and a result without chunks both read as one page, which is the smallest count the column allows.
-		PageCount: minimumPageNumber,
+		PageCount:  minimumPageNumber,
 	}
 	for position, chunk := range params.Chunks {
 		characters := utf8.RuneCountInString(chunk.Text)
 		result.CharacterCount += characters
-		// The highest page number is the number of pages the extractor read, because a page without text still keeps its chunk.
 		if chunk.PageNumber != nil && *chunk.PageNumber > result.PageCount {
 			result.PageCount = *chunk.PageNumber
 		}
@@ -254,7 +236,6 @@ func deriveResult(params SaveParams) (storedResult, error) {
 	return result, nil
 }
 
-// validateSaveParams rejects the values the extraction content columns cannot hold, so a bad result fails before the transaction opens.
 func validateSaveParams(params SaveParams) error {
 	if params.Extractor == "" {
 		return errors.New("extractor is required")
@@ -263,7 +244,6 @@ func validateSaveParams(params SaveParams) error {
 		return fmt.Errorf("extractor exceeds %d characters", maxExtractorLength)
 	}
 	for position, chunk := range params.Chunks {
-		// An unvalidated page number would only fail later inside the INTEGER column, after the previous result was already deleted.
 		if chunk.PageNumber != nil && (*chunk.PageNumber < minimumPageNumber || *chunk.PageNumber > maximumPageNumber) {
 			return fmt.Errorf("chunk %d page number %d is outside the column range", position+1, *chunk.PageNumber)
 		}

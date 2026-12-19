@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,6 @@ func TestNew(t *testing.T) {
 	}
 }
 
-// buildApplicationDependencies holds the logger and the lazily-connected pool a startup build runs over; no statement ever reaches the pool because a refused build fails before one does.
 func buildApplicationDependencies(t *testing.T) *platformapp.Dependencies {
 	t.Helper()
 
@@ -44,7 +44,7 @@ func buildApplicationDependencies(t *testing.T) *platformapp.Dependencies {
 	}
 	t.Cleanup(pool.Close)
 
-	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, &lockedBuffer{})
+	logger, err := platformlogger.New(config.LogConfig{Level: "INFO", Format: "text"}, io.Discard)
 	if err != nil {
 		t.Fatalf("platformlogger.New() error = %v", err)
 	}
@@ -52,7 +52,6 @@ func buildApplicationDependencies(t *testing.T) *platformapp.Dependencies {
 	return &platformapp.Dependencies{Logger: logger, Pool: pool}
 }
 
-// startupWorkerConfig is the configuration a valid worker startup carries, with the summarization settings the case replaces.
 func startupWorkerConfig() config.WorkerConfig {
 	return config.WorkerConfig{
 		Storage: config.StorageConfig{
@@ -152,7 +151,7 @@ func TestRunStopsAfterCancellation(t *testing.T) {
 		done <- app.Run(ctx)
 	}()
 
-	waitForLog(t, f, "worker application started")
+	waitForClaims(t, f, 1)
 	cancel()
 
 	select {
@@ -183,6 +182,7 @@ func TestRunProcessesEveryJobBeforeItStops(t *testing.T) {
 	}()
 
 	waitForClaims(t, f, queuedJobs)
+	waitForCompletions(t, f, queuedJobs)
 	cancel()
 
 	select {
@@ -221,7 +221,8 @@ func TestRunStopsClaimingOnceTheContextIsCancelled(t *testing.T) {
 func TestRunKeepsWorkingAfterAClaimFailure(t *testing.T) {
 	f := newFixture(t)
 	f.jobs.claimsGranted = 1
-	f.jobs.claimErr = errors.New("the database refused the claim")
+	claimErr := errors.New("the database refused the claim")
+	f.jobs.claimErr = claimErr
 	app := f.application(t, 1)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -230,7 +231,7 @@ func TestRunKeepsWorkingAfterAClaimFailure(t *testing.T) {
 		done <- app.Run(ctx)
 	}()
 
-	waitForLog(t, f, "run one worker pass failed")
+	waitForClaimFailure(t, f, claimErr)
 	cancel()
 
 	select {
@@ -267,7 +268,6 @@ func TestRunOnceRunsOneClaimedJobAndStopsThere(t *testing.T) {
 	if err := app.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce() error = %v", err)
 	}
-	// A second pass finds the queue empty, because the settled job left it.
 	if err := app.RunOnce(context.Background()); !errors.Is(err, jobs.ErrNoEligibleJob) {
 		t.Errorf("RunOnce() second error = %v, want jobs.ErrNoEligibleJob", err)
 	}
@@ -295,7 +295,6 @@ func TestRunOnceStopsBeforeAClaimWhenTheContextIsCancelled(t *testing.T) {
 	}
 }
 
-// application builds the application under test over the fakes, with a pool no statement ever reaches.
 func (f *fixture) application(t *testing.T, concurrency int) *Application {
 	t.Helper()
 
@@ -316,30 +315,44 @@ func (f *fixture) application(t *testing.T, concurrency int) *Application {
 	}
 }
 
-// waitForLog waits until the application logged the line the case expects.
-func waitForLog(t *testing.T, f *fixture, line string) {
-	t.Helper()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(f.logs.String(), line) {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("logs never reported %q", line)
-}
-
-// waitForClaims waits until the queue handed out the number of jobs the case expects.
 func waitForClaims(t *testing.T, f *fixture, want int) {
 	t.Helper()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if f.jobs.claimCount() >= want {
+		if len(f.jobs.answeredClaims()) >= want {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("the queue claimed %d jobs, want at least %d", f.jobs.claimCount(), want)
+	t.Fatalf("the queue answered %d claims, want at least %d", len(f.jobs.answeredClaims()), want)
+}
+
+func waitForCompletions(t *testing.T, f *fixture, want int) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(f.summarization.completions.recordedCompletions()) >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the pipeline settled %d jobs, want at least %d",
+		len(f.summarization.completions.recordedCompletions()), want)
+}
+
+func waitForClaimFailure(t *testing.T, f *fixture, cause error) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, err := range f.jobs.answeredClaims() {
+			if errors.Is(err, cause) {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the queue answered %v, want a claim reporting %v", f.jobs.answeredClaims(), cause)
 }

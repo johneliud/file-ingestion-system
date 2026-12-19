@@ -9,9 +9,6 @@ import {
   uniqueEmail,
 } from './helpers';
 
-/** WCAG 2.2 AA checks on the register, login and dashboard screens, all run in a real browser. */
-
-/** Descriptions of the elements keyboard focus visits, in order. */
 async function focusTrail(page: Page, steps: number): Promise<string[]> {
   const trail: string[] = [];
   for (let step = 0; step < steps; step += 1) {
@@ -34,7 +31,6 @@ async function focusTrail(page: Page, steps: number): Promise<string[]> {
   return trail;
 }
 
-/** Tabs forward until the wanted control has focus. */
 async function tabTo(page: Page, id: string): Promise<void> {
   for (let step = 0; step < 10; step += 1) {
     const focused = await page.evaluate(() => document.activeElement?.id);
@@ -53,9 +49,8 @@ test.describe('keyboard operation', () => {
     await page.goto('/register');
     await expect(page.getByLabel('Email address')).toBeVisible();
 
-    expect(await focusTrail(page, 7)).toEqual([
+    expect(await focusTrail(page, 6)).toEqual([
       'File Ingestion System home',
-      'Create account',
       'email',
       'password',
       'Show password',
@@ -78,7 +73,6 @@ test.describe('keyboard operation', () => {
     await page.keyboard.press('Enter');
     await page.waitForURL(/\/dashboard/);
 
-    // Signing out is the state-changing request the backend now guards, and it is reached by keyboard here.
     const signOutRequests = recordApiRequests(page);
     await page.getByRole('button', { name: 'Sign out' }).focus();
     await page.keyboard.press('Enter');
@@ -112,7 +106,6 @@ test('shows a visible, sufficiently contrasting focus indicator', async ({ page 
   await page.goto('/login');
   await tabTo(page, 'login-email');
 
-  // The field transitions its colors, so poll until the computed style settles.
   await expect
     .poll(async () => {
       const indicator = await page.evaluate(() => {
@@ -142,7 +135,6 @@ test('shows a visible, sufficiently contrasting focus indicator', async ({ page 
     })
     .toBeGreaterThanOrEqual(3);
 
-  // The indicator is a real outline, not a color-only change.
   const width = await page.evaluate(() =>
     Number.parseFloat(getComputedStyle(document.activeElement as HTMLElement).outlineWidth),
   );
@@ -163,7 +155,6 @@ test('associates validation errors with their controls', async ({ page }) => {
   await expect(page.locator('#password-error')).toHaveText('Use at least 15 characters.');
   await expect(page.locator('#password')).toHaveAttribute('aria-describedby', /password-error/);
 
-  // Every control keeps an accessible name throughout.
   await expect(page.getByLabel('Email address')).toBeVisible();
   await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Create account' })).toBeVisible();
@@ -194,17 +185,14 @@ test('announces a rejected submission through the notification region below the 
 
   const alert = page.getByRole('alert');
   await expect(alert).toHaveText('Incorrect email or password.');
-  // The toast owns its disappearance, so the announcement leaves on its own after three seconds.
   await expect(alert).toBeHidden({ timeout: 5000 });
 });
 
-/** Computed colors of the pairs the current screen must keep accessible. */
 async function contrastPairs(
   page: Page,
   selectors: Record<string, string>,
 ): Promise<Record<string, { foreground: string; background: string }>> {
   return page.evaluate((entries) => {
-    /** Walks up until a painted background is found, because most elements are transparent. */
     const paintedBackground = (element: Element): string => {
       let node: Element | null = element;
       while (node !== null) {
@@ -255,7 +243,6 @@ function defineContrastSuite(scheme: 'light' | 'dark'): void {
         ).toBeGreaterThanOrEqual(4.5);
       }
 
-      // 3:1 for the field boundary, a non-text graphic that identifies the control.
       const border = await page.evaluate(() => {
         const input = document.querySelector('main input[type="email"]');
         const style = getComputedStyle(input as Element);
@@ -301,8 +288,8 @@ function defineContrastSuite(scheme: 'light' | 'dark'): void {
       const pairs = await contrastPairs(page, {
         heading: 'main #dashboard-heading',
         muted: 'main .text-muted',
-        identity: 'main dd',
-        signOut: 'main button[type="button"]',
+        sidebarLink: 'app-sidebar nav a',
+        signOut: 'app-sidebar button[type="button"]',
       });
 
       for (const [label, pair] of Object.entries(pairs)) {
@@ -342,7 +329,6 @@ test.describe('responsive layout', () => {
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       ).toBe(true);
 
-      // A rejected sign-in surfaces the global notification, so its geometry is verified per viewport.
       await page.getByLabel('Email address').fill(email);
       await page.getByLabel('Password', { exact: true }).fill('a-wrong-password-entirely');
       await page.getByRole('button', { name: 'Sign in' }).click();
@@ -356,13 +342,11 @@ test.describe('responsive layout', () => {
       if (header === null || box === null) {
         return;
       }
-      // Below the header, flush to the viewport's right edge, and inside the capped width.
       expect(box.y).toBeGreaterThanOrEqual(header.y + header.height);
       expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
       expect(viewport.width - (box.x + box.width)).toBeLessThanOrEqual(48);
       const cappedShare = viewport.width >= 1024 ? 0.25 : 0.75;
       expect(box.width).toBeLessThanOrEqual(viewport.width * cappedShare + 1);
-      // The message wraps inside the card instead of overflowing or clipping.
       const wraps = await toast
         .locator('span')
         .evaluate((node) => node.scrollWidth <= node.clientWidth + 1);
@@ -372,12 +356,9 @@ test.describe('responsive layout', () => {
         path: `../artifacts/screenshots/issue-43/implementation/${viewport.name}/notification.png`,
       });
 
-      // The same region carries the success notice after a registration, captured while it is on screen.
       await page.goto(`/login?registered=${encodeURIComponent(email)}`);
       const success = page.getByRole('status');
-      await expect(success).toHaveText(
-        `Account created for ${email}. Sign in to continue.`,
-      );
+      await expect(success).toHaveText(`Account created for ${email}. Sign in to continue.`);
       await page.screenshot({
         path: `../artifacts/screenshots/issue-43/implementation/${viewport.name}/registered-notification.png`,
       });
@@ -437,7 +418,7 @@ test.describe('assistive-technology structure', () => {
     `);
   });
 
-  test('dashboard exposes the identity the server reported', async ({ page }) => {
+  test('dashboard exposes its statistics and library entry point', async ({ page }) => {
     const email = uniqueEmail('aria-dashboard');
     await registerUser(page, email);
     await loginUser(page, email);
@@ -446,12 +427,43 @@ test.describe('assistive-technology structure', () => {
       - main:
         - region "Dashboard":
           - heading "Dashboard" [level=1]
-          - paragraph: This is the protected application area. The server decided that you may see it.
-          - term: User ID
-          - definition: /[0-9a-f-]{36}/
-          - term: Email address
-          - definition: ${email}
-          - button "Sign out"
+          - paragraph: Overview of your documents and processing.
+          - term: Total documents
+          - definition: "0"
+          - term: Uploaded
+          - definition: "0"
+          - term: Pending processing
+          - definition: "0"
+          - term: Processing
+          - definition: "0"
+          - term: Completed
+          - definition: "0"
+          - term: Failed
+          - definition: "0"
+          - region "Upload a document":
+            - heading "Upload a document" [level=2]
+            - paragraph: Add one PDF to your private workspace.
+            - form "Upload a document":
+              - text: PDF file
+              - paragraph: "/PDF only\\\\. Maximum file size: \\\\d+ MB\\\\./"
+              - button "PDF file"
+              - button "Upload PDF"
+          - paragraph: Manage all your documents in the library.
+          - link "Open document library":
+            - /url: /library
+    `);
+
+    await expect(page.locator('app-sidebar')).toMatchAriaSnapshot(`
+      - complementary:
+        - navigation "Main":
+          - list:
+            - listitem:
+              - link "Dashboard":
+                - /url: /dashboard
+            - listitem:
+              - link "Library":
+                - /url: /library
+        - button "Sign out"
     `);
   });
 });

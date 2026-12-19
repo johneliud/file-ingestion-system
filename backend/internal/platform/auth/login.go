@@ -12,8 +12,6 @@ import (
 	credentialpassword "github.com/thecodearcher/limen/plugins/credential-password"
 )
 
-// ErrInvalidCredentials masks unknown email and wrong password alike so responses never reveal whether an account exists.
-// ErrLogin wraps unexpected failures whose details must not leave the process.
 var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrLogin              = errors.New("login failed")
@@ -33,7 +31,6 @@ func (a *Authenticator) Login(ctx context.Context, r *http.Request, w http.Respo
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: malformed email address", ErrInvalidInput)
 	}
-	// Reject over-long passwords early to keep multi-kilobyte inputs out of the Argon2id hash (docs/database-design-specification.md, section 4.1).
 	if len(password) > maxPasswordLength {
 		return nil, nil, fmt.Errorf("%w: password must be at most %d characters", ErrInvalidInput, maxPasswordLength)
 	}
@@ -55,7 +52,6 @@ func (a *Authenticator) Login(ctx context.Context, r *http.Request, w http.Respo
 	return session, result.User, nil
 }
 
-// isCredentialFailure reports whether err means the credentials do not match; every variant answers identically to prevent account enumeration.
 func isCredentialFailure(err error) bool {
 	return errors.Is(err, credentialpassword.ErrInvalidPassword) ||
 		errors.Is(err, credentialpassword.ErrInvalidCredential) ||

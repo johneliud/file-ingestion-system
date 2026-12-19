@@ -209,7 +209,6 @@ func TestNewRepositoryRejectsAMissingPool(t *testing.T) {
 }
 
 func TestRepositoryGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
-	// The empty pool field proves the guard answers before any statement is issued.
 	repository := &Repository{}
 
 	if err := repository.Save(context.Background(), uuid.Nil, uuid.New(), SaveParams{Extractor: "pdf"}); err == nil || errors.Is(err, ErrDocumentNotFound) || !strings.Contains(err.Error(), "user id is required") {
@@ -223,12 +222,10 @@ func TestRepositoryGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
 	}
 }
 
-// pageNumber returns the page number of a paged format, the way an extractor reports one.
 func pageNumber(page int) *int {
 	return &page
 }
 
-// assertStoredChunks compares the derived chunks in order, including the page numbers they carry.
 func assertStoredChunks(t *testing.T, got []storedChunk, want []storedChunk) {
 	t.Helper()
 

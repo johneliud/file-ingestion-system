@@ -24,12 +24,10 @@ func TestRunReturnsConfigurationError(t *testing.T) {
 func TestRunReportsStartupCancellationAsExpected(t *testing.T) {
 	t.Setenv("APP_ENV", "test")
 	t.Setenv("DATABASE_URL", "postgres://localhost/file_ingestion_test?sslmode=disable")
-	// The worker extracts from object storage, so it cannot start without the storage configuration.
 	t.Setenv("STORAGE_ENDPOINT", "127.0.0.1:9000")
 	t.Setenv("STORAGE_ACCESS_KEY", "minioadmin")
 	t.Setenv("STORAGE_SECRET_KEY", "minioadmin")
 	t.Setenv("STORAGE_BUCKET", "documents")
-	// The worker summarizes extracted content, so it cannot start without the provider configuration.
 	t.Setenv("OPENROUTER_API_KEY", "test-openrouter-api-key")
 	t.Setenv("OPENROUTER_MODEL", "test-openrouter-model")
 

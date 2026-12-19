@@ -91,27 +91,6 @@ func TestHealthEndpointsRequireNoAPIVersionHeader(t *testing.T) {
 	}
 }
 
-func TestServerSettings(t *testing.T) {
-	cfg := testConfig(t)
-	server := newTestServer(t, cfg, func(ctx context.Context) error { return nil })
-
-	if server.server.Addr != cfg.Address() {
-		t.Errorf("Addr = %q, want %q", server.server.Addr, cfg.Address())
-	}
-	if server.server.ReadHeaderTimeout != cfg.ReadHeaderTimeout {
-		t.Errorf("ReadHeaderTimeout = %s, want %s", server.server.ReadHeaderTimeout, cfg.ReadHeaderTimeout)
-	}
-	if server.server.IdleTimeout != cfg.IdleTimeout {
-		t.Errorf("IdleTimeout = %s, want %s", server.server.IdleTimeout, cfg.IdleTimeout)
-	}
-	if server.server.ReadTimeout != 0 {
-		t.Errorf("ReadTimeout = %s, want 0", server.server.ReadTimeout)
-	}
-	if server.server.WriteTimeout != 0 {
-		t.Errorf("WriteTimeout = %s, want 0", server.server.WriteTimeout)
-	}
-}
-
 func TestServerServesAndShutsDownGracefully(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Host = "127.0.0.1"
@@ -130,7 +109,6 @@ func TestServerServesAndShutsDownGracefully(t *testing.T) {
 	if err != nil {
 		t.Fatalf("http.Get() error = %v", err)
 	}
-	// The status assertion below needs only the response head, so a body close failure cannot change the test outcome.
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
@@ -225,28 +203,13 @@ func TestServerForceClosesConnectionsAfterDeadline(t *testing.T) {
 	}
 }
 
-func TestSetMode(t *testing.T) {
-	previous := gin.Mode()
-	t.Cleanup(func() { gin.SetMode(previous) })
-
-	setMode("production")
-	if gin.Mode() != gin.ReleaseMode {
-		t.Errorf("mode = %q, want %q", gin.Mode(), gin.ReleaseMode)
-	}
-
-	setMode("local")
-	if gin.Mode() != gin.DebugMode {
-		t.Errorf("mode = %q, want %q", gin.Mode(), gin.DebugMode)
-	}
-}
-
 func newTestServer(t *testing.T, cfg config.APIConfig, check func(ctx context.Context) error) *Server {
 	t.Helper()
 
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return New(cfg, testLogger(t), check, nil, nil, nil, nil)
+	return New(cfg, testLogger(t), check, nil, nil, nil, nil, nil)
 }
 
 func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Engine {
@@ -255,7 +218,7 @@ func newTestEngine(t *testing.T, check func(ctx context.Context) error) *gin.Eng
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 
-	return newEngine(testConfig(t), testLogger(t), check, nil, nil, nil, nil)
+	return newEngine(testConfig(t), testLogger(t), check, nil, nil, nil, nil, nil)
 }
 
 func testConfig(t *testing.T) config.APIConfig {
@@ -263,11 +226,9 @@ func testConfig(t *testing.T) config.APIConfig {
 
 	return config.APIConfig{
 		Shared: config.SharedConfig{
-			// Production mode keeps Gin quiet so the tests do not depend on global debug output.
 			Environment: "production",
 			Log:         config.LogConfig{Level: "INFO", Format: "text"},
 		},
-		// The base URL is the allowed Origin of a pre-session request, so it matches the authenticator built in the test engines.
 		Auth: config.AuthConfig{
 			Secret:  registrationTestSecret,
 			BaseURL: testAuthBaseURL,

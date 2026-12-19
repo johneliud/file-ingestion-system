@@ -5,7 +5,7 @@
 **Status:** Approved design baseline  
 **Database:** PostgreSQL  
 **Migration tool:** Goose  
-**Last updated:** 2026-12-13  
+**Last updated:** 2026-12-16\
 **Companion documents:** `PRD.md` (product requirements, v1.0), `phase-one-roadmap.md` (Phase 1 milestone plan, v1.0)
 
 ---
@@ -48,7 +48,7 @@ The API and worker processes maintain their own independently configured connect
 
 ## 3. Database overview
 
-The database initially consisted of six tables; forward migration `00004_extraction_content_chunks.sql` adds `document_content_chunks`. M5 adds three tables for summarization.
+The database initially consisted of six tables; forward migration `00004_extraction_content_chunks.sql` adds `document_content_chunks`. M5 added three tables for summarization.
 
 | Table | Responsibility |
 |---|---|
@@ -325,7 +325,7 @@ Deletion is an independent lifecycle concern. It is never a value in `upload_sta
 | Maximum upload size | 25 MB |
 | Files per upload request | One |
 | Duplicate uploads | Allowed |
-| Supported extensions | `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.txt` |
+| Supported extensions | `.pdf` |
 | Original filename | Preserved for display and downloads |
 | Internal storage key | Unique and independent of original filename |
 
@@ -343,7 +343,7 @@ It is the source of truth for document retention and history ordering.
 
 Stores the extraction result of a document: the extraction metadata and, in `document_content_chunks`, the ordered text chunks.
 
-There is one extraction result per document. Summaries and source references arrive with M5 summarisation and are not stored here.
+There is one extraction result per document. Summaries are stored in `document_summaries`, and source references are the chunk `page_number` values.
 
 | Column | PostgreSQL type | Nullable | Default | Constraints / notes |
 |---|---|---|---|---|
@@ -367,9 +367,9 @@ There is one extraction result per document. Summaries and source references arr
 
 There can be at most one content record per document.
 
-The `extracted_text`, `summary` and `source_references` columns no longer live in this table. The extracted text is stored in `document_content_chunks`, and the summary and the source-reference JSONB arrive with M5 summarisation.
+The `extracted_text`, `summary` and `source_references` columns no longer live in this table. The extracted text is stored in `document_content_chunks`, summaries are stored in `document_summaries`, and source references are the chunk `page_number` values.
 
-A content record is created when extraction succeeds, before summarisation runs. A document therefore stays in `extracting` after a successful extraction until summarisation completes.
+A content record is created when extraction succeeds, before summarisation runs. The document then moves to `summarizing` until summarisation completes.
 
 A retry replaces the previous result transactionally: the repository deletes the previous chunks and the previous result row and inserts the new result and its chunks in one transaction, so duplicate or partial results are impossible.
 
@@ -399,7 +399,7 @@ Stores the ordered chunks of one extraction result, one row per chunk.
 
 Chunks are read and written ordered by `chunk_index`.
 
-For paged formats such as PDF, `page_number` is the source reference of the chunk. One chunk is stored per page, the page boundaries and their order are preserved, and a page without extractable text keeps its chunk with empty `text`. Formats without pages, such as plain text, store `page_number` as `NULL` and number their chunks consecutively from one.
+For paged formats such as PDF, `page_number` is the source reference of the chunk. One chunk is stored per page, the page boundaries and their order are preserved, and a page without extractable text keeps its chunk with empty `text`. Formats without pages store `page_number` as `NULL` and number their chunks consecutively from one.
 
 An extraction that produces no text stores a result row with `chunk_count` zero and no chunk rows.
 
@@ -496,7 +496,7 @@ The success transaction must:
 11. Create cleanup jobs for documents that exceed retention.
 12. Commit atomically.
 
-Step 4 is implemented in M4. Steps 5 and 9 arrive with M5 summarisation. Until then, a document whose extraction succeeds keeps `processing_status = 'extracting'`, because summarisation is not implemented yet. `completed` and `completed_at` keep their documented meaning: they are set only after both extraction and summarisation succeed.
+Steps 4, 5 and 9 are implemented in M4 and M5. A document whose extraction succeeds moves to `processing_status = 'summarizing'` and reaches `completed` only after summarisation succeeds. `completed` and `completed_at` are set only after both extraction and summarisation succeed.
 
 **Failure**
 
@@ -931,5 +931,6 @@ No agent may silently treat an implementation preference as an approved database
 | 1.0 | 2026-12-12 | Reshaped extraction content storage: `document_contents` now holds one extraction-only result per document with extraction metadata, and the new `document_content_chunks` table stores the ordered chunks, so extraction results are stored independently of summarisation (project-owner approved for M4) |
 | 1.0 | 2026-12-13 | Added M5 summarization tables: `document_summaries`, `summarization_runs`, `section_summaries`; updated processing completion, cleanup lifecycle, and outstanding decisions (project-owner approved for M5) |
 | 1.0 | 2026-12-13 | Confirmed the maximum of 100 entries per structured summary array field, counted after normalization (project-owner approved for M5) |
+| 1.0 | 2026-12-16 | Reconciled documentation with delivered M5 behavior and approved M6 scope; clarified stored content separation (no schema change) |
 
 **End of specification.**

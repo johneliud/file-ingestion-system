@@ -7,7 +7,7 @@ import (
 )
 
 func TestHashReaderPassesBytesThroughAndDigestsThem(t *testing.T) {
-	content := ooxmlArchive(t, ExtensionDOCX, true)
+	content := pdfWithSize(t, 4096)
 
 	reader := NewHashReader(bytes.NewReader(content))
 	passed, err := io.ReadAll(reader)
@@ -35,7 +35,6 @@ func TestHashReaderDigestsWhatHasBeenReadSoFar(t *testing.T) {
 }
 
 func TestDigestOfMatchesThePublishedSha256(t *testing.T) {
-	// The published digest of "abc" pins the helper to an independently computed value.
 	const published = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
 	if digest := digestOf([]byte("abc")); digest != published {

@@ -19,6 +19,7 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
 func TestNew(t *testing.T) {
@@ -355,7 +356,7 @@ func newTestApplication(t *testing.T, writer io.Writer, server Server, closePool
 	}
 }
 
-func stubServerFactory(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage) Server {
+func stubServerFactory(cfg config.APIConfig, logger *slog.Logger, check func(ctx context.Context) error, authenticator *auth.Authenticator, repository *documents.Repository, jobs *jobs.Repository, store storage.ObjectStorage, summaryRepository *summaries.Repository) Server {
 	return newStubServer()
 }
 

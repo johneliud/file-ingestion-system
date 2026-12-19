@@ -20,9 +20,7 @@ interface CredentialsModel {
   password: string;
 }
 
-/** Keeps a return URL supplied by the query string inside this application. */
 function safeReturnUrl(value: unknown): string {
-  // Browsers read a backslash as a forward slash.
   if (
     typeof value !== 'string' ||
     !value.startsWith('/') ||
@@ -79,7 +77,6 @@ export class Login {
   );
   protected readonly passwordClasses = computed(() => passwordFieldClasses(this.passwordInvalid()));
 
-  /** The page that already reported a session's end announced it, so only later changes are news here. */
   constructor() {
     effect(() => {
       const email = this.registeredEmail();
@@ -99,7 +96,6 @@ export class Login {
     });
   }
 
-  /** View state for the password visibility toggle; not part of the form model. */
   protected readonly passwordVisible = signal(false);
 
   protected togglePasswordVisibility(): void {

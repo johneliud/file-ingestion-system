@@ -129,33 +129,17 @@ The adapter never logs credentials, object content, or object keys.
 Upload content is validated against its bytes, never the filename or the
 `Content-Type` the client sends. The `internal/validation` package owns that:
 
-- The extension allowlist is `.pdf`, `.docx`, `.xlsx`, `.pptx` and `.txt`;
-  every other extension is rejected before the upload reaches the store.
+- The extension allowlist is `.pdf`; every other extension is rejected before
+  the upload reaches the store.
 - `Check` peeks a bounded number of leading bytes (64 KiB) and runs the checks
   a bounded peek can settle: the extension allowlist, the content-derived
-  media type, and the format signature. The media type is an exact match per
-  extension, with two exceptions the detection library cannot avoid. A `.txt`
-  upload must sit in the library's text family (`text/plain`, `text/csv`,
-  `text/html`, `text/xml`, `application/json` and the rest), because plain text
-  carries no magic bytes and any text export grades into a sub-type, while a
-  PDF, an archive or content with a NUL byte in it falls outside that family. A
-  `.docx`, `.xlsx` or `.pptx` must be detected as its own OOXML type or as the
-  generic `application/zip` the library falls back to when its 3072-byte
-  detection window cannot reach the part that names the type, so a package whose
-  first entry is large or incompressible is not refused before it is stored. A
-  ZIP-based package the library cannot name is accepted on its signature, and
-  the stored check still decides whether the archive is a well-formed OOXML
-  package. The reader `Check` returns continues the stream after the peek, so
-  the upload can be stored without re-reading anything.
+  media type, and the PDF signature. The media type must be `application/pdf`.
+  The reader `Check` returns continues the stream after the peek, so the upload
+  can be stored without re-reading anything.
 - `VerifyStored` reads the stored object back through the `ObjectStorage`
-  interface in bounded chunks and re-validates the structure the extension
-  promises: the PDF header, `startxref` trailer and trailing `%%EOF`; an OOXML
-  package as a well-formed ZIP whose central directory lists
-  `[Content_Types].xml`; or UTF-8 text without NUL bytes. Every OOXML entry is
-  inflated into a bounded discard counter, so an archive that inflates past
-  256 MiB or past a 1000:1 ratio is aborted mid-decompression instead of
-  running the process out of memory. No pass buffers a whole object: the
-  largest single read is 32 KiB.
+  interface in bounded chunks and re-validates the PDF structure: the header,
+  the `startxref` trailer and the trailing `%%EOF` marker. No pass buffers a
+  whole object: the largest single read is 32 KiB.
 - The SHA-256 of an upload is computed while it streams, with `NewHashReader`,
   and compared against the digest of the stored object, so the object that was
   accepted is proven to be the one that was stored.
@@ -184,6 +168,8 @@ parameters, so no query is built from user input:
 - `GetByID` reads a single document scoped to its owner and reports
   `documents.ErrNotFound` for another user's document, so ownership is not
   disclosed.
+- `ListByUser` reads the caller's documents with `deletion_status = 'active'`,
+  ordered newest first, and is what the document library endpoint serves.
 - `RecoverStaleUploads` is the bounded recovery pass for uploads that stayed
   in `uploading` past `STORAGE_UPLOAD_STALE_AFTER`. It claims a batch of stale
   rows with `FOR UPDATE SKIP LOCKED`, confirms each one against the
@@ -230,7 +216,7 @@ specification:
   and a document under deletion keeps its status columns untouched.
 - `Renew` extends `lease_expires_at` of a running job by `JOB_LEASE_DURATION`
   under the same lease guard, and reports whether the guarded write applied. The
-  extraction pipeline calls it while a job runs, and a renewal that no longer
+  processing pipeline calls it while a job runs, and a renewal that no longer
   applies tells the pipeline to stop without committing anything.
 - `Fail` records the cause and either requeues the job with
   `available_at = now() +` the retry delay of the attempt that failed (30
@@ -246,12 +232,11 @@ specification:
   a repository built with unusable timings is refused at construction, so a
   misconfigured process fails at startup rather than while a job runs.
 
-The upload flow only enqueues a job for a stored `.pdf`, because it is the only
-format with an implemented extractor: a `.docx`, `.xlsx`, `.pptx` or `.txt`
-upload stays `pending` and never becomes a processing failure.
+The upload flow enqueues one processing job for every accepted upload.
 
-The recovery scan over expired leases, deletion endpoints and retention
-enforcement are not implemented here; they belong to later milestones.
+The expired-lease recovery scan, deletion endpoints and cleanup-job execution
+for documents marked for deletion by retention enforcement are not implemented
+here; they belong to M7.
 
 ## Extraction content repository
 
@@ -275,13 +260,12 @@ enforcement are not implemented here; they belong to later milestones.
   extractor or a page number the columns cannot hold before the transaction
   opens.
 
-Summaries and source references arrive with M5 summarisation and are not
-stored here.
+Summaries are stored in `document_summaries` and are not stored here.
 
-## Extraction pipeline
+## Processing pipeline
 
 `internal/app/worker` is the worker process. It claims processing jobs and runs
-the extraction pipeline over them until the process is asked to stop:
+the processing pipeline over them until the process is asked to stop:
 
 - `Run` starts `WORKER_CONCURRENCY` goroutines, each claiming and running jobs
   in a loop. An empty queue makes a goroutine pause for a bounded interval
@@ -299,10 +283,8 @@ One claimed job runs the same pipeline:
    `extraction.ErrSizeExceeded` before the extraction library reads any of it.
 2. The document moves to `processing_status = 'extracting'`, the transition the
    database design specification requires before text is extracted.
-3. The extraction engine dispatches the document to the extractor its extension
-   names, under a deadline of `EXTRACTION_TIMEOUT` and a limit of
-   `EXTRACTION_MAX_PAGES`. An extension no extractor is registered for fails the
-   job instead of the process.
+3. The extraction engine dispatches the PDF to its extractor under a deadline of
+   `EXTRACTION_TIMEOUT` and a limit of `EXTRACTION_MAX_PAGES`.
 4. The result is stored for the owning user through `contents.Repository.Save`,
    which replaces any previous result transactionally, and the document moves to
    `processing_status = 'summarizing'`.
@@ -438,14 +420,97 @@ still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
 | Endpoint          | Description                                                                                                   |
 | ----------------- | ------------------------------------------------------------------------------------------------------------- |
 | `POST /documents` | Uploads one supported document, validates it, and stores it privately.                                         |
-| `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata.    |
+| `GET /documents`  | Lists the caller's documents with `deletion_status = 'active'`, ordered newest first.                         |
+| `GET /documents/events` | Streams the caller's active document state changes as Server-Sent Events.                              |
+| `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata and its safe processing failure information. |
+| `GET /documents/{id}/summary` | Reads the stored summary of the caller's own document.                                              |
+| `GET /documents/{id}/summary/download` | Downloads the stored summary as a plain-text attachment.                                     |
 
-Both routes carry the `API-Version` header, so they live under the versioned
+All routes carry the `API-Version` header, so they live under the versioned
 group and run its version check first. `POST /documents` changes state, so it
-requires a valid session and the `X-CSRF-Token` header; `GET /documents/{id}`
-requires a valid session and, as a safe method, is unaffected by the CSRF guard.
-A document that belongs to another user is answered the same way as one that
-does not exist, so ownership is not disclosed.
+requires a valid session and the `X-CSRF-Token` header; every `GET` route
+requires a valid session and, as a safe method, is unaffected by the CSRF
+guard. A document that belongs to another user is answered the same way as one
+that does not exist, so ownership is not disclosed.
+
+### List documents
+
+`GET /documents` returns `{"documents": [...]}`
+containing only the authenticated user's documents with `deletion_status = 'active'`,
+ordered by `created_at` descending (newest first).
+
+Each item contains the same metadata as `GET /documents/{id}`:
+`id`, `original_filename`, `mime_type`, `file_extension`, `file_size_bytes`,
+`sha256`, `upload_status`, `processing_status`, `processing_error`,
+`deletion_status`, `completed_at`, `created_at`, `updated_at`. The `storage_key`
+is never exposed.
+
+An empty result returns `{"documents": []}`.
+
+### Document events stream
+
+`GET /documents/events` returns `Content-Type: text/event-stream` with
+`Cache-Control: no-cache` for the authenticated caller. It requires a valid
+session and the `API-Version` header like the other document routes, and an
+unauthenticated request answers the same `401` behavior.
+
+The stream reports persisted state changes for the caller's active documents
+only, as `document` events:
+
+```
+event: document
+data: {"id":"...","original_filename":"...","processing_status":"extracting",...}
+
+```
+
+The data payload is the same safe document view that `GET /documents` and
+`GET /documents/{id}` return, including `processing_error`. It never carries a
+storage key, raw error text, provider detail, or another user's document, and
+it carries no synthetic progress percentages. Every event reflects the state
+stored in PostgreSQL; the server never emits a state the database does not
+hold.
+
+The server sends periodic `: heartbeat` comments while the stream is open, so
+an idle stream stays alive. It reconciles the caller's persisted active
+documents about once per second without extra schema, triggers, or
+`LISTEN/NOTIFY`, and writes a heartbeat comment every 15 seconds. Documents that
+leave the active set, such as documents marked `deleting`, stop being streamed
+without a deletion event.
+
+The first connection response establishes the server's baseline and emits no
+events for existing documents. There is no replay or durable notification
+history, so clients reconcile with authoritative reads (`GET /documents` or
+`GET /documents/{id}`) on connect and reconnect before applying the events that
+arrive after the connection is open.
+
+### Processing failure information
+
+Both document reads answer one nullable `processing_error` field, and nothing
+else about a failure:
+
+```json
+{
+  "processing_error": {
+    "category": "processing",
+    "message": "The document could not be processed."
+  }
+}
+```
+
+The field is derived from the persisted status columns alone, so it is a bounded
+set of stable, user-facing explanations:
+
+| Category     | Persisted state                | Meaning                                                     |
+| ------------ | ------------------------------ | ----------------------------------------------------------- |
+| `upload`     | `upload_status = 'failed'`     | The upload never settled, so no object backs the document.   |
+| `processing` | `processing_status = 'failed'` | The attempts the processing job was allowed were exhausted.  |
+
+A document that reached neither terminal state, so one that is `pending`,
+`extracting`, `summarizing` or `completed`, answers `processing_error` as
+`null`. The category and the message never repeat the internal cause: the
+`processing_jobs.last_error` text, the error a summarization run recorded, any
+provider response body, the storage key, a stack trace and a credential all
+stay on the server, where only the log lines and operator tooling read them.
 
 ### Upload behaviour
 
@@ -468,19 +533,17 @@ The flow never buffers the whole file:
 4. The stored object is read back through the storage interface in bounded
    chunks and its structure and digest are verified.
 5. Only then is the row moved to `upload_status = 'uploaded'` with the measured
-   digest, size, media type and extension, and, for a stored `.pdf`, a queued
-   processing job is recorded in the same transaction.
+   digest, size, media type and extension, and a queued processing job is
+   recorded in the same transaction.
 
 Any failure at those steps deletes the object it may have written and marks the
 row `failed`, so no record implies a stored file that does not exist and no
 object outlives its row. Duplicate uploads are allowed, and each one receives
 its own document id and storage key.
 
-The job is only created for a PDF, because it is the only format with an
-implemented extractor; the other formats stay on the `pending` placeholder and
-never become a processing failure. An enqueue that fails abandons the upload the
-same way any other failure does, and a retried completion cannot enqueue twice,
-because the unique `document_id` of `processing_jobs` absorbs the duplicate.
+An enqueue that fails abandons the upload the same way any other failure does,
+and a retried completion cannot enqueue twice, because the unique `document_id`
+of `processing_jobs` absorbs the duplicate.
 
 Response status codes:
 
@@ -492,13 +555,59 @@ Response status codes:
 | `403`  | The state-changing request carries no valid synchronizer token or Origin.               |
 | `404`  | No document with that id belongs to the caller.                                        |
 | `413`  | The stream passed `STORAGE_MAX_UPLOAD_BYTES`; the row is failed and no object is stored. |
-| `415`  | The extension is outside the allowlist.                                                |
+| `415`  | The upload is not a `.pdf`.                                                            |
 | `422`  | The content does not match the extension, or the stored structure is invalid.           |
 | `500`  | The store or the database failed; the object was removed and the row marked failed.     |
 
 Every failure answers one `{"error": ...}` body that carries none of the
 internal detail, and neither the responses nor the log lines carry the
 filename, the storage key, or a credential.
+
+### Read a summary
+
+`GET /documents/{id}/summary` returns the current summary of the caller's own
+document:
+
+```json
+{
+  "document_id": "9f8c1f2e-2f0a-4c1b-9f1a-2b3c4d5e6f70",
+  "summary": {
+    "overview": "The document reports revenue for two quarters.",
+    "key_points": ["Quarter one revenue"],
+    "important_findings": ["Quarter two revenue"],
+    "conclusions": ["Revenue is recorded per quarter."],
+    "notable_details": ["Two pages of revenue figures."]
+  },
+  "created_at": "2026-01-02T03:04:05Z",
+  "updated_at": "2026-01-02T03:04:06Z"
+}
+```
+
+Every one of the five fields is present, and an array that holds no entry is
+answered as `[]`. The response carries none of the bookkeeping columns of the
+stored row: the provider, the model, the token counts and the generation
+duration stay on the server, and so does any failure a summarization run
+recorded.
+
+### Download a summary
+
+`GET /documents/{id}/summary/download` answers the same summary as plain text,
+one section per field, so a client can hand the text to a reader without
+rendering JSON. The text is deterministic: the same summary always renders the
+same bytes, and a field whose array holds no entry still carries its heading.
+
+The response carries `Content-Type: text/plain; charset=utf-8`,
+`Cache-Control: private, no-store` and a
+`Content-Disposition: attachment; filename="..."` whose name is derived from the
+sanitized display filename the document was stored with, reduced to the
+characters a header value can carry as they are and offered under a `.txt`
+extension.
+
+Both summary routes read the stored summary, so a document whose
+summarization has not completed yet is answered `404` the same way a document
+another user owns is, with `{"error":"summary not found"}`. Ownership is
+verified for both the document and its summary row, and neither response
+discloses whether the document exists.
 
 ## Tests
 
@@ -597,6 +706,7 @@ exported; the multi-part streaming test skips itself when
 ## Related documentation
 
 - Routes, API versioning and cookie behaviour: `internal/transport/http/`.
+- Stored document summaries and their owner-scoped read: `internal/platform/summaries/`.
 - Upload content validation and integrity checks: `internal/validation/`.
 - Document metadata, opaque storage keys and upload recovery: `internal/platform/documents/`.
 - Extraction results and their ordered chunks: `internal/platform/contents/`.

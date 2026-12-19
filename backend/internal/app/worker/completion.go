@@ -14,7 +14,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 )
 
-// summaryCompletion commits one summarization result in the single transaction the specification requires: the document, its processing job, its summary row, its run and the retention pass settle together or not at all.
 type summaryCompletion struct {
 	logger    *slog.Logger
 	pool      *pgxpool.Pool
@@ -25,7 +24,6 @@ type summaryCompletion struct {
 	retention int
 }
 
-// newSummaryCompletion builds the completion writer over the repositories whose rows the success transaction writes.
 func newSummaryCompletion(
 	logger *slog.Logger,
 	pool *pgxpool.Pool,
@@ -63,7 +61,6 @@ func newSummaryCompletion(
 	}, nil
 }
 
-// Complete writes the result of one summarization attempt in one transaction, reporting whether every guarded write applied; a document that entered deletion or a lease that moved on leaves the whole transaction rolled back.
 func (c summaryCompletion) Complete(ctx context.Context, params completionParams) (bool, error) {
 	var applied bool
 	err := pgx.BeginTxFunc(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -79,9 +76,7 @@ func (c summaryCompletion) Complete(ctx context.Context, params completionParams
 	return applied, nil
 }
 
-// complete is the success transaction itself, mirroring the completion steps the specification lists, and reports whether every guarded write applied.
 func (c summaryCompletion) complete(ctx context.Context, tx pgx.Tx, params completionParams) (bool, error) {
-	// The document row is locked and confirmed before anything else is written for it.
 	documented, err := c.documents.CompleteProcessing(ctx, tx, params.job.UserID, params.job.DocumentID)
 	if err != nil {
 		return false, fmt.Errorf("mark document %s processing status completed: %w", params.job.DocumentID, err)
@@ -90,7 +85,6 @@ func (c summaryCompletion) complete(ctx context.Context, tx pgx.Tx, params compl
 		return false, fmt.Errorf("mark document %s processing status completed: %w", params.job.DocumentID, errDocumentUnavailable)
 	}
 
-	// The lease token is the fence, so a worker whose lease moved on settles nothing here.
 	completed, err := c.jobs.CompleteInTx(ctx, tx, params.job.DocumentID, params.job.LeaseToken)
 	if err != nil {
 		return false, fmt.Errorf("mark the processing job of document %s completed: %w", params.job.DocumentID, err)
@@ -112,7 +106,6 @@ func (c summaryCompletion) complete(ctx context.Context, tx pgx.Tx, params compl
 		return false, fmt.Errorf("save the summary of document %s: %w", params.job.DocumentID, err)
 	}
 
-	// A run another attempt already settled is left as it is, because its sections back the sections this attempt reused.
 	if err := c.runs.CompleteInTx(ctx, tx, params.result.RunID); err != nil && !errors.Is(err, summaries.ErrRunNotRunning) {
 		return false, fmt.Errorf("complete the summarization run of document %s: %w", params.job.DocumentID, err)
 	}

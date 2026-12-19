@@ -3,7 +3,6 @@ import { TestBed } from '@angular/core/testing';
 import { FakeBroadcastChannel, installFakeBroadcastChannel } from './broadcast-channel.fake';
 import { CrossTabService } from './cross-tab.service';
 
-/** The only shape the channel carries; anything else on it must be ignored. */
 const ANNOUNCEMENT = { type: 'auth-state-changed' };
 const CHANNEL_NAME = 'auth-state';
 

@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// stubProvider is a provider that only returns a fixed outcome, showing that a caller depends on the contract alone.
 type stubProvider struct {
 	result Result
 	err    error

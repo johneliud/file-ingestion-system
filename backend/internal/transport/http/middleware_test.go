@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Approved session policy: 30-day absolute expiry and a 7-day inactivity timeout (docs/database-design-specification.md, section 4.2).
 const (
 	testSessionDuration    = 30 * 24 * time.Hour
 	testSessionIdleTimeout = 7 * 24 * time.Hour
@@ -52,7 +51,6 @@ func TestCurrentUserEndpointSelectsTheRequestedSession(t *testing.T) {
 	firstID, firstCookie := registerAndLogin(t, engine, "session.one@example.com")
 	secondID, secondCookie := registerAndLogin(t, engine, "session.two@example.com")
 
-	// The second user is requested first: an identity cached from the first request must not be reused.
 	tests := []struct {
 		name   string
 		id     string
@@ -137,7 +135,6 @@ func TestCurrentUserEndpointRejectsExpiredSessions(t *testing.T) {
 			expiresAt:  now.Add(-time.Hour),
 			lastSeenAt: now,
 		},
-		// Absolute expiry is still ahead, but the session was idle past the inactivity timeout.
 		{
 			name:       "inactivity expiry",
 			expiresAt:  now.Add(testSessionDuration),
@@ -160,7 +157,6 @@ func TestCurrentUserEndpointRejectsExpiredSessions(t *testing.T) {
 				t.Errorf("body = %s, want %s", got, want)
 			}
 
-			// Expiry is enforced by deleting the session during validation, so the row is kept as a revocation record.
 			var revokedAt *time.Time
 			err := pool.QueryRow(context.Background(), "SELECT revoked_at FROM sessions WHERE token_hash = $1", sessionTokenHash(rawToken)).
 				Scan(&revokedAt)
@@ -197,13 +193,11 @@ func TestCurrentUserRouteRequiresAuthenticator(t *testing.T) {
 	}
 }
 
-// unauthenticatedCase serves one protected request whose session must fail validation.
 type unauthenticatedCase struct {
 	name  string
 	serve func(*testing.T, *gin.Engine) *httptest.ResponseRecorder
 }
 
-// unauthenticatedCases covers every session failure class, all of which must answer the same 401.
 func unauthenticatedCases() []unauthenticatedCase {
 	return []unauthenticatedCase{
 		{
@@ -239,7 +233,6 @@ func unauthenticatedCases() []unauthenticatedCase {
 	}
 }
 
-// registerAndLogin creates the account and returns its id with a fresh session cookie.
 func registerAndLogin(t *testing.T, engine *gin.Engine, email string) (string, *http.Cookie) {
 	t.Helper()
 
@@ -276,7 +269,6 @@ func serveCurrentUser(engine *gin.Engine, cookie *http.Cookie) *httptest.Respons
 	return recorder
 }
 
-// signedSessionCookie signs a raw token the way Limen does, so validation reaches the session lookup.
 func signedSessionCookie(rawToken string) *http.Cookie {
 	return &http.Cookie{
 		Name:  "__Host-session",
@@ -290,7 +282,6 @@ func signedSessionValue(rawToken string, secret []byte) string {
 	return rawToken + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// seedSessionRow writes a session the login endpoint could not have produced.
 func seedSessionRow(t *testing.T, pool *pgxpool.Pool, userID, rawToken string, expiresAt, lastSeenAt time.Time) {
 	t.Helper()
 

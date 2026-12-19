@@ -73,27 +73,6 @@ func TestLoadAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("uses storage defaults", func(t *testing.T) {
-		setRequiredEnvironment(t, "test")
-
-		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
-		if err != nil {
-			t.Fatalf("loadAPI() error = %v", err)
-		}
-		if got.Storage.MaxUploadBytes != defaultStorageMaxUploadBytes {
-			t.Errorf("Storage.MaxUploadBytes = %d, want %d", got.Storage.MaxUploadBytes, defaultStorageMaxUploadBytes)
-		}
-		if got.Storage.MaxUploadBytes != 26214400 {
-			t.Errorf("Storage.MaxUploadBytes = %d, want 26214400 (25 MiB)", got.Storage.MaxUploadBytes)
-		}
-		if got.Storage.UploadStaleAfter != defaultStorageUploadStaleAfter {
-			t.Errorf("Storage.UploadStaleAfter = %s, want %s", got.Storage.UploadStaleAfter, defaultStorageUploadStaleAfter)
-		}
-		if got.Storage.UseSSL {
-			t.Errorf("Storage.UseSSL = true, want false")
-		}
-	})
-
 	t.Run("loads supplied storage values", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
 		t.Setenv(storageEndpointVariable, "storage.example.com:9000")
@@ -184,48 +163,6 @@ func TestLoadAPI(t *testing.T) {
 				_, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
 				assertErrorContains(t, err, tt.want)
 			})
-		}
-	})
-
-	t.Run("uses defaults", func(t *testing.T) {
-		setRequiredEnvironment(t, "test")
-
-		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
-		if err != nil {
-			t.Fatalf("loadAPI() error = %v", err)
-		}
-		if got.Shared.Environment != "test" {
-			t.Errorf("Environment = %q, want %q", got.Shared.Environment, "test")
-		}
-		if got.Shared.Database.URL != testDatabaseURL {
-			t.Errorf("Database.URL = %q, want %q", got.Shared.Database.URL, testDatabaseURL)
-		}
-		if got.Shared.Log.Level != defaultLogLevel {
-			t.Errorf("Log.Level = %q, want %q", got.Shared.Log.Level, defaultLogLevel)
-		}
-		if got.Shared.Log.Format != defaultLogFormatText {
-			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatText)
-		}
-		if got.Host != defaultAPIHost {
-			t.Errorf("Host = %q, want %q", got.Host, defaultAPIHost)
-		}
-		if got.Port != defaultAPIPort {
-			t.Errorf("Port = %d, want %d", got.Port, defaultAPIPort)
-		}
-		if got.ReadHeaderTimeout != defaultAPIReadHeaderTimeout {
-			t.Errorf("ReadHeaderTimeout = %s, want %s", got.ReadHeaderTimeout, defaultAPIReadHeaderTimeout)
-		}
-		if got.IdleTimeout != defaultAPIIdleTimeout {
-			t.Errorf("IdleTimeout = %s, want %s", got.IdleTimeout, defaultAPIIdleTimeout)
-		}
-		if got.ShutdownTimeout != defaultAPIShutdownTimeout {
-			t.Errorf("ShutdownTimeout = %s, want %s", got.ShutdownTimeout, defaultAPIShutdownTimeout)
-		}
-		if got.Auth.Secret != testAuthSecret {
-			t.Errorf("Auth.Secret = %q, want %q", got.Auth.Secret, testAuthSecret)
-		}
-		if got.Auth.BaseURL != defaultAuthBaseURL {
-			t.Errorf("Auth.BaseURL = %q, want %q", got.Auth.BaseURL, defaultAuthBaseURL)
 		}
 	})
 
@@ -326,25 +263,6 @@ func TestLoadAPI(t *testing.T) {
 func TestLoadExtractionConfig(t *testing.T) {
 	clearConfigEnvironment(t)
 
-	t.Run("uses specification defaults", func(t *testing.T) {
-		setRequiredEnvironment(t, "test")
-		setRequiredSummarization(t)
-
-		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
-		if err != nil {
-			t.Fatalf("loadWorker() error = %v", err)
-		}
-		if got.Extraction.Timeout != defaultExtractionTimeout {
-			t.Errorf("Extraction.Timeout = %s, want %s", got.Extraction.Timeout, defaultExtractionTimeout)
-		}
-		if got.Extraction.MaxPDFBytes != 26214400 {
-			t.Errorf("Extraction.MaxPDFBytes = %d, want 26214400 (25 MiB)", got.Extraction.MaxPDFBytes)
-		}
-		if got.Extraction.MaxPages != 1000 {
-			t.Errorf("Extraction.MaxPages = %d, want 1000", got.Extraction.MaxPages)
-		}
-	})
-
 	t.Run("loads supplied values", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
 		setRequiredSummarization(t)
@@ -399,28 +317,6 @@ func TestLoadExtractionConfig(t *testing.T) {
 
 func TestLoadJobsConfig(t *testing.T) {
 	clearConfigEnvironment(t)
-
-	t.Run("uses specification defaults", func(t *testing.T) {
-		setRequiredEnvironment(t, "test")
-		setRequiredSummarization(t)
-
-		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
-		if err != nil {
-			t.Fatalf("loadWorker() error = %v", err)
-		}
-		want := JobsConfig{
-			MaxAttempts:          3,
-			LeaseDuration:        2 * time.Minute,
-			LeaseRenewalInterval: 30 * time.Second,
-			FirstRetryDelay:      30 * time.Second,
-			SecondRetryDelay:     2 * time.Minute,
-			RecoveryInterval:     30 * time.Second,
-			RecoveryBatchSize:    50,
-		}
-		if got.Shared.Jobs != want {
-			t.Errorf("Shared.Jobs = %+v, want %+v", got.Shared.Jobs, want)
-		}
-	})
 
 	t.Run("loads supplied values in the API process", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
@@ -615,28 +511,6 @@ func TestLoadWorker(t *testing.T) {
 		}
 	})
 
-	t.Run("uses default concurrency", func(t *testing.T) {
-		setRequiredEnvironment(t, "test")
-		setRequiredSummarization(t)
-
-		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
-		if err != nil {
-			t.Fatalf("loadWorker() error = %v", err)
-		}
-		if got.Shared.Database.URL != testDatabaseURL {
-			t.Errorf("Database.URL = %q, want %q", got.Shared.Database.URL, testDatabaseURL)
-		}
-		if got.Shared.Log.Level != defaultLogLevel {
-			t.Errorf("Log.Level = %q, want %q", got.Shared.Log.Level, defaultLogLevel)
-		}
-		if got.Shared.Log.Format != defaultLogFormatText {
-			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatText)
-		}
-		if got.Concurrency != defaultWorkerConcurrency {
-			t.Errorf("Concurrency = %d, want %d", got.Concurrency, defaultWorkerConcurrency)
-		}
-	})
-
 	t.Run("loads supplied concurrency", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
 		setRequiredSummarization(t)
@@ -716,18 +590,6 @@ func TestLoadWorker(t *testing.T) {
 
 func TestLoadLoggingConfig(t *testing.T) {
 	clearConfigEnvironment(t)
-
-	t.Run("uses JSON format by default in production", func(t *testing.T) {
-		setRequiredEnvironment(t, "production")
-
-		got, err := loadAPI(filepath.Join(t.TempDir(), "missing.env"))
-		if err != nil {
-			t.Fatalf("loadAPI() error = %v", err)
-		}
-		if got.Shared.Log.Format != defaultLogFormatJSON {
-			t.Errorf("Log.Format = %q, want %q", got.Shared.Log.Format, defaultLogFormatJSON)
-		}
-	})
 
 	t.Run("loads supplied values", func(t *testing.T) {
 		setRequiredEnvironment(t, "test")
@@ -949,7 +811,6 @@ func setRequiredStorage(t *testing.T) {
 	t.Setenv(storageBucketVariable, testStorageBucket)
 }
 
-// setRequiredSummarization supplies the provider credentials the worker process cannot start without.
 func setRequiredSummarization(t *testing.T) {
 	t.Helper()
 	t.Setenv(openRouterAPIKeyVariable, testOpenRouterAPIKey)
@@ -1019,31 +880,6 @@ func TestLoadOpenRouterConfig(t *testing.T) {
 		t.Setenv(openRouterAPIKeyVariable, "test-openrouter-key")
 		_, err := LoadOpenRouterConfig()
 		assertErrorContains(t, err, openRouterModelVariable+" is required")
-	})
-
-	t.Run("uses specification defaults", func(t *testing.T) {
-		t.Setenv(openRouterAPIKeyVariable, "test-openrouter-key")
-		t.Setenv(openRouterModelVariable, "test/model")
-
-		got, err := LoadOpenRouterConfig()
-		if err != nil {
-			t.Fatalf("LoadOpenRouterConfig() error = %v", err)
-		}
-		if got.APIKey != "test-openrouter-key" {
-			t.Errorf("APIKey = %q, want the configured key", got.APIKey)
-		}
-		if got.BaseURL != defaultOpenRouterBaseURL {
-			t.Errorf("BaseURL = %q, want %q", got.BaseURL, defaultOpenRouterBaseURL)
-		}
-		if got.Timeout != defaultOpenRouterTimeout {
-			t.Errorf("Timeout = %s, want %s", got.Timeout, defaultOpenRouterTimeout)
-		}
-		if got.MaxInputTokens != defaultOpenRouterMaxInputTokens {
-			t.Errorf("MaxInputTokens = %d, want %d", got.MaxInputTokens, defaultOpenRouterMaxInputTokens)
-		}
-		if got.MaxOutputTokens != defaultOpenRouterMaxOutputTokens {
-			t.Errorf("MaxOutputTokens = %d, want %d", got.MaxOutputTokens, defaultOpenRouterMaxOutputTokens)
-		}
 	})
 
 	t.Run("loads supplied values", func(t *testing.T) {

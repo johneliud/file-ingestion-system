@@ -63,7 +63,6 @@ func TestEngineRefusesTwoExtractorsForOneFormat(t *testing.T) {
 	}
 }
 
-// stubExtractor stands in for a format that is not PDF, proving a later adapter plugs in without the engine changing.
 type stubExtractor struct {
 	format string
 	chunks []Chunk
@@ -77,12 +76,10 @@ func (s stubExtractor) Extract(context.Context, io.ReaderAt, int64, Limits) (Res
 	return Result{Chunks: s.chunks}, nil
 }
 
-// pageNumber returns the page number of a paged format, the way an extractor reports one.
 func pageNumber(page int) *int {
 	return &page
 }
 
-// assertChunks compares the extracted chunks in order, including the page numbers they carry.
 func assertChunks(t *testing.T, got []Chunk, want []Chunk) {
 	t.Helper()
 

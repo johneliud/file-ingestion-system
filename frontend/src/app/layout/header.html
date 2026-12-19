@@ -1,0 +1,16 @@
+<header class="border-b border-line bg-surface/80 backdrop-blur">
+  <div
+    class="mx-auto flex w-full max-w-screen-2xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6"
+  >
+    <a
+      routerLink="/dashboard"
+      class="flex items-center gap-2.5 rounded text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      aria-label="File Ingestion System home"
+    >
+      <span class="text-base font-semibold tracking-tight">File Ingestion System</span>
+    </a>
+    <div class="flex items-center gap-3">
+      <ng-content />
+    </div>
+  </div>
+</header>

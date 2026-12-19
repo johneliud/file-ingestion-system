@@ -20,7 +20,6 @@ import (
 )
 
 const (
-	// registrationMigrationsDir is the repository migrations directory.
 	registrationMigrationsDir = "../../../migrations"
 	registrationTestSecret    = "0123456789abcdef0123456789abcdef"
 	registrationPassword      = "correct horse battery staple"
@@ -145,7 +144,6 @@ func TestRegistrationRouteRequiresAuthenticator(t *testing.T) {
 	}
 }
 
-// newRegistrationTestEngine returns an engine with the registration route mounted over a migrated test database.
 func newRegistrationTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool) {
 	t.Helper()
 
@@ -179,7 +177,7 @@ func newRegistrationTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool) {
 		}
 	})
 
-	return newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error { return nil }, authenticator, nil, nil, nil), pool
+	return newEngine(testConfig(t), testLogger(t), func(ctx context.Context) error { return nil }, authenticator, nil, nil, nil, nil), pool
 }
 
 func applyRegistrationMigrations(t *testing.T, pool *pgxpool.Pool) {
@@ -206,7 +204,6 @@ func applyRegistrationMigrations(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// serveRegistration serves a registration the way a non-browser client does, without an Origin header.
 func serveRegistration(engine *gin.Engine, body string) *httptest.ResponseRecorder {
 	return serveRegistrationWithOrigin(engine, body, "")
 }

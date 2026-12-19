@@ -18,8 +18,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 )
 
-// These tests follow the TEST_DATABASE_URL and STORAGE_* conventions: they run only when both are exported, and skip with a clear message when they are not. Every case gets its own database, so a pass only ever sees the rows it reserved.
-
 const (
 	storageEndpointVariable  = "STORAGE_ENDPOINT"
 	storageAccessKeyVariable = "STORAGE_ACCESS_KEY"
@@ -27,16 +25,12 @@ const (
 	storageBucketVariable    = "STORAGE_BUCKET"
 	storageUseSSLVariable    = "STORAGE_USE_SSL"
 
-	// integrationBucketRegion is the region the test bucket is created in; MinIO accepts it without a bucket-location lookup.
 	integrationBucketRegion = "us-east-1"
 
-	// integrationMaxUploadBytes only has to clear the tiny objects these tests store.
 	integrationMaxUploadBytes int64 = 25 * 1024 * 1024
 
-	// integrationStaleAfter is the staleness threshold the pass under test runs with.
 	integrationStaleAfter = time.Hour
 
-	// integrationBatchSize caps one pass at the rows of the case at hand.
 	integrationBatchSize = 10
 )
 
@@ -247,12 +241,10 @@ func TestRecoverStaleUploadsRejectsAPassWithoutABound(t *testing.T) {
 	}
 }
 
-// recoveryOptions builds the bounds of a pass that abandons every aged upload in the test database.
 func recoveryOptions() RecoveryOptions {
 	return RecoveryOptions{StaleAfter: integrationStaleAfter, BatchSize: integrationBatchSize}
 }
 
-// newIntegrationStore builds the object store the recovery pass confirms objects against, and skips the test when the storage environment is not exported.
 func newIntegrationStore(t *testing.T) *storage.MinioStore {
 	t.Helper()
 
@@ -287,7 +279,6 @@ func newIntegrationStore(t *testing.T) *storage.MinioStore {
 	return store
 }
 
-// ensureBucket creates the configured bucket when it is absent, so the test can run against a fresh MinIO instance.
 func ensureBucket(t *testing.T, cfg config.StorageConfig) {
 	t.Helper()
 
@@ -314,7 +305,6 @@ func ensureBucket(t *testing.T, cfg config.StorageConfig) {
 	}
 }
 
-// parseStorageBool reads a boolean storage variable, defaulting to false.
 func parseStorageBool(t *testing.T, variable string) bool {
 	t.Helper()
 
@@ -330,7 +320,6 @@ func parseStorageBool(t *testing.T, variable string) bool {
 	return parsed
 }
 
-// storeObject puts the object an abandoned upload left behind.
 func storeObject(t *testing.T, store *storage.MinioStore, key string) {
 	t.Helper()
 
@@ -343,7 +332,6 @@ func storeObject(t *testing.T, store *storage.MinioStore, key string) {
 	}
 }
 
-// cleanupObject removes an object a test created, whether or not the pass under test deleted it already.
 func cleanupObject(t *testing.T, store *storage.MinioStore, key string) {
 	t.Helper()
 
@@ -357,7 +345,6 @@ func cleanupObject(t *testing.T, store *storage.MinioStore, key string) {
 	})
 }
 
-// objectStored reports whether the store still holds the object under key.
 func objectStored(t *testing.T, store *storage.MinioStore, key string) bool {
 	t.Helper()
 
@@ -372,7 +359,6 @@ func objectStored(t *testing.T, store *storage.MinioStore, key string) bool {
 	return exists
 }
 
-// markDeleting moves a row into the deletion lifecycle the way a deletion request does, without touching its status columns.
 func markDeleting(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
@@ -385,7 +371,6 @@ func markDeleting(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	}
 }
 
-// ageUpload moves a reserved row into the past, so a pass with an hour of tolerance still abandons it.
 func ageUpload(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 

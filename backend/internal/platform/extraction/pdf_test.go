@@ -21,7 +21,6 @@ func TestPDFExtractsOneChunkPerPageInOrder(t *testing.T) {
 }
 
 func TestPDFCountsCharactersAsRunes(t *testing.T) {
-	// The WinAnsi byte 0xE9 decodes to one character of two UTF-8 bytes, which the chunk text holds with the newline the BT operator emits.
 	document := pdfDocument(t, [][]byte{textStream("H\xe9llo")}, "")
 
 	result := extractFixture(t, NewPDFExtractor(), document, Limits{})
@@ -55,7 +54,6 @@ func TestPDFExtractsAPageWithoutAContentStream(t *testing.T) {
 }
 
 func TestPDFRejectsADocumentThatDeclaresNoPages(t *testing.T) {
-	// The page tree must resolve at least one page, so a document that declares none yields no chunks and cannot succeed.
 	document := pdfDocument(t, nil, "")
 
 	err := extractFixtureFailure(t, NewPDFExtractor(), document, Limits{})
@@ -99,7 +97,6 @@ func TestPDFRejectsDocumentsPastTheSizeLimit(t *testing.T) {
 		t.Errorf("Extract() error = %v, want extraction.ErrSizeExceeded", err)
 	}
 
-	// A valid document one byte past the limit is rejected on its size, so the limit bites before any parsing.
 	err = extractFixtureFailure(t, NewPDFExtractor(), document, Limits{MaxBytes: int64(len(document)) - 1})
 	if !errors.Is(err, ErrSizeExceeded) {
 		t.Errorf("Extract() error = %v, want extraction.ErrSizeExceeded", err)
@@ -131,7 +128,6 @@ func TestPDFRejectsDocumentsPastThePageLimit(t *testing.T) {
 	}
 	assertChunks(t, result.Chunks, want)
 
-	// A limit that is not positive leaves the bound unrestricted.
 	result = extractFixture(t, NewPDFExtractor(), document, Limits{})
 	if len(result.Chunks) != 2 {
 		t.Errorf("Extract() returned %d chunks without a page limit, want 2", len(result.Chunks))
@@ -160,14 +156,12 @@ func TestPDFHonoursTheContextDeadline(t *testing.T) {
 }
 
 func TestPDFRejectsEncryptedDocuments(t *testing.T) {
-	// A user password the library cannot guess fails while the document opens.
 	passwordProtected := encryptedPDF(t, "secret")
 	err := extractFixtureFailure(t, NewPDFExtractor(), passwordProtected, Limits{})
 	if !errors.Is(err, ErrEncrypted) {
 		t.Errorf("Extract() error = %v, want extraction.ErrEncrypted", err)
 	}
 
-	// An empty user password opens, so the encryption dictionary is what rejects the document.
 	emptyPassword := encryptedPDF(t, "")
 	err = extractFixtureFailure(t, NewPDFExtractor(), emptyPassword, Limits{})
 	if !errors.Is(err, ErrEncrypted) {
@@ -176,7 +170,6 @@ func TestPDFRejectsEncryptedDocuments(t *testing.T) {
 }
 
 func TestPDFReportsAnEncryptionDictionaryItCannotOpenAsEncrypted(t *testing.T) {
-	// The library reports an encryption dictionary it cannot open without a sentinel, so the error text is what keeps these documents classified as encrypted.
 	cases := map[string][]byte{
 		"an unsupported encryption filter": encryptedPDFWithDictionary(t, "<< /Filter /CustomCrypt /V 5 /R 5 /Length 128 >>"),
 		"a missing trailer ID":             encryptedPDFWithDictionary(t, "<< /Filter /Standard /V 1 /R 2 /Length 40 >>"),
@@ -194,7 +187,6 @@ func TestPDFReportsAnEncryptionDictionaryItCannotOpenAsEncrypted(t *testing.T) {
 }
 
 func TestPDFBoundsAnInflatedDeclaredPageCount(t *testing.T) {
-	// The library reads the declared /Count without checking the page tree, so a document claiming two billion pages must not size the work by the claim.
 	document := inflatedCountDocument(t, twoPageDocument, 2000000000)
 
 	result := extractFixture(t, NewPDFExtractor(), document, Limits{})
@@ -204,12 +196,10 @@ func TestPDFBoundsAnInflatedDeclaredPageCount(t *testing.T) {
 		{Index: 2, PageNumber: pageNumber(2), Text: "\nPage two beta", CharacterCount: 14},
 	}
 	assertChunks(t, result.Chunks, want)
-	// Sizing the slice by the declared count asks the runtime for tens of gigabytes, a fatal error that no recover catches.
 	if capacity := cap(result.Chunks); capacity > initialChunkCapacity {
 		t.Errorf("Extract() began with room for %d chunks, want no more than the %d it starts with", capacity, initialChunkCapacity)
 	}
 
-	// The page limit still rejects the claim before any chunk is allocated.
 	err := extractFixtureFailure(t, NewPDFExtractor(), document, Limits{MaxPages: 1})
 	if !errors.Is(err, ErrPageLimitExceeded) {
 		t.Errorf("Extract() error = %v, want extraction.ErrPageLimitExceeded", err)
@@ -217,7 +207,6 @@ func TestPDFBoundsAnInflatedDeclaredPageCount(t *testing.T) {
 }
 
 func TestPDFRejectsADeclaredPageCountThatResolvesNoPages(t *testing.T) {
-	// The library reads the declared /Count without checking the page tree, so a negative count must not read as an empty extraction instead of malformed structure.
 	document := documentWithPageCount(t, twoPageDocument, -1, "")
 
 	err := extractFixtureFailure(t, NewPDFExtractor(), document, Limits{})
@@ -225,7 +214,6 @@ func TestPDFRejectsADeclaredPageCountThatResolvesNoPages(t *testing.T) {
 		t.Errorf("Extract() error = %v, want extraction.ErrMalformed", err)
 	}
 
-	// A text-free page still resolves one page, so the deliberate empty extraction survives while the declared count does not.
 	result := extractFixture(t, NewPDFExtractor(), pdfDocument(t, [][]byte{graphicsStream()}, ""), Limits{})
 	want := []Chunk{{Index: 1, PageNumber: pageNumber(1), Text: "", CharacterCount: 0}}
 	assertChunks(t, result.Chunks, want)
@@ -246,7 +234,6 @@ func TestPDFExtractorReadsThePDFExtension(t *testing.T) {
 	}
 }
 
-// extractFixture reads the document through the extractor with the exact byte length a stored object reports, failing the test when the extraction errors.
 func extractFixture(t *testing.T, extractor Extractor, document []byte, limits Limits) Result {
 	t.Helper()
 
@@ -258,7 +245,6 @@ func extractFixture(t *testing.T, extractor Extractor, document []byte, limits L
 	return result
 }
 
-// extractFixtureFailure reads the document expecting the failure a caller classifies, and returns it.
 func extractFixtureFailure(t *testing.T, extractor Extractor, document []byte, limits Limits) error {
 	t.Helper()
 

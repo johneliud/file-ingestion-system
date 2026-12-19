@@ -1,7 +1,6 @@
 package http
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -9,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -27,121 +26,94 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
-// unitMaxUploadBytes is the size limit the unit-test engine enforces; the fixtures stay well below it and the oversized case crosses it.
 const unitMaxUploadBytes int64 = 32 * 1024
 
 var (
-	// documentRowKey is the object key the retry tests delete, standing in for the opaque key of a reserved row.
 	documentRowKey = "users/" + uploadTestUser.String() + "/11111111-1111-1111-1111-111111111111"
 
-	// uploadTestUser is the identity the routes are seeded with, standing in for the user requireAuth would have established.
 	uploadTestUser = uuid.New()
 )
 
-func TestCreateDocumentStoresEverySupportedType(t *testing.T) {
-	uploads := map[string][]byte{
-		"quarterly-report.pdf":  pdfUpload(),
-		"quarterly-report.docx": ooxmlUpload(t, validation.ExtensionDOCX),
-		"quarterly-report.xlsx": ooxmlUpload(t, validation.ExtensionXLSX),
-		"quarterly-report.pptx": ooxmlUpload(t, validation.ExtensionPPTX),
-		"quarterly-report.txt":  []byte("Quarterly report of the first quarter.\nSecond line of notes.\n"),
+func TestCreateDocumentStoresAPDFUpload(t *testing.T) {
+	const filename = "quarterly-report.pdf"
+	content := pdfUpload()
+	engine, repository, _, store := newUploadTestEngine(t)
+
+	recorder := serveUpload(t, engine, uploadRequest(t, filename, content))
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
 	}
 
-	for filename, content := range uploads {
-		t.Run(filename, func(t *testing.T) {
-			engine, repository, _, store := newUploadTestEngine(t)
+	var created documentView
+	decodeRegistrationResponse(t, recorder.Body, &created)
+	documentID, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatalf("id = %q, want a server-generated uuid", created.ID)
+	}
+	if created.UploadStatus != "uploaded" || created.ProcessingStatus != "pending" || created.DeletionStatus != "active" {
+		t.Errorf("lifecycles = (%q, %q, %q), want (uploaded, pending, active)",
+			created.UploadStatus, created.ProcessingStatus, created.DeletionStatus)
+	}
+	if created.FileExtension != validation.ExtensionPDF {
+		t.Errorf("extension = %q, want %q", created.FileExtension, validation.ExtensionPDF)
+	}
+	if created.OriginalFilename != filename {
+		t.Errorf("original filename = %q, want %q", created.OriginalFilename, filename)
+	}
+	if created.FileSizeBytes != int64(len(content)) {
+		t.Errorf("file size = %d, want the measured %d", created.FileSizeBytes, len(content))
+	}
+	sum := sha256.Sum256(content)
+	if created.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("sha256 = %q, want the digest of the stored bytes", created.SHA256)
+	}
+	if created.MIMEType == "" {
+		t.Error("mime type is empty")
+	}
 
-			recorder := serveUpload(t, engine, uploadRequest(t, filename, content))
-			if recorder.Code != http.StatusCreated {
-				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
-			}
-
-			var created documentView
-			decodeRegistrationResponse(t, recorder.Body, &created)
-			documentID, err := uuid.Parse(created.ID)
-			if err != nil {
-				t.Fatalf("id = %q, want a server-generated uuid", created.ID)
-			}
-			if created.UploadStatus != "uploaded" || created.ProcessingStatus != "pending" || created.DeletionStatus != "active" {
-				t.Errorf("lifecycles = (%q, %q, %q), want (uploaded, pending, active)",
-					created.UploadStatus, created.ProcessingStatus, created.DeletionStatus)
-			}
-			if created.FileExtension != strings.ToLower(extensionOf(filename)) {
-				t.Errorf("extension = %q, want %q", created.FileExtension, strings.ToLower(extensionOf(filename)))
-			}
-			if created.OriginalFilename != filename {
-				t.Errorf("original filename = %q, want %q", created.OriginalFilename, filename)
-			}
-			if created.FileSizeBytes != int64(len(content)) {
-				t.Errorf("file size = %d, want the measured %d", created.FileSizeBytes, len(content))
-			}
-			sum := sha256.Sum256(content)
-			if created.SHA256 != hex.EncodeToString(sum[:]) {
-				t.Errorf("sha256 = %q, want the digest of the stored bytes", created.SHA256)
-			}
-			if created.MIMEType == "" {
-				t.Error("mime type is empty")
-			}
-
-			stored, ok := repository.documents[documentID]
-			if !ok {
-				t.Fatalf("document %s has no row", documentID)
-			}
-			wantKey := "users/" + uploadTestUser.String() + "/" + documentID.String()
-			if stored.StorageKey != wantKey {
-				t.Errorf("storage key = %q, want the opaque %q", stored.StorageKey, wantKey)
-			}
-			if len(store.objects[stored.StorageKey]) != len(content) {
-				t.Errorf("stored object holds %d bytes, want %d", len(store.objects[stored.StorageKey]), len(content))
-			}
-		})
+	stored, ok := repository.documents[documentID]
+	if !ok {
+		t.Fatalf("document %s has no row", documentID)
+	}
+	wantKey := "users/" + uploadTestUser.String() + "/" + documentID.String()
+	if stored.StorageKey != wantKey {
+		t.Errorf("storage key = %q, want the opaque %q", stored.StorageKey, wantKey)
+	}
+	if len(store.objects[stored.StorageKey]) != len(content) {
+		t.Errorf("stored object holds %d bytes, want %d", len(store.objects[stored.StorageKey]), len(content))
 	}
 }
 
-// TestCreateDocumentQueuesAProcessingJobForAPDFUploadOnly checks the enqueue rule against the stored extension, so the rule cannot drift from what the upload actually wrote.
-func TestCreateDocumentQueuesAProcessingJobForAPDFUploadOnly(t *testing.T) {
-	uploads := map[string][]byte{
-		"quarterly-report.pdf":  pdfUpload(),
-		"quarterly-report.docx": ooxmlUpload(t, validation.ExtensionDOCX),
-		"quarterly-report.xlsx": ooxmlUpload(t, validation.ExtensionXLSX),
-		"quarterly-report.pptx": ooxmlUpload(t, validation.ExtensionPPTX),
-		"quarterly-report.txt":  []byte("Quarterly report of the first quarter.\n"),
+func TestCreateDocumentQueuesAProcessingJob(t *testing.T) {
+	engine, repository, queue, store := newUploadTestEngine(t)
+
+	recorder := serveUpload(t, engine, uploadRequest(t, "quarterly-report.pdf", pdfUpload()))
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
 	}
 
-	for filename, content := range uploads {
-		t.Run(filename, func(t *testing.T) {
-			engine, repository, queue, store := newUploadTestEngine(t)
+	var created documentView
+	decodeRegistrationResponse(t, recorder.Body, &created)
+	documentID, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatalf("id = %q, want a server-generated uuid", created.ID)
+	}
 
-			recorder := serveUpload(t, engine, uploadRequest(t, filename, content))
-			if recorder.Code != http.StatusCreated {
-				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusCreated, recorder.Body.String())
-			}
-
-			var created documentView
-			decodeRegistrationResponse(t, recorder.Body, &created)
-			documentID, err := uuid.Parse(created.ID)
-			if err != nil {
-				t.Fatalf("id = %q, want a server-generated uuid", created.ID)
-			}
-
-			row, ok := onlyRow(t, repository)
-			if !ok {
-				t.Fatal("the upload left no row behind")
-			}
-			if row.UploadStatus != "uploaded" || row.ProcessingStatus != "pending" {
-				t.Errorf("lifecycles = (%q, %q), want (uploaded, pending)", row.UploadStatus, row.ProcessingStatus)
-			}
-			// Only the PDF has an extractor, so the other formats stay pending without ever becoming a processing failure.
-			if wantQueued := row.FileExtension == validation.ExtensionPDF; wantQueued != (len(queue.enqueued) == 1) {
-				t.Errorf("enqueued jobs = %v for a %q upload, want exactly one for a PDF only", queue.enqueued, row.FileExtension)
-			}
-			if len(queue.enqueued) == 1 && queue.enqueued[0] != documentID {
-				t.Errorf("enqueued job names document %s, want %s", queue.enqueued[0], documentID)
-			}
-			if len(store.objects) != 1 {
-				t.Errorf("stored objects = %d, want the one the upload wrote", len(store.objects))
-			}
-		})
+	row, ok := onlyRow(t, repository)
+	if !ok {
+		t.Fatal("the upload left no row behind")
+	}
+	if row.UploadStatus != "uploaded" || row.ProcessingStatus != "pending" {
+		t.Errorf("lifecycles = (%q, %q), want (uploaded, pending)", row.UploadStatus, row.ProcessingStatus)
+	}
+	if len(queue.enqueued) != 1 {
+		t.Fatalf("enqueued jobs = %v, want exactly one for an accepted upload", queue.enqueued)
+	}
+	if queue.enqueued[0] != documentID {
+		t.Errorf("enqueued job names document %s, want %s", queue.enqueued[0], documentID)
+	}
+	if len(store.objects) != 1 {
+		t.Errorf("stored objects = %d, want the one the upload wrote", len(store.objects))
 	}
 }
 
@@ -250,14 +222,8 @@ func TestCreateDocumentRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 		},
 		{
 			name:     "an empty upload",
-			filename: "empty.txt",
+			filename: "empty.pdf",
 			content:  nil,
-			want:     http.StatusUnprocessableEntity,
-		},
-		{
-			name:     "text with a NUL byte",
-			filename: "binary.txt",
-			content:  []byte("plain looking text\x00with a NUL byte"),
 			want:     http.StatusUnprocessableEntity,
 		},
 	}
@@ -274,7 +240,6 @@ func TestCreateDocumentRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 				t.Errorf("body = %s, must not carry the filename", body)
 			}
 
-			// The content never became a document, so no row was reserved for it.
 			if len(repository.documents) != 0 {
 				t.Errorf("rows = %d, want none for an upload rejected before the reservation", len(repository.documents))
 			}
@@ -285,12 +250,10 @@ func TestCreateDocumentRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 	}
 }
 
-func TestCreateDocumentRejectsAnArchiveThatIsNoPackage(t *testing.T) {
+func TestCreateDocumentRejectsAnInvalidPDF(t *testing.T) {
 	engine, repository, _, store := newUploadTestEngine(t)
 
-	// The ZIP signature and the archive type pass the pre-upload check, so the stored check decides the package is no OOXML document.
-	brokenPackage := zipUpload(t, zipEntry{name: "notes.txt", body: []byte("an archive without the package part")})
-	recorder := serveUpload(t, engine, uploadRequest(t, "broken.docx", brokenPackage))
+	recorder := serveUpload(t, engine, uploadRequest(t, "broken.pdf", invalidPDFUpload()))
 
 	if recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusUnprocessableEntity, recorder.Body.String())
@@ -314,32 +277,39 @@ func TestCreateDocumentRejectsAnArchiveThatIsNoPackage(t *testing.T) {
 	}
 }
 
-func TestWriteDocumentFailureNeverLogsAStorageKey(t *testing.T) {
-	key := "users/" + uploadTestUser.String() + "/" + uuid.NewString()
-	constraint := fmt.Sprintf(`duplicate key value violates unique constraint "documents_storage_key_key"`+
-		` (SQLSTATE 23505) Key (storage_key)=(%s) already exists.`, key)
-
-	recorder := httptest.NewRecorder()
-	ginContext, _ := gin.CreateTestContext(recorder)
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
-
-	writeDocumentFailure(ginContext, logger, fmt.Errorf("reserve document: %w",
-		&pgconn.PgError{Code: "23505", Message: constraint}))
-
-	if recorder.Code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+func TestCreateDocumentRejectsFormerlySupportedExtensions(t *testing.T) {
+	uploads := []struct {
+		filename string
+		content  []byte
+	}{
+		{"report.docx", []byte("PK\x03\x04 a document package")},
+		{"report.xlsx", []byte("PK\x03\x04 a spreadsheet package")},
+		{"report.pptx", []byte("PK\x03\x04 a presentation package")},
+		{"report.txt", []byte("plain text content that carries no magic bytes\n")},
 	}
-	if got, want := recorder.Body.String(), `{"error":"internal server error"}`; got != want {
-		t.Errorf("body = %s, want %s", got, want)
-	}
-	if !strings.Contains(logs.String(), "SQLSTATE 23505") {
-		t.Errorf("logs = %s, want the SQLSTATE of the failure", logs.String())
-	}
-	for _, secret := range []string{key, "duplicate key value"} {
-		if strings.Contains(logs.String(), secret) {
-			t.Errorf("logs = %s, must not carry %q", logs.String(), secret)
-		}
+
+	for _, upload := range uploads {
+		t.Run(upload.filename, func(t *testing.T) {
+			engine, repository, queue, store := newUploadTestEngine(t)
+
+			recorder := serveUpload(t, engine, uploadRequest(t, upload.filename, upload.content))
+			if recorder.Code != http.StatusUnsupportedMediaType {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusUnsupportedMediaType, recorder.Body.String())
+			}
+			if got, want := recorder.Body.String(), `{"error":"unsupported file type"}`; got != want {
+				t.Errorf("body = %s, want %s", got, want)
+			}
+
+			if len(repository.documents) != 0 {
+				t.Errorf("rows = %d, want none for an upload rejected before the reservation", len(repository.documents))
+			}
+			if len(store.objects) != 0 {
+				t.Errorf("objects = %d, want none", len(store.objects))
+			}
+			if len(queue.enqueued) != 0 {
+				t.Errorf("enqueued jobs = %v, want none", queue.enqueued)
+			}
+		})
 	}
 }
 
@@ -362,11 +332,34 @@ func TestLoggableErrorLeavesAnErrorWithoutDatabaseDetailAlone(t *testing.T) {
 	}
 }
 
-// notAPackage is an archive that passes the pre-upload checks but is no OOXML package, so the stored check fails it after the object is written.
-func notAPackage(t *testing.T) []byte {
-	t.Helper()
+// TestWriteDocumentFailureMapsAConstraintWithoutItsStorageKey covers the unique-constraint answer a duplicate reserve draws: the response stays generic and the mapped error an operator sees carries the SQLSTATE only.
+func TestWriteDocumentFailureMapsAConstraintWithoutItsStorageKey(t *testing.T) {
+	key := "users/" + uploadTestUser.String() + "/" + uuid.NewString()
+	constraint := fmt.Sprintf(`duplicate key value violates unique constraint "documents_storage_key_key"`+
+		` (SQLSTATE 23505) Key (storage_key)=(%s) already exists.`, key)
 
-	return zipUpload(t, zipEntry{name: "notes.txt", body: []byte("an archive without the package part")})
+	recorder := httptest.NewRecorder()
+	ginContext, _ := gin.CreateTestContext(recorder)
+
+	err := fmt.Errorf("reserve document: %w", &pgconn.PgError{Code: "23505", Message: constraint})
+	writeDocumentFailure(ginContext, testLogger(t), err)
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	if got, want := recorder.Body.String(), `{"error":"internal server error"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+
+	mapped := loggableError(err)
+	if got, want := mapped.Error(), "database error (SQLSTATE 23505)"; got != want {
+		t.Errorf("loggableError() = %q, want %q", got, want)
+	}
+	for _, secret := range []string{key, "documents_storage_key_key", "duplicate key value"} {
+		if strings.Contains(mapped.Error(), secret) {
+			t.Errorf("loggableError() = %q, must not carry %q", mapped.Error(), secret)
+		}
+	}
 }
 
 func TestDiscardObjectRetriesWithinTheBound(t *testing.T) {
@@ -434,8 +427,8 @@ func TestCreateDocumentStopsRetryingTheDeleteWhenTheRequestEnds(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	engine, repository, _ := newUploadTestEngineOver(t, disconnectingStore{fakeStore: store, disconnect: cancel})
-	request := uploadRequest(t, "broken.docx", notAPackage(t)).WithContext(ctx)
+	engine, repository, _, _ := newUploadTestEngineOver(t, disconnectingStore{fakeStore: store, disconnect: cancel})
+	request := uploadRequest(t, "broken.pdf", invalidPDFUpload()).WithContext(ctx)
 
 	recorder := serveRequest(engine, request)
 
@@ -465,7 +458,7 @@ func TestCreateDocumentLeavesTheRowRecoverableWhenTheDeleteKeepsFailing(t *testi
 	engine, repository, _, store := newUploadTestEngine(t)
 	store.failEveryDelete(errors.New("the object store refuses the delete"))
 
-	recorder := serveUpload(t, engine, uploadRequest(t, "broken.docx", notAPackage(t)))
+	recorder := serveUpload(t, engine, uploadRequest(t, "broken.pdf", invalidPDFUpload()))
 
 	if recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusUnprocessableEntity, recorder.Body.String())
@@ -493,7 +486,6 @@ func TestCreateDocumentLeavesTheRowRecoverableWhenTheDeleteKeepsFailing(t *testi
 		t.Error("the object is gone, want the failed delete to leave it behind")
 	}
 
-	// The row never left uploading, so the guarded transition a recovery pass runs still applies to it.
 	applied, err := repository.MarkFailed(context.Background(), row.UserID, row.ID)
 	if err != nil || !applied {
 		t.Errorf("MarkFailed() = (%t, %v), want the row recoverable", applied, err)
@@ -662,7 +654,6 @@ func TestReadDocumentAnswersTheOwnerOnly(t *testing.T) {
 		t.Errorf("body = %s, must not carry the storage key", read.Body.String())
 	}
 
-	// Another user's document and a document that does not exist are answered the same way.
 	if otherUser := serveDocumentReadAs(t, engine, uuid.NewString(), created.ID); otherUser.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want %d for another user's document, body = %s",
 			otherUser.Code, http.StatusNotFound, otherUser.Body.String())
@@ -677,35 +668,487 @@ func TestReadDocumentAnswersTheOwnerOnly(t *testing.T) {
 	}
 }
 
-// newUploadTestEngine serves the document routes with the collaborators a case supplies, so the failure mapping can be exercised without a database.
+func TestListDocumentsReturnsOnlyActiveDocumentsOrderedNewestFirst(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	first := serveUpload(t, engine, uploadRequest(t, "first.pdf", pdfUpload()))
+	var firstDocument documentView
+	decodeRegistrationResponse(t, first.Body, &firstDocument)
+
+	second := serveUpload(t, engine, uploadRequest(t, "second.pdf", pdfUpload()))
+	var secondDocument documentView
+	decodeRegistrationResponse(t, second.Body, &secondDocument)
+
+	third := serveUpload(t, engine, uploadRequest(t, "third.pdf", pdfUpload()))
+	var thirdDocument documentView
+	decodeRegistrationResponse(t, third.Body, &thirdDocument)
+
+	thirdID, err := uuid.Parse(thirdDocument.ID)
+	if err != nil {
+		t.Fatalf("id = %q, want a server-generated uuid", thirdDocument.ID)
+	}
+	repository.documents[thirdID].DeletionStatus = "deleting"
+
+	otherUser := uuid.New()
+	repository.documents[uuid.New()] = &documents.Document{
+		ID:               uuid.New(),
+		UserID:           otherUser,
+		OriginalFilename: "other.pdf",
+		StorageKey:       "users/" + otherUser.String() + "/other",
+		MIMEType:         "application/pdf",
+		FileExtension:    "pdf",
+		FileSizeBytes:    1024,
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "pending",
+		DeletionStatus:   "active",
+		CreatedAt:        time.Now().UTC(),
+		UpdatedAt:        time.Now().UTC(),
+	}
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	body := recorder.Body.String()
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+
+	if len(response.Documents) != 2 {
+		t.Fatalf("documents = %d, want 2", len(response.Documents))
+	}
+	if response.Documents[0].ID != secondDocument.ID || response.Documents[1].ID != firstDocument.ID {
+		t.Errorf("order = [%s, %s], want [%s, %s] (newest first)",
+			response.Documents[0].ID, response.Documents[1].ID, secondDocument.ID, firstDocument.ID)
+	}
+	for _, document := range response.Documents {
+		if document.DeletionStatus != "active" {
+			t.Errorf("deletion status = %q, want active", document.DeletionStatus)
+		}
+		if strings.Contains(body, "users/") {
+			t.Errorf("body = %s, must not carry the storage key", body)
+		}
+	}
+}
+
+func TestListDocumentsCarriesTheCompletionTime(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	uploaded := serveUpload(t, engine, uploadRequest(t, "report.pdf", pdfUpload()))
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+
+	documentID, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatalf("id = %q, want a server-generated uuid", created.ID)
+	}
+	completedAt := repository.documents[documentID].CreatedAt.Add(time.Minute)
+	repository.documents[documentID].ProcessingStatus = "completed"
+	repository.documents[documentID].CompletedAt = &completedAt
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, recorder.Body, &response)
+
+	if len(response.Documents) != 1 {
+		t.Fatalf("documents = %d, want 1", len(response.Documents))
+	}
+	if response.Documents[0].CompletedAt == nil || !response.Documents[0].CompletedAt.Equal(completedAt) {
+		t.Errorf("completed_at = %v, want %v", response.Documents[0].CompletedAt, completedAt)
+	}
+}
+
+func TestListDocumentsReturnsEmptyForNoDocuments(t *testing.T) {
+	engine, _, _, _ := newUploadTestEngine(t)
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	body := recorder.Body.String()
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+
+	if len(response.Documents) != 0 {
+		t.Errorf("documents = %d, want 0", len(response.Documents))
+	}
+	if got, want := body, `{"documents":[]}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+func TestListDocumentsExcludesDeletingDocuments(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	uploaded := serveUpload(t, engine, uploadRequest(t, "report.pdf", pdfUpload()))
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+
+	documentID, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatalf("id = %q, want a server-generated uuid", created.ID)
+	}
+	repository.documents[documentID].DeletionStatus = "deleting"
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, recorder.Body, &response)
+
+	if len(response.Documents) != 0 {
+		t.Errorf("documents = %d, want 0 for a document under deletion", len(response.Documents))
+	}
+}
+
+func TestListDocumentsScopesToOwner(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	uploaded := serveUpload(t, engine, uploadRequest(t, "owner.pdf", pdfUpload()))
+	var created documentView
+	decodeRegistrationResponse(t, uploaded.Body, &created)
+
+	otherUser := uuid.New()
+	repository.documents[uuid.New()] = &documents.Document{
+		ID:               uuid.New(),
+		UserID:           otherUser,
+		OriginalFilename: "other.pdf",
+		StorageKey:       "users/" + otherUser.String() + "/other",
+		MIMEType:         "application/pdf",
+		FileExtension:    "pdf",
+		FileSizeBytes:    1024,
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "pending",
+		DeletionStatus:   "active",
+		CreatedAt:        time.Now().UTC(),
+		UpdatedAt:        time.Now().UTC(),
+	}
+
+	ownerRecorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if ownerRecorder.Code != http.StatusOK {
+		t.Fatalf("owner status = %d, want %d, body = %s", ownerRecorder.Code, http.StatusOK, ownerRecorder.Body.String())
+	}
+
+	var ownerResponse struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, ownerRecorder.Body, &ownerResponse)
+
+	if len(ownerResponse.Documents) != 1 || ownerResponse.Documents[0].ID != created.ID {
+		t.Errorf("owner list = %+v, want only the owner's document", ownerResponse.Documents)
+	}
+
+	otherRecorder := serveDocumentListAs(t, engine, otherUser.String())
+	if otherRecorder.Code != http.StatusOK {
+		t.Fatalf("other user status = %d, want %d, body = %s", otherRecorder.Code, http.StatusOK, otherRecorder.Body.String())
+	}
+
+	var otherResponse struct {
+		Documents []documentView `json:"documents"`
+	}
+	decodeRegistrationResponse(t, otherRecorder.Body, &otherResponse)
+
+	if len(otherResponse.Documents) != 1 {
+		t.Fatalf("other user documents = %d, want 1", len(otherResponse.Documents))
+	}
+	if otherResponse.Documents[0].ID == created.ID {
+		t.Error("the other user's list carries the owner's document")
+	}
+}
+
+// TestNewProcessingErrorMapsTheTerminalFailureStateOntoSafeExplanations checks that every persisted state maps onto the bounded explanations, and only the terminal failure states onto one at all.
+func TestNewProcessingErrorMapsTheTerminalFailureStateOntoSafeExplanations(t *testing.T) {
+	tests := []struct {
+		name             string
+		uploadStatus     string
+		processingStatus string
+		wantCategory     string
+	}{
+		{name: "a failed upload", uploadStatus: "failed", processingStatus: "pending", wantCategory: uploadFailureCategory},
+		{name: "a failed upload whose processing never settled", uploadStatus: "failed", processingStatus: "failed", wantCategory: uploadFailureCategory},
+		{name: "a failed processing attempt", uploadStatus: "uploaded", processingStatus: "failed", wantCategory: processingFailureCategory},
+		{name: "a reserved upload", uploadStatus: "uploading", processingStatus: "pending"},
+		{name: "a stored upload awaiting the worker", uploadStatus: "uploaded", processingStatus: "pending"},
+		{name: "a document being extracted", uploadStatus: "uploaded", processingStatus: "extracting"},
+		{name: "a document being summarized", uploadStatus: "uploaded", processingStatus: "summarizing"},
+		{name: "a completed document", uploadStatus: "uploaded", processingStatus: "completed"},
+	}
+
+	wantMessages := map[string]string{
+		uploadFailureCategory:     uploadFailureMessage,
+		processingFailureCategory: processingFailureMessage,
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			document := &documents.Document{UploadStatus: test.uploadStatus, ProcessingStatus: test.processingStatus}
+
+			failure := newProcessingError(document)
+			if again := newProcessingError(document); fmt.Sprintf("%+v", failure) != fmt.Sprintf("%+v", again) {
+				t.Errorf("the mapping is not deterministic: %+v then %+v", failure, again)
+			}
+			if test.wantCategory == "" {
+				if failure != nil {
+					t.Fatalf("processing error = %+v, want none for a document that reached no terminal failure state", failure)
+				}
+
+				return
+			}
+			if failure == nil {
+				t.Fatalf("processing error = nil, want the %q category", test.wantCategory)
+			}
+			if failure.Category != test.wantCategory {
+				t.Errorf("category = %q, want %q", failure.Category, test.wantCategory)
+			}
+			if want := wantMessages[failure.Category]; failure.Message != want {
+				t.Errorf("message = %q, want the stable %q", failure.Message, want)
+			}
+		})
+	}
+}
+
+// TestReadDocumentReportsTheSafeProcessingFailure answers a failed document with the bounded explanation of its terminal state, and answers another user's failed document the way a missing one is answered.
+func TestReadDocumentReportsTheSafeProcessingFailure(t *testing.T) {
+	tests := []struct {
+		name         string
+		document     documents.Document
+		wantCategory string
+		wantMessage  string
+	}{
+		{
+			name:         "a failed upload",
+			document:     documents.Document{OriginalFilename: "report.pdf", FileExtension: "pdf", UploadStatus: "failed", ProcessingStatus: "pending"},
+			wantCategory: uploadFailureCategory,
+			wantMessage:  uploadFailureMessage,
+		},
+		{
+			name:         "a failed processing attempt",
+			document:     documents.Document{OriginalFilename: "report.pdf", FileExtension: "pdf", UploadStatus: "uploaded", ProcessingStatus: "failed"},
+			wantCategory: processingFailureCategory,
+			wantMessage:  processingFailureMessage,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine, repository, _, _ := newUploadTestEngine(t)
+			seeded := seedDocument(t, repository, test.document)
+
+			recorder := serveSeedDocumentRead(t, engine, seeded.ID.String())
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+			}
+
+			body := recorder.Body.String()
+			var read documentView
+			decodeRegistrationResponse(t, strings.NewReader(body), &read)
+			if read.ProcessingError == nil {
+				t.Fatalf("processing error = nil, want the %q category", test.wantCategory)
+			}
+			if read.ProcessingError.Category != test.wantCategory {
+				t.Errorf("category = %q, want %q", read.ProcessingError.Category, test.wantCategory)
+			}
+			if read.ProcessingError.Message != test.wantMessage {
+				t.Errorf("message = %q, want %q", read.ProcessingError.Message, test.wantMessage)
+			}
+			assertNoInternalDetail(t, body)
+
+			otherUser := serveDocumentReadAs(t, engine, uuid.NewString(), seeded.ID.String())
+			if otherUser.Code != http.StatusNotFound {
+				t.Errorf("status = %d, want %d for another user's failed document, body = %s",
+					otherUser.Code, http.StatusNotFound, otherUser.Body.String())
+			}
+			assertNoInternalDetail(t, otherUser.Body.String())
+		})
+	}
+}
+
+// TestReadDocumentCarriesNoProcessingErrorForNonFailedStates keeps the field null for every document that reached no terminal failure state.
+func TestReadDocumentCarriesNoProcessingErrorForNonFailedStates(t *testing.T) {
+	states := []struct {
+		name             string
+		uploadStatus     string
+		processingStatus string
+	}{
+		{name: "a reserved upload", uploadStatus: "uploading", processingStatus: "pending"},
+		{name: "a stored upload awaiting the worker", uploadStatus: "uploaded", processingStatus: "pending"},
+		{name: "a document being extracted", uploadStatus: "uploaded", processingStatus: "extracting"},
+		{name: "a document being summarized", uploadStatus: "uploaded", processingStatus: "summarizing"},
+		{name: "a completed document", uploadStatus: "uploaded", processingStatus: "completed"},
+	}
+
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			engine, repository, _, _ := newUploadTestEngine(t)
+			seeded := seedDocument(t, repository, documents.Document{
+				OriginalFilename: "report.pdf",
+				FileExtension:    "pdf",
+				UploadStatus:     state.uploadStatus,
+				ProcessingStatus: state.processingStatus,
+			})
+
+			recorder := serveSeedDocumentRead(t, engine, seeded.ID.String())
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+			}
+
+			body := recorder.Body.String()
+			var read documentView
+			decodeRegistrationResponse(t, strings.NewReader(body), &read)
+			if read.ProcessingError != nil {
+				t.Errorf("processing error = %+v, want none", read.ProcessingError)
+			}
+			if !strings.Contains(body, `"processing_error":null`) {
+				t.Errorf("body = %s, want the field answered as null", body)
+			}
+		})
+	}
+}
+
+// TestListDocumentsCarriesTheSafeProcessingFailure answers the failed documents of the owner's library with the same bounded explanation the read answers.
+func TestListDocumentsCarriesTheSafeProcessingFailure(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+
+	failedUpload := seedDocument(t, repository, documents.Document{
+		OriginalFilename: "broken.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "failed",
+		ProcessingStatus: "pending",
+	})
+	failedProcessing := seedDocument(t, repository, documents.Document{
+		OriginalFilename: "unreadable.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "failed",
+	})
+	completed := seedDocument(t, repository, documents.Document{
+		OriginalFilename: "report.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "completed",
+	})
+
+	recorder := serveDocumentListAs(t, engine, uploadTestUser.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	var response struct {
+		Documents []documentView `json:"documents"`
+	}
+	body := recorder.Body.String()
+	decodeRegistrationResponse(t, strings.NewReader(body), &response)
+	if len(response.Documents) != 3 {
+		t.Fatalf("documents = %d, want 3", len(response.Documents))
+	}
+
+	reported := make(map[string]*processingErrorView, len(response.Documents))
+	for _, document := range response.Documents {
+		reported[document.ID] = document.ProcessingError
+	}
+	for _, want := range []struct {
+		id       uuid.UUID
+		category string
+	}{
+		{id: failedUpload.ID, category: uploadFailureCategory},
+		{id: failedProcessing.ID, category: processingFailureCategory},
+	} {
+		failure, ok := reported[want.id.String()]
+		if !ok || failure == nil {
+			t.Fatalf("document %s carries no processing error, want the %q category", want.id, want.category)
+		}
+		if failure.Category != want.category {
+			t.Errorf("document %s category = %q, want %q", want.id, failure.Category, want.category)
+		}
+	}
+	if failure := reported[completed.ID.String()]; failure != nil {
+		t.Errorf("completed document carries %+v, want none", failure)
+	}
+	assertNoInternalDetail(t, body)
+}
+
+func assertNoInternalDetail(t *testing.T, body string) {
+	t.Helper()
+
+	for _, forbidden := range []string{"users/", "last_error", "error_message", "openrouter", "provider", "goroutine", "stack"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("body = %s, must not carry %q", body, forbidden)
+		}
+	}
+}
+
+func seedDocument(t *testing.T, repository *fakeRepository, document documents.Document) documents.Document {
+	t.Helper()
+
+	seeded := document
+	if seeded.ID == uuid.Nil {
+		seeded.ID = uuid.New()
+	}
+	if seeded.UserID == uuid.Nil {
+		seeded.UserID = uploadTestUser
+	}
+	now := time.Now().UTC()
+	if seeded.CreatedAt.IsZero() {
+		seeded.CreatedAt = now
+	}
+	seeded.UpdatedAt = now
+	if seeded.MIMEType == "" {
+		seeded.MIMEType = "application/pdf"
+	}
+	if seeded.FileSizeBytes == 0 {
+		seeded.FileSizeBytes = 2048
+	}
+	if seeded.DeletionStatus == "" {
+		seeded.DeletionStatus = "active"
+	}
+	repository.documents[seeded.ID] = &seeded
+
+	return seeded
+}
+
 func newUploadTestEngine(t *testing.T) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeStore) {
 	t.Helper()
 
 	store := newFakeStore(unitMaxUploadBytes)
-	engine, repository, queue := newUploadTestEngineOver(t, store)
+	engine, repository, queue, _ := newUploadTestEngineOver(t, store)
 
 	return engine, repository, queue, store
 }
 
-// newUploadTestEngineOver serves the document routes over the store the case supplies, which a case can wrap in one that fails its deletes.
-func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository, *fakeJobQueue) {
+func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *fakeRepository, *fakeJobQueue, *fakeSummaryRepository) {
 	t.Helper()
 
-	// Production mode keeps Gin quiet so the tests do not depend on global debug output.
 	previous := gin.Mode()
 	t.Cleanup(func() { gin.SetMode(previous) })
 	gin.SetMode(gin.ReleaseMode)
 
 	repository := newFakeRepository()
 	queue := newFakeJobQueue()
+	summaries := newFakeSummaryRepository()
+	service := newDocumentService(repository, store, queue, unitMaxUploadBytes)
 	handlers := documentHandlers{
-		service: newDocumentService(repository, store, queue, unitMaxUploadBytes),
-		logger:  testLogger(t),
+		service:   service,
+		summaries: newSummaryService(service, summaries),
+		logger:    testLogger(t),
 	}
 
 	engine := gin.New()
 	engine.Use(func(c *gin.Context) {
-		// requireAuth establishes the identity in production; the unit test seeds the one it would store, or the one a header names.
 		userID := uploadTestUser.String()
 		if other := c.GetHeader("X-Test-User"); other != "" {
 			userID = other
@@ -714,12 +1157,14 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 		c.Next()
 	})
 	engine.POST("/documents", handlers.create)
+	engine.GET("/documents", handlers.list)
 	engine.GET("/documents/:id", handlers.read)
+	engine.GET("/documents/:id/summary", handlers.readSummary)
+	engine.GET("/documents/:id/summary/download", handlers.downloadSummary)
 
-	return engine, repository, queue
+	return engine, repository, queue, summaries
 }
 
-// assertNoStoredObject reports a run that left neither a row implying a stored file nor an object behind.
 func assertNoStoredObject(t *testing.T, repository *fakeRepository, store *fakeStore) {
 	t.Helper()
 
@@ -733,7 +1178,6 @@ func assertNoStoredObject(t *testing.T, repository *fakeRepository, store *fakeS
 	}
 }
 
-// onlyRow returns the one row of a repository, so a test can inspect what the handler settled.
 func onlyRow(t *testing.T, repository *fakeRepository) (*documents.Document, bool) {
 	t.Helper()
 
@@ -747,21 +1191,18 @@ func onlyRow(t *testing.T, repository *fakeRepository) (*documents.Document, boo
 	return nil, false
 }
 
-// uploadPart is one part of a hand-built multipart request; a part without a filename is a plain form field.
 type uploadPart struct {
 	name     string
 	filename string
 	content  []byte
 }
 
-// uploadRequest builds a multipart request that carries one file part.
 func uploadRequest(t *testing.T, filename string, content []byte) *http.Request {
 	t.Helper()
 
 	return uploadRequestWithParts(t, []uploadPart{{name: fileField, filename: filename, content: content}})
 }
 
-// uploadRequestWithParts builds a multipart request from the parts, leaving the request builder in control of the boundary.
 func uploadRequestWithParts(t *testing.T, parts []uploadPart) *http.Request {
 	t.Helper()
 
@@ -792,7 +1233,6 @@ func uploadRequestWithParts(t *testing.T, parts []uploadPart) *http.Request {
 	return request
 }
 
-// hiddenLengthBody hides the length of the request body, so a handler cannot lean on the size metadata a client sent.
 type hiddenLengthBody struct {
 	reader io.Reader
 }
@@ -801,7 +1241,6 @@ func (h hiddenLengthBody) Read(p []byte) (int, error) {
 	return h.reader.Read(p)
 }
 
-// withoutContentLength serves a request whose body length is unknown, the way a client that streams its request does.
 func withoutContentLength(request *http.Request) *http.Request {
 	request.Body = io.NopCloser(hiddenLengthBody{reader: request.Body})
 	request.ContentLength = -1
@@ -809,7 +1248,6 @@ func withoutContentLength(request *http.Request) *http.Request {
 	return request
 }
 
-// serveUpload serves a prepared multipart request for the seeded identity.
 func serveUpload(t *testing.T, engine *gin.Engine, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -823,14 +1261,12 @@ func serveRequest(engine *gin.Engine, request *http.Request) *httptest.ResponseR
 	return recorder
 }
 
-// serveSeedDocumentRead reads a document for the seeded identity.
 func serveSeedDocumentRead(t *testing.T, engine *gin.Engine, documentID string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	return serveDocumentReadAs(t, engine, uploadTestUser.String(), documentID)
 }
 
-// serveDocumentReadAs reads a document as another user, which is how a cross-user read is served.
 func serveDocumentReadAs(t *testing.T, engine *gin.Engine, userID, documentID string) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -843,7 +1279,18 @@ func serveDocumentReadAs(t *testing.T, engine *gin.Engine, userID, documentID st
 	return recorder
 }
 
-// pdfUpload builds a minimal PDF: the ISO 32000 header, the trailer keyword, and the EOF marker at the end.
+func serveDocumentListAs(t *testing.T, engine *gin.Engine, userID string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
+	request.Header.Set("X-Test-User", userID)
+	engine.ServeHTTP(recorder, request)
+
+	return recorder
+}
+
 func pdfUpload() []byte {
 	return []byte("%PDF-1.7\n" +
 		"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
@@ -851,7 +1298,6 @@ func pdfUpload() []byte {
 		"startxref\n123\n%%EOF\n")
 }
 
-// pdfUploadOfSize pads a valid PDF with comment lines so it holds exactly total bytes.
 func pdfUploadOfSize(t *testing.T, total int) []byte {
 	t.Helper()
 
@@ -867,69 +1313,10 @@ func pdfUploadOfSize(t *testing.T, total int) []byte {
 	return []byte(header + strings.Repeat("%", padding-1) + "\n" + trailer)
 }
 
-// ooxmlPackageParts are the package parts a minimal archive of each OOXML type carries.
-var ooxmlPackageParts = map[string]string{
-	validation.ExtensionDOCX: "word/document.xml",
-	validation.ExtensionXLSX: "xl/workbook.xml",
-	validation.ExtensionPPTX: "ppt/presentation.xml",
+func invalidPDFUpload() []byte {
+	return []byte("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n")
 }
 
-// contentTypesPart is the package part every OOXML format must carry.
-const contentTypesPart = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`
-
-// ooxmlUpload builds a minimal but structurally valid OOXML package for the extension.
-func ooxmlUpload(t *testing.T, extension string) []byte {
-	t.Helper()
-
-	part, ok := ooxmlPackageParts[extension]
-	if !ok {
-		t.Fatalf("extension %q has no OOXML package part", extension)
-	}
-
-	return zipUpload(t,
-		zipEntry{name: "[Content_Types].xml", body: []byte(contentTypesPart)},
-		zipEntry{name: part, body: []byte(`<?xml version="1.0"?><part/>`)},
-	)
-}
-
-// zipEntry is one entry of a test archive.
-type zipEntry struct {
-	name string
-	body []byte
-}
-
-// zipUpload builds a ZIP archive from the entries.
-func zipUpload(t *testing.T, entries ...zipEntry) []byte {
-	t.Helper()
-
-	var buffer bytes.Buffer
-	writer := zip.NewWriter(&buffer)
-	for _, entry := range entries {
-		part, err := writer.Create(entry.name)
-		if err != nil {
-			t.Fatalf("create entry %q error = %v", entry.name, err)
-		}
-		if _, err := part.Write(entry.body); err != nil {
-			t.Fatalf("write entry %q error = %v", entry.name, err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close zip writer error = %v", err)
-	}
-
-	return buffer.Bytes()
-}
-
-// extensionOf returns the extension of a filename with the leading dot.
-func extensionOf(filename string) string {
-	if index := strings.LastIndex(filename, "."); index >= 0 {
-		return filename[index:]
-	}
-
-	return ""
-}
-
-// fakeRepository is an in-memory documentRepository that keeps the states of the guarded transitions.
 type fakeRepository struct {
 	documents    map[uuid.UUID]*documents.Document
 	reserveError error
@@ -950,7 +1337,6 @@ func (f *fakeRepository) Reserve(_ context.Context, params documents.ReservePara
 		ID:               documentID,
 		UserID:           params.UserID,
 		OriginalFilename: params.OriginalFilename,
-		// The key scheme mirrors the repository's, so the object names its owner and its document.
 		StorageKey:       "users/" + params.UserID.String() + "/" + documentID.String(),
 		MIMEType:         params.MIMEType,
 		FileExtension:    params.FileExtension,
@@ -974,7 +1360,6 @@ func (f *fakeRepository) CompleteUpload(_ context.Context, userID, documentID uu
 		return false, nil
 	}
 
-	// The companion write holds no transaction here, so a failure it returns is the one a case induces.
 	if complete != nil {
 		if err := complete(context.Background(), nil); err != nil {
 			return false, err
@@ -1012,7 +1397,19 @@ func (f *fakeRepository) GetByID(_ context.Context, userID, documentID uuid.UUID
 	return &stored, nil
 }
 
-// fakeJobQueue is an in-memory jobQueue that records the jobs an upload enqueued and can be made to refuse one.
+func (f *fakeRepository) ListByUser(_ context.Context, userID uuid.UUID) ([]*documents.Document, error) {
+	var result []*documents.Document
+	for _, doc := range f.documents {
+		if doc.UserID == userID && doc.DeletionStatus == "active" {
+			result = append(result, doc)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].CreatedAt.After(result[j].CreatedAt)
+	})
+	return result, nil
+}
+
 type fakeJobQueue struct {
 	enqueued     []uuid.UUID
 	enqueueError error
@@ -1031,7 +1428,6 @@ func (f *fakeJobQueue) Enqueue(_ context.Context, _ pgx.Tx, documentID uuid.UUID
 	return nil
 }
 
-// fakeStore is an in-memory ObjectStorage that enforces the size limit and can be made to fail, so a test can induce a storage failure.
 type fakeStore struct {
 	objects        map[string][]byte
 	deleteCalls    []string
@@ -1079,13 +1475,11 @@ func (f *fakeStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(object)), nil
 }
 
-// failEveryDelete makes every delete fail with err, which is a store that never lets an orphan go.
 func (f *fakeStore) failEveryDelete(err error) {
 	f.deleteError = err
 	f.deleteFailures = discardAttempts
 }
 
-// Delete fails the first deleteFailures attempts, so a test can drive the bounded retry without touching a real store.
 func (f *fakeStore) Delete(_ context.Context, key string) error {
 	f.deleteCalls = append(f.deleteCalls, key)
 	if len(f.deleteCalls) <= f.deleteFailures {
@@ -1102,7 +1496,6 @@ func (f *fakeStore) Exists(_ context.Context, key string) (bool, error) {
 	return ok, nil
 }
 
-// disconnectingStore ends the request context after the first failed delete, which is how a client that disconnects reaches the retry loop.
 type disconnectingStore struct {
 	*fakeStore
 	disconnect context.CancelFunc

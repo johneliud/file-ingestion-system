@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// logoutDeadline bounds a logout whose revocation write is blocked: the session lookup must still finish so the failure reaches the revocation step.
 const logoutDeadline = 2 * time.Second
 
 func TestLogoutEndpointClearsSessionCookie(t *testing.T) {
@@ -110,7 +109,6 @@ func TestLogoutEndpointIsIdempotent(t *testing.T) {
 		t.Fatalf("first status = %d, want %d", recorder.Code, http.StatusNoContent)
 	}
 
-	// The revoked session carries no CSRF guard any more, so the repeated logout stays a 204.
 	recorder := serveLogout(engine, cookies[1])
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("repeated status = %d, want %d, body = %s", recorder.Code, http.StatusNoContent, recorder.Body.String())
@@ -139,10 +137,8 @@ func TestLogoutEndpointWithoutCookie(t *testing.T) {
 func TestLogoutEndpointReturnsGeneric500(t *testing.T) {
 	engine, pool, _ := newLoginTestEngine(t)
 	cookies := loginSessionCookies(t, engine, loginTestEmail)
-	// The token is issued before the lock so the request reaches the revocation write that the lock blocks.
 	token := csrfToken(t, engine, cookies[1])
 
-	// The row lock blocks the revocation write for this test only, so the request deadline converts it into a storage failure.
 	lockSessionRow(t, pool, sessionTokenHash(rawCookieToken(cookies[1])))
 
 	ctx, cancel := context.WithTimeout(context.Background(), logoutDeadline)
@@ -178,7 +174,6 @@ func TestLogoutRouteRequiresAuthenticator(t *testing.T) {
 	}
 }
 
-// loginSessionCookies registers the user and returns the two session cookies issued for it.
 func loginSessionCookies(t *testing.T, engine *gin.Engine, email string) []*http.Cookie {
 	t.Helper()
 
@@ -202,12 +197,10 @@ func loginSessionCookies(t *testing.T, engine *gin.Engine, email string) []*http
 	return cookies
 }
 
-// serveLogout serves a logout carrying no synchronizer token.
 func serveLogout(engine *gin.Engine, cookie *http.Cookie) *httptest.ResponseRecorder {
 	return serveLogoutWithToken(engine, cookie, "")
 }
 
-// serveLogoutWithToken serves a logout carrying the synchronizer token a state-changing request must present.
 func serveLogoutWithToken(engine *gin.Engine, cookie *http.Cookie, token string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodDelete, "/auth/sessions/current", nil)
@@ -231,13 +224,11 @@ func rawCookieToken(cookie *http.Cookie) string {
 	return token
 }
 
-// sessionTokenHash reproduces the store's SHA-256 token hash, which is the only trace a session leaves of its token.
 func sessionTokenHash(rawToken string) string {
 	sum := sha256.Sum256([]byte(rawToken))
 	return hex.EncodeToString(sum[:])
 }
 
-// lockSessionRow holds a row lock on the session for the rest of the test so every write to that row blocks.
 func lockSessionRow(t *testing.T, pool *pgxpool.Pool, tokenHash string) {
 	t.Helper()
 

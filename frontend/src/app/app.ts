@@ -1,14 +1,31 @@
-import { Component, inject } from '@angular/core';
-import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { Component, DestroyRef, effect, inject } from '@angular/core';
+import { RouterOutlet } from '@angular/router';
 
 import { AuthService } from './auth/auth.service';
+import { DocumentsLiveService } from './documents/documents-live.service';
+import { AppHeader } from './layout/header';
+import { AppSidebar } from './layout/sidebar';
 import { Notifications } from './notifications/notifications';
 
 @Component({
   selector: 'app-root',
-  imports: [Notifications, RouterLink, RouterLinkActive, RouterOutlet],
+  imports: [Notifications, RouterOutlet, AppHeader, AppSidebar],
   templateUrl: './app.html',
 })
 export class App {
   protected readonly auth = inject(AuthService);
+  private readonly liveUpdates = inject(DocumentsLiveService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  constructor() {
+    effect(() => {
+      const status = this.auth.authStatus();
+      if (status === 'authenticated') {
+        this.liveUpdates.start();
+      } else if (status === 'unauthenticated') {
+        this.liveUpdates.stop();
+      }
+    });
+    this.destroyRef.onDestroy(() => this.liveUpdates.stop());
+  }
 }

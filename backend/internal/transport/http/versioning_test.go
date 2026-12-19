@@ -13,7 +13,6 @@ import (
 func TestEveryAPIRouteAnswersNormallyWithTheSupportedVersion(t *testing.T) {
 	engine, _, _ := newLoginTestEngine(t)
 
-	// The serve helpers below all send API-Version: 1, exactly as a versioned client does.
 	email := "api.version.every.route@example.com"
 
 	register := serveRegistration(engine, `{"email":"`+email+`","password":"`+registrationPassword+`"}`)
@@ -42,7 +41,6 @@ func TestEveryAPIRouteAnswersNormallyWithTheSupportedVersion(t *testing.T) {
 }
 
 func TestEveryAPIRouteRejectsAMissingVersionHeader(t *testing.T) {
-	// A present-but-empty value counts as missing, exactly as an absent header does.
 	versions := []struct {
 		name   string
 		header func(*http.Request)
@@ -122,7 +120,6 @@ func TestHealthEndpointsRemainExemptFromTheVersionHeader(t *testing.T) {
 func TestVersionCheckPrecedesAuthentication(t *testing.T) {
 	engine, _, _ := newLoginTestEngine(t)
 	_, cookie := registerAndLogin(t, engine, "version.before.auth@example.com")
-	// The login cases below must reach the Origin guard, so their account exists and only a missing guard could turn them into a 201.
 	registerLoginUser(t, engine, "version.before.login@example.com")
 	loginBody := `{"email":"version.before.login@example.com","password":"` + registrationPassword + `"}`
 
@@ -254,7 +251,6 @@ func TestVersionCheckPrecedesAuthentication(t *testing.T) {
 		})
 	}
 
-	// The rejections above leave the session intact, so the guards still accept the same request once it presents the supported version and the issued token.
 	logout := httptest.NewRecorder()
 	request := apiRouteRequest(http.MethodDelete, "/auth/sessions/current", "")
 	request.AddCookie(cookie)
@@ -270,7 +266,6 @@ func TestVersionCheckPrecedesAuthentication(t *testing.T) {
 			current.Code, http.StatusUnauthorized, current.Body.String())
 	}
 
-	// A pre-session login answers normally under the supported version, so the version check does not disturb it.
 	login := httptest.NewRecorder()
 	loginRequest := apiRouteRequest(http.MethodPost, "/auth/sessions", loginBody)
 	loginRequest.Header.Set(apiVersionHeader, supportedAPIVersion)
@@ -346,14 +341,12 @@ func TestAPIVersionMiddlewareDecidesBeforeTheHandler(t *testing.T) {
 	}
 }
 
-// apiRouteRequest builds a request for an application API route without any API-Version header.
 func apiRouteRequest(method, path, body string) *http.Request {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	return request
 }
 
-// apiRouteRequestWithHeaders builds a request carrying the given headers verbatim, which also covers a present-but-empty value.
 func apiRouteRequestWithHeaders(method, path, body string, headers map[string]string) *http.Request {
 	request := apiRouteRequest(method, path, body)
 	for name, value := range headers {
@@ -362,13 +355,11 @@ func apiRouteRequestWithHeaders(method, path, body string, headers map[string]st
 	return request
 }
 
-// apiRoute is one versioned endpoint; the returned request carries the state a real client would send, minus the version header.
 type apiRoute struct {
 	name    string
 	request func(*testing.T, *gin.Engine) *http.Request
 }
 
-// apiRoutes covers every application API endpoint the version middleware guards.
 func apiRoutes() []apiRoute {
 	credentials := func(email string) string {
 		return `{"email":"` + email + `","password":"` + registrationPassword + `"}`
@@ -415,7 +406,6 @@ func apiRoutes() []apiRoute {
 	}
 }
 
-// sessionCookie registers the account and returns a fresh session cookie for it.
 func sessionCookie(t *testing.T, engine *gin.Engine, email string) *http.Cookie {
 	t.Helper()
 

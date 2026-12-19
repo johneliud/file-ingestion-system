@@ -12,7 +12,6 @@ import (
 	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
 )
 
-// Dependencies holds the logger and pool shared by the API and worker processes.
 type Dependencies struct {
 	Logger *slog.Logger
 	Pool   *pgxpool.Pool

@@ -3,7 +3,7 @@
 
 **Version:** 1.0
 **Product:** File Ingestion System  
-**Date:** 2026-12-10  
+**Date:** 2026-12-16\
 **Companion documents:** `docs/phase-one-roadmap.md` (v1.0), `docs/database-design-specification.md` (v1.0)
 
 ---
@@ -66,7 +66,7 @@ The primary purpose of this project is to build practical mastery of backend, st
 
 #### User Capabilities
 1. Register and authenticate into a private user workspace.
-2. Upload one supported document per request (`PDF`, `DOCX`, `XLSX`, `PPTX`, `TXT`) up to **25 MB**.
+2. Upload one supported document per request (PDF) up to **25 MB**.
 3. Have uploaded files validated for size, file signature/structure, and integrity before acceptance.
 4. Store validated files securely in private object storage (MinIO locally, S3 in production).
 5. Track asynchronous processing progress in real time via SSE (`pending` -> `extracting` -> `summarizing` -> `completed` / `failed`).
@@ -76,13 +76,13 @@ The primary purpose of this project is to build practical mastery of backend, st
 #### Phase 1 Architectural & Scope Boundaries
 - **Upload mechanism:** Single-strategy streaming HTTP `multipart/form-data` through the Go API directly to `ObjectStorage.Put`, enforcing strict byte limits without buffering entire files in API memory.
 - **State separation:** Track `upload_status` (`uploading`, `uploaded`, `failed`) separately from `processing_status` (`pending`, `extracting`, `summarizing`, `completed`, `failed`).
-- **Extraction scope:** Phase 1 ships PDF text extraction first (milestone M4); extraction of DOCX, XLSX, PPTX and TXT follows in later milestones, while uploads of all five formats remain supported from M3.
+- **Extraction scope:** Phase 1 supports PDF upload and PDF text extraction only; other document formats are deferred to later phases and rejected at the upload boundary.
 - **Job coordination:** PostgreSQL-backed jobs (`FOR UPDATE SKIP LOCKED` / transactional outbox) claimed by the Go worker, with no external message broker.
-- **Text bounds:** Enforce maximum extracted character/token limits or basic chunked summarization so dense spreadsheets or presentations do not exceed model context or spend limits.
+- **Text bounds:** Enforce maximum extracted character/token limits or basic chunked summarization so dense documents do not exceed model context or spend limits.
 - **Explicitly deferred from Phase 1:** `tus` protocol, direct S3 presigned multipart uploads, OCR for scanned PDFs, images, audio, video, FFmpeg, and multi-file batch uploads.
 
 #### Phase 1 Exit Criteria
-- Users can register, log in, upload valid `PDF`, `DOCX`, `XLSX`, `PPTX`, and `TXT` files up to 25 MB, and receive accurate summaries downloadable as `.txt`.
+- Users can register, log in, and upload valid PDF files up to 25 MB. Extraction and AI summarization are implemented for PDF, and users can view and download those summaries as `.txt` files.
 - Cross-user access attempts (read, download, status, delete) are rejected.
 - Oversized or spoofed file types are rejected cleanly without leaving orphaned database records.
 - Worker restarts safely resume or fail incomplete jobs cleanly without corrupting stored files.
