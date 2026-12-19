@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// fakeStore is an in-memory ObjectStorage that records what the recovery decision asked of it.
 type fakeStore struct {
 	objects     map[string]fakeObject
 	existsError error
@@ -28,7 +27,6 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{objects: make(map[string]fakeObject)}
 }
 
-// put stores an object so a test can arrange a stale upload that left bytes behind.
 func (f *fakeStore) put(key string) {
 	f.objects[key] = fakeObject{contentType: "application/pdf", data: []byte("%PDF-1.4 abandoned")}
 }
@@ -201,7 +199,6 @@ func TestAbandonStaleUploadReportsATransitionFailure(t *testing.T) {
 	}
 }
 
-// newTestStaleUpload builds a stale row the recovery decision can act on.
 func newTestStaleUpload() staleUpload {
 	userID := uuid.New()
 
