@@ -13,16 +13,11 @@ import {
 } from './auth.models';
 import { CrossTabService } from './cross-tab.service';
 
-/** API base path of the backend auth routes; the version travels in the header, never in the URL. */
 const AUTH_BASE = '/auth';
-/** Mandatory on every application API request; the backend rejects unversioned ones. */
 const API_VERSION_HEADER = 'API-Version';
 const API_VERSION_VALUE = '1';
-/** Carries the per-session synchronizer token on every state-changing request. */
 const CSRF_TOKEN_HEADER = 'X-CSRF-Token';
-/** Response field holding the raw synchronizer token; only its hash lives on the server. */
 const CSRF_TOKEN_FIELD = 'csrf_token';
-/** The server accepted the credentials but cannot confirm the session it minted. */
 const unconfirmedLogin: AuthError = { kind: 'contract', message: MESSAGES.invalidSubmission };
 
 @Injectable({
@@ -36,10 +31,8 @@ export class AuthService {
   private readonly identity = signal<UserIdentity | null>(null);
   private readonly status = signal<AuthStatus>('unknown');
   private readonly failure = signal<AuthError | null>(null);
-  /** Synchronizer token of the current session; it lives in memory only and never reaches storage. */
   private csrfToken: string | null = null;
 
-  /** Identity the server last reported for the current session; it is UI state, never proof of authorisation. */
   readonly currentUser = this.identity.asReadonly();
   readonly authStatus = this.status.asReadonly();
   readonly error = this.failure.asReadonly();
@@ -83,7 +76,6 @@ export class AuthService {
       ),
     ).pipe(
       switchMap(() => this.revalidate()),
-      // Only a session the server confirmed is worth announcing; the payload stays credential-free.
       tap((identity) => {
         if (identity !== null) {
           this.crossTab.announce();
@@ -110,7 +102,6 @@ export class AuthService {
       switchMap(() => this.revalidate()),
       tap((identity) => {
         if (identity === null) {
-          // The expected outcome of a confirmed logout; the session-expired notice would only confuse.
           this.failure.set(null);
         }
         this.crossTab.announce();
@@ -131,7 +122,6 @@ export class AuthService {
         this.identity.set(identity);
         this.status.set('authenticated');
         this.failure.set(null);
-        // The token belongs to the session the server just confirmed, so it is issued now.
         this.refreshToken();
         return identity;
       }),
@@ -139,7 +129,6 @@ export class AuthService {
         if (isUnauthorized(error)) {
           const hadIdentity = this.identity() !== null;
           this.identity.set(null);
-          // The token belonged to the session the server just denied, so it is dead.
           this.csrfToken = null;
           this.status.set('unauthenticated');
           this.failure.set(
@@ -148,7 +137,6 @@ export class AuthService {
           return of(null);
         }
 
-        // The server neither confirmed nor denied the session, so the last known identity stays.
         this.failWith(error, 'session', this.knownStatus());
         return of(this.identity());
       }),
@@ -168,7 +156,6 @@ export class AuthService {
     return this.stateChanging(send);
   }
 
-  /** Sends a state-changing request with the session's token, retrying once when the server rejects the token sent. */
   private stateChanging<T>(send: (token: string | null) => Observable<T>): Observable<T> {
     return this.tokenForStateChange().pipe(
       switchMap((token) =>
@@ -183,20 +170,16 @@ export class AuthService {
     );
   }
 
-  /** What a state-changing request sends: the issued token, a fresh one when a session is known, else none. */
   private tokenForStateChange(): Observable<string | null> {
     if (this.csrfToken !== null) {
       return of(this.csrfToken);
     }
-    // A request with no session has nothing to forge with, so the backend guards it by Origin instead.
     if (this.identity() === null) {
       return of(null);
     }
-    // A token the server will not issue costs nothing but the token: the request then travels without one.
     return this.fetchCsrfToken().pipe(catchError(() => of(null)));
   }
 
-  /** Issues the synchronizer token for the current session and keeps it for the next state-changing request. */
   private fetchCsrfToken(): Observable<string> {
     return this.http.get<unknown>(this.requestUrl('/csrf'), this.versionedRequest()).pipe(
       map((body) => readToken(body)),
@@ -206,7 +189,6 @@ export class AuthService {
     );
   }
 
-  /** Asks for a token after the server confirms a session; a failure only costs the token, never the session. */
   private refreshToken(): void {
     this.fetchCsrfToken().subscribe({
       error: () => undefined,
@@ -218,7 +200,6 @@ export class AuthService {
     this.failure.set(null);
   }
 
-  /** Records the failure so the UI can show it, and returns it for the caller to reject with. */
   private failWith(
     error: unknown,
     context: 'credentials' | 'session',
@@ -230,7 +211,6 @@ export class AuthService {
     return failure;
   }
 
-  /** What the application can honestly claim after a failed request: an identity it already holds, else unknown. */
   private knownStatus(): AuthStatus {
     return this.identity() === null ? 'unknown' : 'authenticated';
   }
@@ -254,7 +234,6 @@ export class AuthService {
     return `${environment.apiBaseUrl}${AUTH_BASE}${path}`;
   }
 
-  /** Health endpoints never receive it: they are outside the versioned application API. */
   private versionedRequest(token: string | null = null): { headers: HttpHeaders } {
     const headers = new HttpHeaders().set(API_VERSION_HEADER, API_VERSION_VALUE);
     if (token === null) {
@@ -268,12 +247,10 @@ function isUnauthorized(error: unknown): boolean {
   return error instanceof HttpErrorResponse && error.status === 401;
 }
 
-/** Only a request that carried a token can be a token rejection: the backend answers every 403 identically. */
 function isTokenRejection(error: unknown, carriedToken: string | null): boolean {
   return carriedToken !== null && error instanceof HttpErrorResponse && error.status === 403;
 }
 
-/** Reads the raw synchronizer token from the response body, rejecting anything the application cannot use. */
 function readToken(body: unknown): string {
   const token =
     typeof body === 'object' && body !== null
@@ -319,7 +296,6 @@ function describeFailure(error: unknown, context: 'credentials' | 'session'): Au
           backendMessage ?? 'The API version is not supported.'
         }`.trim(),
       };
-    // The generic answer to both a token and an Origin rejection; its body is a constant, so it carries nothing worth echoing.
     case 403:
       return { kind: 'contract', message: 'The server rejected this request (HTTP 403).' };
     default:
@@ -327,7 +303,6 @@ function describeFailure(error: unknown, context: 'credentials' | 'session'): Au
   }
 }
 
-/** Backend error bodies are {"error": "<message>"}; 500 bodies stay generic so internals never surface. */
 function backendMessageOf(error: HttpErrorResponse): string | null {
   const body: unknown = error.error;
   if (typeof body !== 'object' || body === null) {
