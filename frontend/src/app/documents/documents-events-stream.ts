@@ -1,4 +1,3 @@
-/** One parsed Server-Sent Event; heartbeat comments and unknown fields never produce one. */
 export interface StreamEvent {
   readonly event: string;
   readonly data: string;
@@ -10,7 +9,6 @@ export interface EventStreamRequest {
   readonly signal?: AbortSignal;
 }
 
-/** The stream could not be opened, so the caller decides between reconnecting and ending the session. */
 export class EventStreamFailure extends Error {
   readonly status: number;
 
@@ -67,7 +65,6 @@ export async function* readEventStream(
   }
 }
 
-/** Explicit SSE framing: field lines, blank line dispatch, comment lines, and split chunks. */
 export class SseParser {
   private buffer = '';
   private eventName = '';
@@ -106,7 +103,6 @@ export class SseParser {
     if (line === '') {
       return this.dispatch();
     }
-    // A comment line carries no field, which is how the heartbeat keeps an idle stream alive.
     if (line.startsWith(':')) {
       return null;
     }
@@ -144,7 +140,6 @@ export class SseParser {
   }
 }
 
-/** Length of the line terminator at an index, or zero when the line is still incomplete. */
 function terminatorLength(text: string, index: number): number {
   if (text[index] === '\n') {
     return 1;
@@ -152,7 +147,6 @@ function terminatorLength(text: string, index: number): number {
   if (text[index] !== '\r') {
     return 0;
   }
-  // A trailing carriage return may still be the first half of a CRLF split across chunks.
   if (index + 1 >= text.length) {
     return 0;
   }
