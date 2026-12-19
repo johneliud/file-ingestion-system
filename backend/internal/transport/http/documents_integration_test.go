@@ -30,16 +30,11 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
-// These tests run only when TEST_DATABASE_URL and the STORAGE_* variables are exported, skipping a run against a shared database otherwise.
-
 const (
-	// integrationMaxUploadBytes is the limit the endpoint under test enforces, small enough that the oversized case streams only a little past it.
 	integrationMaxUploadBytes int64 = 1 << 20
 
-	// integrationOversizeBytes is how far past the limit the oversized upload reaches.
 	integrationOversizeBytes = 8 << 10
 
-	// integrationBucketRegion is the region the test bucket is created in; MinIO accepts it without a bucket-location lookup.
 	integrationBucketRegion = "us-east-1"
 )
 
@@ -92,7 +87,6 @@ func TestUploadEndpointStoresAPDFUpload(t *testing.T) {
 			len(storedContent), len(content))
 	}
 
-	// The bucket is private, so the object is reachable only through the storage credentials.
 	assertNotPubliclyReadable(t, documentStorageConfig(t), row.storageKey)
 }
 
@@ -125,7 +119,6 @@ func TestUploadEndpointRejectsAnOversizedStream(t *testing.T) {
 				t.Errorf("body = %s, want %s", got, want)
 			}
 
-			// The row is failed, not uploaded, so it cannot imply a stored file.
 			rows := documentRows(t, pool)
 			if len(rows) != 1 {
 				t.Fatalf("document rows = %d, want the one the rejected upload reserved", len(rows))
@@ -144,7 +137,6 @@ func TestUploadEndpointRejectsContentTheExtensionDoesNotPromise(t *testing.T) {
 	engine, pool, _ := newDocumentTestEngine(t, nil)
 
 	cookie, token := documentTestSession(t, engine)
-	// A PNG carries its own signature, so the content-derived type disagrees with the .pdf extension.
 	spoofed := append([]byte("\x89PNG\r\n\x1a\n"), []byte("\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")...)
 	recorder := serveDocumentUpload(t, engine, cookie, token, "screenshot.pdf", spoofed)
 
@@ -201,7 +193,6 @@ func TestUploadEndpointDeletesTheObjectOfAnInvalidPDF(t *testing.T) {
 	engine, pool, store := newDocumentTestEngine(t, nil)
 
 	cookie, token := documentTestSession(t, engine)
-	// The PDF signature passes the pre-upload checks, so only the stored check finds the missing trailer.
 	recorder := serveDocumentUpload(t, engine, cookie, token, "broken.pdf", invalidPDFUpload())
 
 	if recorder.Code != http.StatusUnprocessableEntity {
@@ -331,7 +322,6 @@ func TestUploadEndpointRequiresAuthenticationAndTheAPIVersion(t *testing.T) {
 }
 
 func TestUploadEndpointMarksTheDocumentFailedWhenStorageFails(t *testing.T) {
-	// The write is made to fail, which is an induced object-store outage.
 	store := newDocumentIntegrationStore(t)
 	engine, pool, _ := newDocumentTestEngine(t, failingStore{ObjectStorage: store})
 
@@ -357,7 +347,6 @@ func TestUploadEndpointMarksTheDocumentFailedWhenStorageFails(t *testing.T) {
 	}
 }
 
-// newDocumentTestEngine builds the engine under test over a migrated test database, with the document routes mounted on the store the case supplies or on the configured one.
 func newDocumentTestEngine(t *testing.T, store storage.ObjectStorage) (*gin.Engine, *pgxpool.Pool, *storage.MinioStore) {
 	t.Helper()
 
@@ -417,7 +406,6 @@ func newDocumentTestEngine(t *testing.T, store storage.ObjectStorage) (*gin.Engi
 	return newEngine(cfg, testLogger(t), func(ctx context.Context) error { return nil }, authenticator, repository, jobRepository, store, summaryRepository), pool, configured
 }
 
-// integrationJobOptions carries the specification defaults the enqueue writes onto a job, so the rows a test reads back name the attempt bound production uses.
 func integrationJobOptions() jobs.Options {
 	return jobs.Options{
 		MaxAttempts:      3,
@@ -427,7 +415,6 @@ func integrationJobOptions() jobs.Options {
 	}
 }
 
-// documentTestSession registers an account and returns its session cookie with the synchronizer token a state-changing request carries.
 func documentTestSession(t *testing.T, engine *gin.Engine) (*http.Cookie, string) {
 	t.Helper()
 
@@ -437,14 +424,12 @@ func documentTestSession(t *testing.T, engine *gin.Engine) (*http.Cookie, string
 	return cookie, token
 }
 
-// serveDocumentUpload serves a multipart upload the way an authenticated browser client does.
 func serveDocumentUpload(t *testing.T, engine *gin.Engine, cookie *http.Cookie, token, filename string, content []byte) *httptest.ResponseRecorder {
 	t.Helper()
 
 	return serveRequest(engine, serveDocumentUploadRequest(t, cookie, token, filename, content))
 }
 
-// serveDocumentUploadRequest builds a multipart upload request carrying the session, the API version and the synchronizer token.
 func serveDocumentUploadRequest(t *testing.T, cookie *http.Cookie, token, filename string, content []byte) *http.Request {
 	t.Helper()
 
@@ -458,7 +443,6 @@ func serveDocumentUploadRequest(t *testing.T, cookie *http.Cookie, token, filena
 	return request
 }
 
-// serveDocumentRead reads one document for the session that asked for it.
 func serveDocumentRead(t *testing.T, engine *gin.Engine, cookie *http.Cookie, documentID string) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -471,7 +455,6 @@ func serveDocumentRead(t *testing.T, engine *gin.Engine, cookie *http.Cookie, do
 	return recorder
 }
 
-// documentRow is one stored documents row, read straight from the table so the assertions do not depend on the repository's own queries.
 type documentRow struct {
 	id               uuid.UUID
 	userID           string
@@ -486,7 +469,6 @@ type documentRow struct {
 	deletionStatus   string
 }
 
-// documentRows reads every stored document row.
 func documentRows(t *testing.T, pool *pgxpool.Pool) []documentRow {
 	t.Helper()
 
@@ -515,7 +497,6 @@ func documentRows(t *testing.T, pool *pgxpool.Pool) []documentRow {
 	return stored
 }
 
-// documentRowByID reads the stored document row with the id.
 func documentRowByID(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) documentRow {
 	t.Helper()
 
@@ -529,7 +510,6 @@ func documentRowByID(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) doc
 	return documentRow{}
 }
 
-// documentStorageConfig reads the storage configuration the endpoint under test runs with.
 func documentStorageConfig(t *testing.T) config.StorageConfig {
 	t.Helper()
 
@@ -539,7 +519,6 @@ func documentStorageConfig(t *testing.T) config.StorageConfig {
 	return cfg
 }
 
-// newDocumentIntegrationStore builds the object store the endpoint writes to, and skips the test when the storage environment is not exported.
 func newDocumentIntegrationStore(t *testing.T) *storage.MinioStore {
 	t.Helper()
 
@@ -553,7 +532,6 @@ func newDocumentIntegrationStore(t *testing.T) *storage.MinioStore {
 	return store
 }
 
-// documentStoreConfiguration reads the storage environment and skips the test when it is incomplete.
 func documentStoreConfiguration(t *testing.T) config.StorageConfig {
 	t.Helper()
 
@@ -588,7 +566,6 @@ func documentStoreConfiguration(t *testing.T) config.StorageConfig {
 	}
 }
 
-// ensureDocumentBucket creates the configured bucket when it is absent, so the test can run against a fresh MinIO instance.
 func ensureDocumentBucket(t *testing.T, cfg config.StorageConfig) {
 	t.Helper()
 
@@ -615,7 +592,6 @@ func ensureDocumentBucket(t *testing.T, cfg config.StorageConfig) {
 	}
 }
 
-// storedObjectKeys lists the objects under one owner's prefix, so a rejected upload can be proven to have written none.
 func storedObjectKeys(t *testing.T, userID string) []string {
 	t.Helper()
 
@@ -642,7 +618,6 @@ func storedObjectKeys(t *testing.T, userID string) []string {
 	return keys
 }
 
-// cleanupDocumentObject removes an object an integration test stored.
 func cleanupDocumentObject(t *testing.T, store storage.ObjectStorage, key string) {
 	t.Helper()
 
@@ -656,7 +631,6 @@ func cleanupDocumentObject(t *testing.T, store storage.ObjectStorage, key string
 	})
 }
 
-// objectStored reports whether the store still holds the object under key.
 func objectStored(t *testing.T, store storage.ObjectStorage, key string) bool {
 	t.Helper()
 
@@ -671,7 +645,6 @@ func objectStored(t *testing.T, store storage.ObjectStorage, key string) bool {
 	return exists
 }
 
-// readObject reads the whole stored object, which a tiny upload lets a test compare byte for byte.
 func readObject(t *testing.T, store storage.ObjectStorage, key string) []byte {
 	t.Helper()
 
@@ -682,7 +655,6 @@ func readObject(t *testing.T, store storage.ObjectStorage, key string) []byte {
 	if err != nil {
 		t.Fatalf("Get(%q) error = %v", key, err)
 	}
-	// The read below reports a failure, so a close failure cannot change the test outcome.
 	defer func() { _ = reader.Close() }()
 
 	content, err := io.ReadAll(reader)
@@ -693,7 +665,6 @@ func readObject(t *testing.T, store storage.ObjectStorage, key string) []byte {
 	return content
 }
 
-// assertNotPubliclyReadable requests the stored object without credentials, which a private bucket refuses.
 func assertNotPubliclyReadable(t *testing.T, cfg config.StorageConfig, key string) {
 	t.Helper()
 
@@ -708,7 +679,6 @@ func assertNotPubliclyReadable(t *testing.T, cfg config.StorageConfig, key strin
 	if err != nil {
 		t.Fatalf("anonymous GET of the stored object error = %v", err)
 	}
-	// The status assertion below needs only the response head, so a body close failure cannot change the test outcome.
 	defer func() { _ = response.Body.Close() }()
 
 	if response.StatusCode == http.StatusOK {
@@ -716,7 +686,6 @@ func assertNotPubliclyReadable(t *testing.T, cfg config.StorageConfig, key strin
 	}
 }
 
-// failingStore is an ObjectStorage whose writes fail, so a test can induce an object-store outage.
 type failingStore struct {
 	storage.ObjectStorage
 }
@@ -725,7 +694,6 @@ func (failingStore) Put(context.Context, string, string, int64, io.Reader) error
 	return errors.New("the object store refused the write")
 }
 
-// mustParseUUID parses a uuid a response carried.
 func mustParseUUID(t *testing.T, value string) uuid.UUID {
 	t.Helper()
 
@@ -772,7 +740,6 @@ func TestUploadEndpointQueuesAProcessingJob(t *testing.T) {
 	}
 }
 
-// documentJob is one stored processing_jobs row, read straight from the table so the assertions do not depend on the repository's own queries.
 type documentJob struct {
 	documentID     uuid.UUID
 	status         string
@@ -782,7 +749,6 @@ type documentJob struct {
 	leaseExpiresAt *time.Time
 }
 
-// documentJobRows reads every stored processing job row.
 func documentJobRows(t *testing.T, pool *pgxpool.Pool) []documentJob {
 	t.Helper()
 
@@ -1061,7 +1027,6 @@ func TestListDocumentsEndpointScopesToOwner(t *testing.T) {
 	}
 }
 
-// markDocumentCompleted moves a row into the completed lifecycle the way a successful summarization does.
 func markDocumentCompleted(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
@@ -1074,7 +1039,6 @@ func markDocumentCompleted(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUI
 	}
 }
 
-// markDocumentProcessingFailed moves a row into the failed processing lifecycle the way an exhausted job does.
 func markDocumentProcessingFailed(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
 	t.Helper()
 
@@ -1087,7 +1051,6 @@ func markDocumentProcessingFailed(t *testing.T, pool *pgxpool.Pool, documentID u
 	}
 }
 
-// recordProcessingFailureDetail stores the internal failure text the worker records on the job row and its run, which no endpoint response may repeat.
 func recordProcessingFailureDetail(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID, detail string) {
 	t.Helper()
 
@@ -1111,7 +1074,6 @@ func TestReadDocumentEndpointReportsTheSafeUploadFailure(t *testing.T) {
 	engine, pool, _ := newDocumentTestEngine(t, nil)
 
 	cookie, token := documentTestSession(t, engine)
-	// The PDF signature passes the pre-upload checks, so only the stored check finds the missing trailer; the failed row is what the endpoint answers.
 	recorder := serveDocumentUpload(t, engine, cookie, token, "broken.pdf", invalidPDFUpload())
 	if recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusUnprocessableEntity, recorder.Body.String())
@@ -1170,7 +1132,6 @@ func TestReadDocumentEndpointReportsTheSafeProcessingFailure(t *testing.T) {
 	row := documentRowByID(t, pool, mustParseUUID(t, created.ID))
 	cleanupDocumentObject(t, store, row.storageKey)
 
-	// The worker records the cause on the job row and its run; neither of them may reach the response.
 	internalDetail := "openrouter 502: bad gateway body for users/" + row.userID + "/" + created.ID +
 		" with token sk-live-secret; goroutine stack: summarizer.Engine.Summarize"
 	recordProcessingFailureDetail(t, pool, row.id, internalDetail)
@@ -1246,7 +1207,6 @@ func TestListDocumentsEndpointCarriesTheSafeProcessingFailure(t *testing.T) {
 	engine, pool, _ := newDocumentTestEngine(t, nil)
 
 	cookie, token := documentTestSession(t, engine)
-	// A PDF without its trailer fails the stored check, so the row the endpoint lists is a failed upload.
 	failed := serveDocumentUpload(t, engine, cookie, token, "broken.pdf", invalidPDFUpload())
 	if failed.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("failed upload status = %d, want %d, body = %s",
