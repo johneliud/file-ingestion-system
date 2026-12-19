@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "scripts": {
     "ng": "ng",
-    "generate:env": "node scripts/generate-env.mjs",
+    "generate:env": "node scripts/generate-env.mts",
     "prebuild": "npm run generate:env",
     "pretest": "npm run generate:env",
     "prestart": "npm run generate:env",
