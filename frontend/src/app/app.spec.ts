@@ -6,13 +6,23 @@ import { firstValueFrom } from 'rxjs';
 import { App } from './app';
 import { installFakeBroadcastChannel } from './auth/broadcast-channel.fake';
 import { AuthService } from './auth/auth.service';
+import { DocumentsLiveService } from './documents/documents-live.service';
 
 const IDENTITY = { id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' };
 const TOKEN = 'synchronizer-token-of-the-current-session';
 
+/** A stream that stays open until the shell stops it, so no timestamp is needed. */
+function openStream(): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({ start() {} });
+}
+
 describe('App', () => {
   beforeEach(async () => {
     installFakeBroadcastChannel();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('no backend here'))),
+    );
     await TestBed.configureTestingModule({
       imports: [App],
       providers: [provideRouter([]), provideHttpClientTesting()],
@@ -88,5 +98,59 @@ describe('App', () => {
 
     expect(shell.querySelector('header nav')).toBeNull();
     expect(shell.querySelector('app-header button')).toBeNull();
+  });
+
+  it('subscribes to the document event stream for an established session', async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        new Response(openStream(), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+      ),
+    );
+    const { fixture } = await establishSession();
+
+    // The authoritative read the connection opens with, before any event is applied.
+    TestBed.inject(HttpTestingController).expectOne('/documents').flush({ documents: [] });
+    fixture.detectChanges();
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/documents/events',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ 'API-Version': '1', Accept: 'text/event-stream' }),
+        credentials: 'include',
+      }),
+    );
+    expect(TestBed.inject(DocumentsLiveService).liveStatus()).toBe('live');
+
+    const request = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    fixture.destroy();
+    expect((request?.signal as AbortSignal | undefined)?.aborted).toBe(true);
+  });
+
+  it('stops the document event stream once the session ends', async () => {
+    vi.mocked(fetch).mockImplementation(() =>
+      Promise.resolve(
+        new Response(openStream(), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+      ),
+    );
+    const { fixture } = await establishSession();
+    TestBed.inject(HttpTestingController).expectOne('/documents').flush({ documents: [] });
+    fixture.detectChanges();
+
+    const revalidation = firstValueFrom(TestBed.inject(AuthService).revalidate());
+    TestBed.inject(HttpTestingController)
+      .expectOne('/auth/users/me')
+      .flush({ error: 'authentication required' }, { status: 401, statusText: '' });
+    await revalidation;
+    fixture.detectChanges();
+
+    expect(TestBed.inject(DocumentsLiveService).liveStatus()).toBe('idle');
   });
 });
