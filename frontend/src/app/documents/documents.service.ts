@@ -12,6 +12,7 @@ import {
   DocumentMetadata,
   SummaryDownload,
   SummaryResponse,
+  isNewerDocument,
 } from './documents.models';
 
 const DOCUMENTS_URL = '/documents';
@@ -40,6 +41,11 @@ export class DocumentsService {
         tap((documents) => this.items.set(documents)),
         catchError((error: unknown) => this.handleFailure(error, describeDocumentFailure)),
       );
+  }
+
+  /** Applies one streamed event; it only wins while it is newer than the state already held. */
+  applyDocument(document: DocumentMetadata): void {
+    this.items.update((current) => mergeDocument(current, document));
   }
 
   upload(file: File): Observable<HttpEvent<DocumentMetadata>> {
@@ -187,4 +193,21 @@ function describeSummaryReadFailure(error: unknown): DocumentError {
 function downloadFilename(disposition: string | null): string {
   const match = disposition === null ? null : /filename="([^"]+)"/i.exec(disposition);
   return match?.[1] ?? 'summary.txt';
+}
+
+/** A list stays ordered newest first, and an older event never replaces newer authoritative state. */
+function mergeDocument(
+  current: readonly DocumentMetadata[],
+  document: DocumentMetadata,
+): readonly DocumentMetadata[] {
+  const index = current.findIndex((entry) => entry.id === document.id);
+  if (index === -1) {
+    return [document, ...current];
+  }
+  if (!isNewerDocument(document, current[index])) {
+    return current;
+  }
+  const merged = [...current];
+  merged[index] = document;
+  return merged;
 }
