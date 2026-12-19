@@ -1,8 +1,5 @@
 import { defineConfig, devices } from 'playwright/test';
 
-/** End-to-end stack: real backend and dev server behind the proxy, so no auth behaviour is mocked. */
-
-/** Test fixture, not a secret: the backend requires exactly 32 bytes and only local test sessions are signed with it. */
 const fallbackAuthSecret = 'e2e-playwright-auth-secret-00001';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? '';
@@ -19,7 +16,6 @@ if (testDatabaseUrl === '') {
 
 export default defineConfig({
   testDir: './e2e',
-  // One backend and one shared test database: serial runs keep every spec deterministic and re-runnable.
   fullyParallel: false,
   workers: 1,
   reporter: [['line']],
@@ -35,14 +31,12 @@ export default defineConfig({
       command: 'go run ./cmd/api',
       cwd: '../backend',
       url: `http://127.0.0.1:${apiPort}/health/live`,
-      // Never reuse: only a backend this run started is guaranteed to read TEST_DATABASE_URL.
       reuseExistingServer: false,
       timeout: 180_000,
       env: {
         APP_ENV: 'test',
         DATABASE_URL: testDatabaseUrl,
         AUTH_SECRET: authSecret,
-        // The browser posts from the dev-server origin, which the pre-session Origin guard must name.
         AUTH_BASE_URL: `http://127.0.0.1:${webPort}`,
         API_HOST: '127.0.0.1',
         API_PORT: apiPort,
@@ -51,14 +45,12 @@ export default defineConfig({
     },
     {
       name: 'frontend',
-      // `npm start` regenerates the environment files and serves through proxy.conf.js.
       command: `npm start -- --port ${webPort}`,
       cwd: '.',
       url: `http://127.0.0.1:${webPort}`,
       reuseExistingServer: !process.env.CI,
       timeout: 180_000,
       env: {
-        // Same-origin requests through the dev proxy, which is the configuration production ships.
         API_BASE_URL: '',
         API_PROXY_TARGET: `http://127.0.0.1:${apiPort}`,
       },
