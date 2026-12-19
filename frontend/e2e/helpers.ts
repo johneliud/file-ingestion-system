@@ -1,9 +1,6 @@
 import { expect, type Page } from 'playwright/test';
 import { execFileSync } from 'node:child_process';
 
-/** Shared end-to-end helpers driving the real UI against the real backend; nothing is stubbed. */
-
-/** Satisfies the backend password policy (at least 15 characters) without being a real secret. */
 export const TEST_PASSWORD = 'e2e-correct-horse-battery';
 
 /** Every run registers fresh accounts, so the suite stays re-runnable against the same test database. */
@@ -16,7 +13,6 @@ export async function registerUser(page: Page, email: string): Promise<void> {
   await page.getByLabel('Email address').fill(email);
   await page.getByLabel('Password', { exact: true }).fill(TEST_PASSWORD);
   await page.getByRole('button', { name: 'Create account' }).click();
-  // The backend does not sign the user in, so registration ends on the sign-in screen.
   await page.waitForURL(/\/login\?registered=/);
 }
 
@@ -37,14 +33,12 @@ export function testDatabaseUrl(): string {
 /** Expiry is produced server-side by moving expires_at into the past, never faked client-side. */
 export function expireUserSessions(email: string): void {
   execFileSync('psql', [testDatabaseUrl(), '-v', `email=${email}`], {
-    // psql interpolates :'email' only from standard input, and it quotes the value properly.
     input: `UPDATE sessions SET expires_at = now() - interval '1 minute'
        WHERE user_id = (SELECT id FROM users WHERE email = :'email') AND revoked_at IS NULL`,
     stdio: 'pipe',
   });
 }
 
-/** One recorded application request, captured at the network layer before the proxy forwards it. */
 export interface RecordedRequest {
   readonly url: string;
   readonly method: string;
