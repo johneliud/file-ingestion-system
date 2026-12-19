@@ -170,6 +170,29 @@ describe('Dashboard', () => {
     expect(total).toBe('1');
   });
 
+  it('applies a streamed document event to the statistics without a reload', async () => {
+    await renderWithDocuments();
+
+    TestBed.inject(DocumentsService).applyDocument({
+      ...DOCUMENTS[1],
+      processing_status: 'completed',
+      completed_at: '2026-12-17T13:00:00Z',
+      updated_at: '2026-12-17T13:00:00Z',
+    });
+    fixture.detectChanges();
+
+    const stats = new Map<string, string>();
+    const terms = fixture.nativeElement.querySelectorAll('dt');
+    const descriptions = fixture.nativeElement.querySelectorAll('dd');
+    for (let index = 0; index < terms.length; index += 1) {
+      stats.set(terms[index].textContent.trim(), descriptions[index].textContent.trim());
+    }
+
+    expect(stats.get('Pending processing')).toBe('0');
+    expect(stats.get('Completed')).toBe('2');
+    httpMock.expectNone('/documents');
+  });
+
   it('shows upload component when authenticated', async () => {
     await renderWithDocuments();
 
