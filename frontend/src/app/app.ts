@@ -18,8 +18,6 @@ export class App {
   private readonly destroyRef = inject(DestroyRef);
 
   constructor() {
-    // Only a confirmed session ends the stream, never a request in flight, because a revalidation
-    // that runs while the tab is hidden would otherwise drop a connection that just reopened.
     effect(() => {
       const status = this.auth.authStatus();
       if (status === 'authenticated') {
