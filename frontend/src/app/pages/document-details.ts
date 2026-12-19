@@ -59,7 +59,6 @@ export class DocumentDetails implements AfterViewInit {
   private readonly loadedDocument = signal<DocumentMetadata | null>(null);
   protected readonly loadError = signal<DocumentError | null>(null);
 
-  /** The document the shared live state last reported for this route, if it reported one. */
   private readonly liveDocument = computed<DocumentMetadata | null>(() => {
     const id = this.currentId;
     if (id === null || id === '') {
@@ -68,7 +67,6 @@ export class DocumentDetails implements AfterViewInit {
     return this.documentsService.documents().find((document) => document.id === id) ?? null;
   });
 
-  /** Live state only replaces the loaded document while it is newer, so an older event never wins. */
   protected readonly document = computed<DocumentMetadata | null>(() => {
     const live = this.liveDocument();
     const loaded = this.loadedDocument();
@@ -239,7 +237,6 @@ export class DocumentDetails implements AfterViewInit {
       }
     });
 
-    // A document that reaches completion, now or through the live stream, gains its summary.
     effect(() => {
       const document = this.document();
       if (document === null || document.processing_status !== 'completed') {
