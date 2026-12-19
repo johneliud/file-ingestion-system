@@ -90,6 +90,80 @@ export const DOCUMENT_MESSAGES = {
   downloadFallback: 'The summary could not be downloaded. Please try again.',
 } as const;
 
+/** Reads one streamed event payload, or null when it is not the safe document view. */
+export function parseDocumentEvent(data: string): DocumentMetadata | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(data) as unknown;
+  } catch {
+    return null;
+  }
+  if (!isRecord(payload)) {
+    return null;
+  }
+
+  const id = readString(payload, 'id');
+  const filename = readString(payload, 'original_filename');
+  const mimeType = readString(payload, 'mime_type');
+  const extension = readString(payload, 'file_extension');
+  const sha256 = readString(payload, 'sha256');
+  const uploadStatus = readStatus(payload, 'upload_status', UPLOAD_STATUSES);
+  const processingStatus = readStatus(payload, 'processing_status', PROCESSING_STATUSES);
+  const deletionStatus = readStatus(payload, 'deletion_status', DELETION_STATUSES);
+  const createdAt = readString(payload, 'created_at');
+  const updatedAt = readString(payload, 'updated_at');
+  const size = readNumber(payload, 'file_size_bytes');
+  const completedAt = readNullableString(payload, 'completed_at');
+  const processingError = readProcessingError(payload['processing_error']);
+
+  if (
+    id === null ||
+    filename === null ||
+    mimeType === null ||
+    extension === null ||
+    sha256 === null ||
+    uploadStatus === null ||
+    processingStatus === null ||
+    deletionStatus === null ||
+    createdAt === null ||
+    updatedAt === null ||
+    size === null ||
+    completedAt === undefined ||
+    processingError === undefined
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    original_filename: filename,
+    mime_type: mimeType,
+    file_extension: extension,
+    file_size_bytes: size,
+    sha256,
+    upload_status: uploadStatus,
+    processing_status: processingStatus,
+    processing_error: processingError,
+    deletion_status: deletionStatus,
+    completed_at: completedAt,
+    created_at: createdAt,
+    updated_at: updatedAt,
+  };
+}
+
+/** True when a streamed document carries state newer than the state already held. */
+export function isNewerDocument(candidate: DocumentMetadata, held: DocumentMetadata): boolean {
+  const candidateTime = Date.parse(candidate.updated_at);
+  const heldTime = Date.parse(held.updated_at);
+  if (Number.isNaN(candidateTime)) {
+    return false;
+  }
+  if (Number.isNaN(heldTime)) {
+    return true;
+  }
+  return candidateTime > heldTime;
+}
+
 export function isDocumentError(value: unknown): value is DocumentError {
   if (typeof value !== 'object' || value === null) {
     return false;
@@ -151,4 +225,67 @@ export function isPdfDocument(document: DocumentMetadata): boolean {
   return (
     document.mime_type === 'application/pdf' || document.file_extension.toLowerCase() === '.pdf'
   );
+}
+
+const UPLOAD_STATUSES: readonly DocumentUploadStatus[] = ['uploading', 'uploaded', 'failed'];
+const PROCESSING_STATUSES: readonly DocumentProcessingStatus[] = [
+  'pending',
+  'extracting',
+  'summarizing',
+  'completed',
+  'failed',
+];
+const DELETION_STATUSES: readonly DocumentDeletionStatus[] = ['active', 'deleting'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readString(source: Record<string, unknown>, key: string): string | null {
+  const value = source[key];
+  return typeof value === 'string' ? value : null;
+}
+
+function readNullableString(
+  source: Record<string, unknown>,
+  key: string,
+): string | null | undefined {
+  const value = source[key];
+  if (value === null) {
+    return null;
+  }
+  return typeof value === 'string' ? value : undefined;
+}
+
+function readNumber(source: Record<string, unknown>, key: string): number | null {
+  const value = source[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readStatus<T extends string>(
+  source: Record<string, unknown>,
+  key: string,
+  allowed: readonly T[],
+): T | null {
+  const value = source[key];
+  return typeof value === 'string' && allowed.includes(value as T) ? (value as T) : null;
+}
+
+function readProcessingError(value: unknown): DocumentProcessingError | null | undefined {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const category = value['category'];
+  const message = value['message'];
+  if (
+    typeof category !== 'string' ||
+    (category !== 'upload' && category !== 'processing') ||
+    typeof message !== 'string'
+  ) {
+    return undefined;
+  }
+  return { category, message };
 }
