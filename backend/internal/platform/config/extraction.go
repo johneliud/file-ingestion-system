@@ -18,14 +18,12 @@ const (
 	defaultExtractionMaxPages    = 1000
 )
 
-// ExtractionConfig holds the bounds one extraction may not cross, which only the worker process loads because only the worker extracts.
 type ExtractionConfig struct {
 	Timeout     time.Duration
 	MaxPDFBytes int64
 	MaxPages    int
 }
 
-// loadExtractionConfig loads the extraction limits, falling back to the specification defaults for the variables that are absent.
 func loadExtractionConfig() (ExtractionConfig, error) {
 	timeout := defaultExtractionTimeout
 	if value, ok := os.LookupEnv(extractionTimeoutVariable); ok {
