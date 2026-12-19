@@ -2,7 +2,6 @@ package validation
 
 import "io"
 
-// boundedReader fails once the stream passes the limit, so a corrupted or oversized object is rejected instead of read to its end.
 type boundedReader struct {
 	source io.Reader
 	count  int64
