@@ -8,7 +8,7 @@ A file ingestion platform built with **Go** and **Angular**.
 .
 ├── backend/    # Go application
 ├── frontend/   # Angular application
-├── docs/       # Application documentationlication
+├── docs/       # Application documentation
 ```
 
 ## Prerequisites
