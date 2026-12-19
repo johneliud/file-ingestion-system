@@ -2,7 +2,6 @@ import { Injectable, signal } from '@angular/core';
 
 import { AppNotification, NotificationKind } from './notifications.models';
 
-/** How long a notification stays on screen before it closes itself. */
 export const NOTIFICATION_DURATION_MS = 3000;
 
 @Injectable({
@@ -39,7 +38,6 @@ export class NotificationsService {
   private publish(kind: NotificationKind, message: string): void {
     const id = ++this.nextId;
     this.live.update((list) => [...list, { id, kind, message }]);
-    // The notification owns its disappearance, so a visitor who never interacts still sees it leave.
     this.timers.set(
       id,
       setTimeout(() => this.dismiss(id), NOTIFICATION_DURATION_MS),
