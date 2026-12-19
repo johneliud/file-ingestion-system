@@ -29,7 +29,6 @@ func (v Validator) VerifyStored(ctx context.Context, store storage.ObjectStorage
 	}
 }
 
-// storedObject opens the stored object for reading; the caller must close it.
 func storedObject(ctx context.Context, store storage.ObjectStorage, key string) (io.ReadCloser, error) {
 	reader, err := store.Get(ctx, key)
 	if err != nil {
@@ -39,13 +38,11 @@ func storedObject(ctx context.Context, store storage.ObjectStorage, key string) 
 	return reader, nil
 }
 
-// readAndHash streams the stored object once into the inspectors and returns its hex digest, failing when the object passes the configured size limit.
 func readAndHash(ctx context.Context, store storage.ObjectStorage, key string, maxBytes int64, inspectors ...io.Writer) (string, error) {
 	reader, err := storedObject(ctx, store, key)
 	if err != nil {
 		return "", err
 	}
-	// The copy reports every failure through its error, so a close failure cannot change the verdict.
 	defer func() { _ = reader.Close() }()
 
 	digester := sha256.New()
@@ -63,7 +60,6 @@ func readAndHash(ctx context.Context, store storage.ObjectStorage, key string, m
 	return hex.EncodeToString(digester.Sum(nil)), nil
 }
 
-// compareDigest reports a stored object that does not hash to the digest computed while it streamed into the store.
 func compareDigest(actual, want string) error {
 	if !strings.EqualFold(actual, want) {
 		return fmt.Errorf("%w: the stored object hashes to %s, want %s", ErrIntegrityMismatch, actual, want)
@@ -72,7 +68,6 @@ func compareDigest(actual, want string) error {
 	return nil
 }
 
-// verifyPDF streams the stored PDF once, hashing it while the trailer check runs, and compares the digest first so a corrupted object is an integrity failure.
 func (v Validator) verifyPDF(ctx context.Context, store storage.ObjectStorage, key, wantSHA256 string) error {
 	var trailer pdfTrailer
 	digest, err := readAndHash(ctx, store, key, v.MaxStoredBytes, &trailer)
