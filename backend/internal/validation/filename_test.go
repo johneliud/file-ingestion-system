@@ -83,7 +83,6 @@ func TestSanitizeFilenameEnforcesTheLengthLimit(t *testing.T) {
 	})
 
 	t.Run("a longer name is truncated on a rune boundary", func(t *testing.T) {
-		// "é" is two bytes, so a byte-oriented cut would leave invalid UTF-8 behind.
 		filename := strings.Repeat("é", MaxFilenameLength+1) + ".pdf"
 
 		sanitized, err := SanitizeFilename(filename)
