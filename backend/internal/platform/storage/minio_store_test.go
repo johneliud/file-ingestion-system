@@ -14,7 +14,6 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-// fakeConfig is a valid storage configuration used where the adapter must not reach the network.
 func fakeConfig() config.StorageConfig {
 	return config.StorageConfig{
 		Endpoint:         "127.0.0.1:9000",
@@ -28,7 +27,6 @@ func fakeConfig() config.StorageConfig {
 }
 
 func TestMinioStoreImplementsObjectStorage(t *testing.T) {
-	// The assignment is the assertion: the package stops compiling when *MinioStore no longer implements the interface.
 	var _ ObjectStorage = (*MinioStore)(nil)
 }
 
@@ -302,7 +300,6 @@ func TestLimitedReader(t *testing.T) {
 	})
 }
 
-// erroringReader fails every read.
 type erroringReader struct {
 	err error
 }
