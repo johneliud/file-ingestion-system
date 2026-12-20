@@ -24,12 +24,30 @@ import (
 
 const idleClaimInterval = time.Second
 
+type jobRecovery interface {
+	RecoverExpired(ctx context.Context, batchSize int) (jobs.RecoveryResult, error)
+}
+
+type uploadRecovery interface {
+	RecoverStaleUploads(ctx context.Context, store storage.ObjectStorage, opts documents.RecoveryOptions) (documents.RecoveryResult, error)
+}
+
+type recoverySchedule struct {
+	interval   time.Duration
+	batchSize  int
+	staleAfter time.Duration
+}
+
 type Application struct {
-	logger      *slog.Logger
-	pool        *pgxpool.Pool
-	jobs        jobQueue
-	pipeline    *pipeline
-	concurrency int
+	logger         *slog.Logger
+	pool           *pgxpool.Pool
+	jobs           jobQueue
+	pipeline       *pipeline
+	concurrency    int
+	jobRecovery    jobRecovery
+	uploadRecovery uploadRecovery
+	store          storage.ObjectStorage
+	recovery       recoverySchedule
 }
 
 func New(ctx context.Context, cfg config.WorkerConfig) (*Application, error) {
@@ -48,6 +66,10 @@ func New(ctx context.Context, cfg config.WorkerConfig) (*Application, error) {
 }
 
 func buildApplication(dependencies *platformapp.Dependencies, cfg config.WorkerConfig) (*Application, error) {
+	if err := validateWorkerConfig(cfg); err != nil {
+		return nil, err
+	}
+
 	store, err := storage.NewMinioStore(cfg.Storage)
 	if err != nil {
 		return nil, err
@@ -138,12 +160,41 @@ func buildApplication(dependencies *platformapp.Dependencies, cfg config.WorkerC
 	}
 
 	return &Application{
-		logger:      dependencies.Logger,
-		pool:        dependencies.Pool,
-		jobs:        jobRepository,
-		pipeline:    extractionPipeline,
-		concurrency: cfg.Concurrency,
+		logger:         dependencies.Logger,
+		pool:           dependencies.Pool,
+		jobs:           jobRepository,
+		pipeline:       extractionPipeline,
+		concurrency:    cfg.Concurrency,
+		jobRecovery:    jobRepository,
+		uploadRecovery: documentRepository,
+		store:          store,
+		recovery: recoverySchedule{
+			interval:   cfg.Shared.Jobs.RecoveryInterval,
+			batchSize:  cfg.Shared.Jobs.RecoveryBatchSize,
+			staleAfter: cfg.Storage.UploadStaleAfter,
+		},
 	}, nil
+}
+
+func validateWorkerConfig(cfg config.WorkerConfig) error {
+	switch {
+	case cfg.Concurrency < 1:
+		return errors.New("worker configuration: concurrency must be positive")
+	case cfg.Shared.Jobs.LeaseDuration <= 0:
+		return errors.New("worker configuration: lease duration must be positive")
+	case cfg.Shared.Jobs.LeaseRenewalInterval <= 0:
+		return errors.New("worker configuration: lease renewal interval must be positive")
+	case cfg.Shared.Jobs.LeaseRenewalInterval >= cfg.Shared.Jobs.LeaseDuration:
+		return errors.New("worker configuration: lease renewal interval must be shorter than lease duration")
+	case cfg.Shared.Jobs.RecoveryInterval <= 0:
+		return errors.New("worker configuration: recovery interval must be positive")
+	case cfg.Shared.Jobs.RecoveryBatchSize < 1:
+		return errors.New("worker configuration: recovery batch size must be positive")
+	case cfg.Storage.UploadStaleAfter <= 0:
+		return errors.New("worker configuration: upload stale after must be positive")
+	}
+
+	return nil
 }
 
 func (a *Application) Logger() *slog.Logger {
@@ -177,7 +228,7 @@ func (a *Application) RunOnce(ctx context.Context) error {
 	return nil
 }
 
-// Run claims and processes jobs until the context is cancelled, then waits for the jobs in flight to settle.
+// Run claims and processes jobs until the context is cancelled, then waits for the jobs in flight and the recovery loops to settle.
 func (a *Application) Run(ctx context.Context) error {
 	a.logger.Info("worker application started")
 
@@ -185,6 +236,17 @@ func (a *Application) Run(ctx context.Context) error {
 	for range a.concurrency {
 		running.Go(func() {
 			a.consume(ctx)
+		})
+	}
+	if a.jobRecovery != nil && a.recovery.interval > 0 && a.recovery.batchSize > 0 {
+		running.Go(func() {
+			a.recoverExpiredJobsLoop(ctx)
+		})
+	}
+	if a.uploadRecovery != nil && a.store != nil && a.recovery.interval > 0 &&
+		a.recovery.batchSize > 0 && a.recovery.staleAfter > 0 {
+		running.Go(func() {
+			a.recoverStaleUploadsLoop(ctx)
 		})
 	}
 	running.Wait()
@@ -225,5 +287,85 @@ func (a *Application) pause(ctx context.Context) bool {
 		return false
 	case <-time.After(idleClaimInterval):
 		return true
+	}
+}
+
+func (a *Application) recoverExpiredJobsLoop(ctx context.Context) {
+	ticker := time.NewTicker(a.recovery.interval)
+	defer ticker.Stop()
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		a.recoverExpiredJobsOnce(ctx)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (a *Application) recoverExpiredJobsOnce(ctx context.Context) {
+	result, err := a.jobRecovery.RecoverExpired(ctx, a.recovery.batchSize)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		a.logger.Error("recover expired processing jobs failed", "error", err)
+
+		return
+	}
+	if result.Requeued == 0 && result.Failed == 0 {
+		return
+	}
+
+	a.logger.Info("recovered expired processing jobs", "requeued", result.Requeued, "failed", result.Failed)
+	for _, job := range result.Jobs {
+		a.logger.Warn("expired processing job recovered",
+			"job_id", job.ID, "document_id", job.DocumentID, "outcome", job.Outcome)
+	}
+}
+
+func (a *Application) recoverStaleUploadsLoop(ctx context.Context) {
+	ticker := time.NewTicker(a.recovery.interval)
+	defer ticker.Stop()
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		a.recoverStaleUploadsOnce(ctx)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (a *Application) recoverStaleUploadsOnce(ctx context.Context) {
+	result, err := a.uploadRecovery.RecoverStaleUploads(ctx, a.store, documents.RecoveryOptions{
+		StaleAfter: a.recovery.staleAfter,
+		BatchSize:  a.recovery.batchSize,
+	})
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		a.logger.Error("recover stale uploads failed", "error", err)
+
+		return
+	}
+	if result.Failed == 0 && result.RemovedObjects == 0 {
+		return
+	}
+
+	a.logger.Info("recovered stale uploads", "failed", result.Failed, "removed_objects", result.RemovedObjects)
+	for _, documentID := range result.FailedDocumentIDs {
+		a.logger.Warn("stale upload recovered", "document_id", documentID, "outcome", "failed")
 	}
 }
