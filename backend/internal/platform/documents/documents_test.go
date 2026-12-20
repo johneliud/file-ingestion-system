@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/contents"
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
@@ -21,6 +22,8 @@ const (
 
 	storedDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
+
+var testLeaseToken = uuid.MustParse("44444444-4444-4444-4444-444444444444")
 
 func TestReserveReportsAnUploadingDocument(t *testing.T) {
 	pool := newDocumentTestPool(t)
@@ -363,7 +366,7 @@ func TestMarkExtractingMovesTheDocumentIntoTheExtractionStage(t *testing.T) {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
 
-	applied, err := repository.MarkExtracting(ctx, userID, document.ID)
+	applied, err := startExtraction(t, pool, repository, userID, document.ID)
 	if err != nil {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
@@ -374,7 +377,7 @@ func TestMarkExtractingMovesTheDocumentIntoTheExtractionStage(t *testing.T) {
 		t.Errorf("stored lifecycles = (%q, %q), want (uploaded, extracting)", upload, processing)
 	}
 
-	applied, err = repository.MarkExtracting(ctx, userID, document.ID)
+	applied, err = startExtraction(t, pool, repository, userID, document.ID)
 	if err != nil {
 		t.Fatalf("MarkExtracting() repeated error = %v", err)
 	}
@@ -390,10 +393,9 @@ func TestMarkExtractingLeavesAnUploadThatHasNotSettled(t *testing.T) {
 	pool := newDocumentTestPool(t)
 	repository := newTestRepository(t, pool)
 	userID := seedUser(t, pool, "still-uploading@example.com")
-	ctx := context.Background()
 	document := reserveTestDocument(t, repository, userID, "still-uploading.pdf")
 
-	if applied, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil || applied {
+	if applied, err := startExtraction(t, pool, repository, userID, document.ID); err != nil || applied {
 		t.Errorf("MarkExtracting() on an uploading document = (%v, %v), want (false, no error)", applied, err)
 	}
 	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
@@ -412,7 +414,7 @@ func TestMarkExtractingLeavesADocumentUnderDeletion(t *testing.T) {
 	}
 	markDeleting(t, pool, document.ID)
 
-	if applied, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil || applied {
+	if applied, err := startExtraction(t, pool, repository, userID, document.ID); err != nil || applied {
 		t.Errorf("MarkExtracting() on a document under deletion = (%v, %v), want (false, no error)", applied, err)
 	}
 	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
@@ -431,11 +433,30 @@ func TestMarkExtractingLeavesADocumentPastTheExtractionStage(t *testing.T) {
 	}
 	failProcessingStatus(t, pool, document.ID)
 
-	if applied, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil || applied {
+	if applied, err := startExtraction(t, pool, repository, userID, document.ID); err != nil || applied {
 		t.Errorf("MarkExtracting() on a failed document = (%v, %v), want (false, no error)", applied, err)
 	}
 	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "failed" {
 		t.Errorf("processing status = %q, want it left failed", processing)
+	}
+}
+
+func TestMarkExtractingLeavesADocumentWhoseLeaseMovedOn(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "extracting-stale@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "extracting-stale.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	seedRunningJob(t, pool, document.ID, testLeaseToken)
+
+	if applied, err := repository.MarkExtracting(ctx, userID, document.ID, uuid.New()); err != nil || applied {
+		t.Errorf("MarkExtracting() with a stale lease = (%v, %v), want (false, no error)", applied, err)
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
+		t.Errorf("processing status = %q, want it left pending for a stale worker", processing)
 	}
 }
 
@@ -450,7 +471,7 @@ func TestMarkExtractingScopesTheTransitionToTheOwner(t *testing.T) {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
 
-	if applied, err := repository.MarkExtracting(ctx, otherID, document.ID); err != nil || applied {
+	if applied, err := startExtraction(t, pool, repository, otherID, document.ID); err != nil || applied {
 		t.Errorf("MarkExtracting() for another user = (%v, %v), want (false, no error)", applied, err)
 	}
 	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
@@ -461,11 +482,14 @@ func TestMarkExtractingScopesTheTransitionToTheOwner(t *testing.T) {
 func TestMarkExtractingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
 	repository := &Repository{}
 
-	if _, err := repository.MarkExtracting(context.Background(), uuid.Nil, uuid.New()); err == nil {
+	if _, err := repository.MarkExtracting(context.Background(), uuid.Nil, uuid.New(), uuid.New()); err == nil {
 		t.Error("MarkExtracting() without a user id error = nil, want a rejection")
 	}
-	if _, err := repository.MarkExtracting(context.Background(), uuid.New(), uuid.Nil); err == nil {
+	if _, err := repository.MarkExtracting(context.Background(), uuid.New(), uuid.Nil, uuid.New()); err == nil {
 		t.Error("MarkExtracting() without a document id error = nil, want a rejection")
+	}
+	if _, err := repository.MarkExtracting(context.Background(), uuid.New(), uuid.New(), uuid.Nil); err == nil {
+		t.Error("MarkExtracting() without a lease token error = nil, want a rejection")
 	}
 }
 
@@ -478,14 +502,14 @@ func TestMarkExtractingKeepsADocumentThatAlreadySummarizes(t *testing.T) {
 	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
-	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
-	if _, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil {
-		t.Fatalf("MarkSummarizing() error = %v", err)
+	if _, err := finishExtraction(t, pool, repository, userID, document.ID); err != nil {
+		t.Fatalf("CompleteExtraction() error = %v", err)
 	}
 
-	applied, err := repository.MarkExtracting(ctx, userID, document.ID)
+	applied, err := startExtraction(t, pool, repository, userID, document.ID)
 	if err != nil {
 		t.Fatalf("MarkExtracting() repeated error = %v", err)
 	}
@@ -497,7 +521,7 @@ func TestMarkExtractingKeepsADocumentThatAlreadySummarizes(t *testing.T) {
 	}
 }
 
-func TestMarkSummarizingMovesTheDocumentIntoTheSummarizationStage(t *testing.T) {
+func TestCompleteExtractionMovesTheDocumentIntoSummarization(t *testing.T) {
 	pool := newDocumentTestPool(t)
 	repository := newTestRepository(t, pool)
 	userID := seedUser(t, pool, "summarizing@example.com")
@@ -506,41 +530,137 @@ func TestMarkSummarizingMovesTheDocumentIntoTheSummarizationStage(t *testing.T) 
 	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
-	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
 
-	applied, err := repository.MarkSummarizing(ctx, userID, document.ID)
+	var calls int
+	complete := func(_ context.Context, tx pgx.Tx) error {
+		calls++
+		if tx == nil {
+			t.Error("CompleteExtraction() callback tx = nil, want the caller's transaction")
+		}
+
+		return nil
+	}
+	applied, err := repository.CompleteExtraction(ctx, userID, document.ID, testLeaseToken, complete)
 	if err != nil {
-		t.Fatalf("MarkSummarizing() error = %v", err)
+		t.Fatalf("CompleteExtraction() error = %v", err)
 	}
 	if !applied {
-		t.Fatal("MarkSummarizing() = false, want the transition to apply")
+		t.Fatal("CompleteExtraction() = false, want the transition to apply")
+	}
+	if calls != 1 {
+		t.Errorf("CompleteExtraction() callback calls = %d, want once", calls)
 	}
 	if upload, processing, _ := documentStatuses(t, pool, document.ID); upload != "uploaded" || processing != "summarizing" {
 		t.Errorf("stored lifecycles = (%q, %q), want (uploaded, summarizing)", upload, processing)
 	}
 	read, err := repository.GetByID(ctx, userID, document.ID)
 	if err != nil {
-		t.Fatalf("GetByID() after MarkSummarizing() error = %v", err)
+		t.Fatalf("GetByID() after CompleteExtraction() error = %v", err)
 	}
 	if read.CompletedAt != nil {
 		t.Errorf("completed_at = %v, want it kept NULL until the summary succeeds", read.CompletedAt)
 	}
 
-	applied, err = repository.MarkSummarizing(ctx, userID, document.ID)
+	applied, err = repository.CompleteExtraction(ctx, userID, document.ID, testLeaseToken, complete)
 	if err != nil {
-		t.Fatalf("MarkSummarizing() repeated error = %v", err)
+		t.Fatalf("CompleteExtraction() repeated error = %v", err)
 	}
 	if !applied {
-		t.Error("MarkSummarizing() repeated = false, want the summarization stage re-entered")
+		t.Error("CompleteExtraction() repeated = false, want the summarization stage re-entered")
+	}
+	if calls != 2 {
+		t.Errorf("CompleteExtraction() callback calls = %d, want the repeated write to run it again", calls)
 	}
 	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "summarizing" {
 		t.Errorf("processing status = %q, want summarizing", processing)
 	}
 }
 
-func TestMarkSummarizingLeavesATerminalDocument(t *testing.T) {
+func TestCompleteExtractionRollsBackWhenTheCompanionWriteFails(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "summarizing-rollback@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "summarizing-rollback.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+
+	writeErr := errors.New("the content write failed")
+	applied, err := repository.CompleteExtraction(ctx, userID, document.ID, testLeaseToken,
+		func(context.Context, pgx.Tx) error { return writeErr })
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("CompleteExtraction() error = %v, want the companion write failure", err)
+	}
+	if applied {
+		t.Error("CompleteExtraction() = true, want the failed transaction reported as unapplied")
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
+		t.Errorf("processing status = %q, want the transition left extracting after the rollback", processing)
+	}
+}
+
+func TestCompleteExtractionRollsBackTheReplacedContentAndStatusTogether(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	contentRepository, err := contents.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("contents.NewRepository() error = %v", err)
+	}
+	userID := seedUser(t, pool, "summarizing-atomic-rollback@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "summarizing-atomic-rollback.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if err := contentRepository.Save(ctx, userID, document.ID, contents.SaveParams{
+		Extractor: "txt",
+		Chunks:    []contents.ExtractedChunk{{Text: "prior content"}},
+	}); err != nil {
+		t.Fatalf("Save() prior content error = %v", err)
+	}
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+
+	writeErr := errors.New("the transaction failed after the content write")
+	applied, err := repository.CompleteExtraction(ctx, userID, document.ID, testLeaseToken,
+		func(ctx context.Context, tx pgx.Tx) error {
+			if err := contentRepository.SaveInTx(ctx, tx, userID, document.ID, contents.SaveParams{
+				Extractor: "pdf",
+				Chunks:    []contents.ExtractedChunk{{Text: "replacement content"}},
+			}); err != nil {
+				return err
+			}
+
+			return writeErr
+		})
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("CompleteExtraction() error = %v, want the transaction failure", err)
+	}
+	if applied {
+		t.Error("CompleteExtraction() = true, want the failed transaction reported as unapplied")
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
+		t.Errorf("processing status = %q, want the transition left extracting after the rollback", processing)
+	}
+	result, err := contentRepository.Read(ctx, userID, document.ID)
+	if err != nil {
+		t.Fatalf("Read() after the rolled back extraction completion error = %v", err)
+	}
+	if result.Extractor != "txt" || result.ChunkCount != 1 || len(result.Chunks) != 1 ||
+		result.Chunks[0].Text != "prior content" {
+		t.Errorf("stored result = (%q, %d chunks), want the prior txt result intact", result.Extractor, result.ChunkCount)
+	}
+}
+
+func TestCompleteExtractionLeavesATerminalDocument(t *testing.T) {
 	for _, status := range []string{"completed", "failed"} {
 		t.Run(status, func(t *testing.T) {
 			pool := newDocumentTestPool(t)
@@ -552,9 +672,20 @@ func TestMarkSummarizingLeavesATerminalDocument(t *testing.T) {
 				t.Fatalf("MarkUploaded() error = %v", err)
 			}
 			setProcessingStatus(t, pool, document.ID, status)
+			seedRunningJob(t, pool, document.ID, testLeaseToken)
 
-			if applied, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil || applied {
-				t.Errorf("MarkSummarizing() on a %s document = (%v, %v), want (false, no error)", status, applied, err)
+			called := false
+			applied, err := repository.CompleteExtraction(ctx, userID, document.ID, testLeaseToken,
+				func(context.Context, pgx.Tx) error {
+					called = true
+
+					return nil
+				})
+			if err != nil || applied {
+				t.Errorf("CompleteExtraction() on a %s document = (%v, %v), want (false, no error)", status, applied, err)
+			}
+			if called {
+				t.Error("CompleteExtraction() ran the companion write for a terminal document")
 			}
 			if _, processing, _ := documentStatuses(t, pool, document.ID); processing != status {
 				t.Errorf("processing status = %q, want it left %s", processing, status)
@@ -563,22 +694,33 @@ func TestMarkSummarizingLeavesATerminalDocument(t *testing.T) {
 	}
 }
 
-func TestMarkSummarizingLeavesAnUploadThatHasNotSettled(t *testing.T) {
+func TestCompleteExtractionLeavesAnUploadThatHasNotSettled(t *testing.T) {
 	pool := newDocumentTestPool(t)
 	repository := newTestRepository(t, pool)
 	userID := seedUser(t, pool, "summarizing-uploading@example.com")
 	ctx := context.Background()
 	document := reserveTestDocument(t, repository, userID, "summarizing-uploading.pdf")
+	seedRunningJob(t, pool, document.ID, testLeaseToken)
 
-	if applied, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil || applied {
-		t.Errorf("MarkSummarizing() on an uploading document = (%v, %v), want (false, no error)", applied, err)
+	called := false
+	applied, err := repository.CompleteExtraction(ctx, userID, document.ID, testLeaseToken,
+		func(context.Context, pgx.Tx) error {
+			called = true
+
+			return nil
+		})
+	if err != nil || applied {
+		t.Errorf("CompleteExtraction() on an uploading document = (%v, %v), want (false, no error)", applied, err)
+	}
+	if called {
+		t.Error("CompleteExtraction() ran the companion write for an uploading document")
 	}
 	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "pending" {
 		t.Errorf("processing status = %q, want it left pending", processing)
 	}
 }
 
-func TestMarkSummarizingLeavesADocumentUnderDeletion(t *testing.T) {
+func TestCompleteExtractionLeavesADocumentUnderDeletion(t *testing.T) {
 	pool := newDocumentTestPool(t)
 	repository := newTestRepository(t, pool)
 	userID := seedUser(t, pool, "summarizing-deleting@example.com")
@@ -587,20 +729,95 @@ func TestMarkSummarizingLeavesADocumentUnderDeletion(t *testing.T) {
 	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
-	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
 	markDeleting(t, pool, document.ID)
 
-	if applied, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil || applied {
-		t.Errorf("MarkSummarizing() on a document under deletion = (%v, %v), want (false, no error)", applied, err)
+	called := false
+	applied, err := repository.CompleteExtraction(ctx, userID, document.ID, testLeaseToken,
+		func(context.Context, pgx.Tx) error {
+			called = true
+
+			return nil
+		})
+	if err != nil || applied {
+		t.Errorf("CompleteExtraction() on a document under deletion = (%v, %v), want (false, no error)", applied, err)
+	}
+	if called {
+		t.Error("CompleteExtraction() ran the companion write for a document under deletion")
 	}
 	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
 		t.Errorf("processing status = %q, want the status columns of a deleting document untouched", processing)
 	}
 }
 
-func TestMarkSummarizingScopesTheTransitionToTheOwner(t *testing.T) {
+func TestCompleteExtractionLeavesADocumentWhoseLeaseMovedOn(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "summarizing-stale@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "summarizing-stale.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+
+	called := false
+	applied, err := repository.CompleteExtraction(ctx, userID, document.ID, uuid.New(),
+		func(context.Context, pgx.Tx) error {
+			called = true
+
+			return nil
+		})
+	if err != nil || applied {
+		t.Errorf("CompleteExtraction() with a stale lease = (%v, %v), want (false, no error)", applied, err)
+	}
+	if called {
+		t.Error("CompleteExtraction() ran the companion write for a stale lease")
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
+		t.Errorf("processing status = %q, want it left extracting for a stale worker", processing)
+	}
+}
+
+func TestCompleteExtractionLeavesADocumentWhoseJobIsNotRunning(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "summarizing-unleased@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "summarizing-unleased.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
+		t.Fatalf("MarkExtracting() error = %v", err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE processing_jobs SET status = 'queued' WHERE document_id = $1", document.ID); err != nil {
+		t.Fatalf("release the processing job of document %s error = %v", document.ID, err)
+	}
+
+	called := false
+	applied, err := repository.CompleteExtraction(ctx, userID, document.ID, testLeaseToken,
+		func(context.Context, pgx.Tx) error {
+			called = true
+
+			return nil
+		})
+	if err != nil || applied {
+		t.Errorf("CompleteExtraction() on a job no longer running = (%v, %v), want (false, no error)", applied, err)
+	}
+	if called {
+		t.Error("CompleteExtraction() ran the companion write for a job no longer running")
+	}
+	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
+		t.Errorf("processing status = %q, want it left extracting for a job no longer running", processing)
+	}
+}
+
+func TestCompleteExtractionScopesTheTransitionToTheOwner(t *testing.T) {
 	pool := newDocumentTestPool(t)
 	repository := newTestRepository(t, pool)
 	ownerID := seedUser(t, pool, "summarizing-owner@example.com")
@@ -610,26 +827,43 @@ func TestMarkSummarizingScopesTheTransitionToTheOwner(t *testing.T) {
 	if _, err := repository.MarkUploaded(ctx, ownerID, document.ID, 2048, storedDigest); err != nil {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
-	if _, err := repository.MarkExtracting(ctx, ownerID, document.ID); err != nil {
+	if _, err := startExtraction(t, pool, repository, ownerID, document.ID); err != nil {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
 
-	if applied, err := repository.MarkSummarizing(ctx, otherID, document.ID); err != nil || applied {
-		t.Errorf("MarkSummarizing() for another user = (%v, %v), want (false, no error)", applied, err)
+	called := false
+	applied, err := repository.CompleteExtraction(ctx, otherID, document.ID, testLeaseToken,
+		func(context.Context, pgx.Tx) error {
+			called = true
+
+			return nil
+		})
+	if err != nil || applied {
+		t.Errorf("CompleteExtraction() for another user = (%v, %v), want (false, no error)", applied, err)
+	}
+	if called {
+		t.Error("CompleteExtraction() ran the companion write for another user")
 	}
 	if _, processing, _ := documentStatuses(t, pool, document.ID); processing != "extracting" {
 		t.Errorf("processing status = %q, want it left extracting for another user", processing)
 	}
 }
 
-func TestMarkSummarizingGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
+func TestCompleteExtractionGuardsMissingInputsBeforeItQueries(t *testing.T) {
 	repository := &Repository{}
+	complete := func(context.Context, pgx.Tx) error { return nil }
 
-	if _, err := repository.MarkSummarizing(context.Background(), uuid.Nil, uuid.New()); err == nil {
-		t.Error("MarkSummarizing() without a user id error = nil, want a rejection")
+	if _, err := repository.CompleteExtraction(context.Background(), uuid.Nil, uuid.New(), uuid.New(), complete); err == nil {
+		t.Error("CompleteExtraction() without a user id error = nil, want a rejection")
 	}
-	if _, err := repository.MarkSummarizing(context.Background(), uuid.New(), uuid.Nil); err == nil {
-		t.Error("MarkSummarizing() without a document id error = nil, want a rejection")
+	if _, err := repository.CompleteExtraction(context.Background(), uuid.New(), uuid.Nil, uuid.New(), complete); err == nil {
+		t.Error("CompleteExtraction() without a document id error = nil, want a rejection")
+	}
+	if _, err := repository.CompleteExtraction(context.Background(), uuid.New(), uuid.New(), uuid.Nil, complete); err == nil {
+		t.Error("CompleteExtraction() without a lease token error = nil, want a rejection")
+	}
+	if _, err := repository.CompleteExtraction(context.Background(), uuid.New(), uuid.New(), uuid.New(), nil); err == nil {
+		t.Error("CompleteExtraction() without a companion write error = nil, want a rejection")
 	}
 }
 
@@ -642,11 +876,11 @@ func TestCompleteProcessingCompletesASummarizingDocumentAndStampsItsTime(t *test
 	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
-	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
-	if _, err := repository.MarkSummarizing(ctx, userID, document.ID); err != nil {
-		t.Fatalf("MarkSummarizing() error = %v", err)
+	if _, err := finishExtraction(t, pool, repository, userID, document.ID); err != nil {
+		t.Fatalf("CompleteExtraction() error = %v", err)
 	}
 
 	if !completeProcessing(t, pool, repository, userID, document.ID) {
@@ -678,7 +912,7 @@ func TestCompleteProcessingLeavesADocumentThatNeverSummarized(t *testing.T) {
 	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
-	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
 
@@ -706,7 +940,7 @@ func TestCompleteProcessingRefusesADocumentUnderDeletion(t *testing.T) {
 	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
 		t.Fatalf("MarkUploaded() error = %v", err)
 	}
-	if _, err := repository.MarkExtracting(ctx, userID, document.ID); err != nil {
+	if _, err := startExtraction(t, pool, repository, userID, document.ID); err != nil {
 		t.Fatalf("MarkExtracting() error = %v", err)
 	}
 	markDeleting(t, pool, document.ID)
@@ -775,6 +1009,35 @@ func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	}
 
 	return repository
+}
+
+func seedRunningJob(t *testing.T, pool *pgxpool.Pool, documentID, leaseToken uuid.UUID) {
+	t.Helper()
+
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO processing_jobs (document_id, status, attempts, available_at, lease_token, lease_expires_at)
+		 VALUES ($1, 'running', 1, now(), $2, now() + interval '2 minutes')
+		 ON CONFLICT (document_id) DO UPDATE
+		 SET status = 'running', lease_token = EXCLUDED.lease_token,
+		     lease_expires_at = EXCLUDED.lease_expires_at`,
+		documentID, leaseToken); err != nil {
+		t.Fatalf("seed the running processing job of document %s error = %v", documentID, err)
+	}
+}
+
+func startExtraction(t *testing.T, pool *pgxpool.Pool, repository *Repository, userID, documentID uuid.UUID) (bool, error) {
+	t.Helper()
+	seedRunningJob(t, pool, documentID, testLeaseToken)
+
+	return repository.MarkExtracting(context.Background(), userID, documentID, testLeaseToken)
+}
+
+func finishExtraction(t *testing.T, pool *pgxpool.Pool, repository *Repository, userID, documentID uuid.UUID) (bool, error) {
+	t.Helper()
+	seedRunningJob(t, pool, documentID, testLeaseToken)
+
+	return repository.CompleteExtraction(context.Background(), userID, documentID, testLeaseToken,
+		func(context.Context, pgx.Tx) error { return nil })
 }
 
 func newDocumentTestPool(t *testing.T) *pgxpool.Pool {
