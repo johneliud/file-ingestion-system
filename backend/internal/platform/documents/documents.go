@@ -159,22 +159,28 @@ func (r *Repository) MarkFailed(ctx context.Context, userID, documentID uuid.UUI
 	return applied, nil
 }
 
-// MarkExtracting moves a document into the extraction stage of its processing lifecycle, reporting whether the guarded transition applied; a document another user owns, under deletion, or past the extraction stage keeps its status.
-func (r *Repository) MarkExtracting(ctx context.Context, userID, documentID uuid.UUID) (bool, error) {
+// MarkExtracting moves a document into the extraction stage of its processing lifecycle, reporting whether the guarded transition applied; a document another user owns, under deletion, past the extraction stage, or whose processing job lease moved on keeps its status.
+func (r *Repository) MarkExtracting(ctx context.Context, userID, documentID, leaseToken uuid.UUID) (bool, error) {
 	switch {
 	case userID == uuid.Nil:
 		return false, errors.New("mark extracting: user id is required")
 	case documentID == uuid.Nil:
 		return false, errors.New("mark extracting: document id is required")
+	case leaseToken == uuid.Nil:
+		return false, errors.New("mark extracting: lease token is required")
 	}
 
-	const query = `UPDATE documents
-	   SET processing_status = CASE WHEN processing_status = 'summarizing' THEN processing_status ELSE 'extracting' END,
+	const query = `UPDATE documents d
+	   SET processing_status = CASE WHEN d.processing_status = 'summarizing' THEN d.processing_status ELSE 'extracting' END,
 	       updated_at = now()
-	 WHERE id = $1 AND user_id = $2 AND deletion_status = 'active'
-	   AND upload_status = 'uploaded' AND processing_status IN ('pending', 'extracting', 'summarizing')`
+	 WHERE d.id = $1 AND d.user_id = $2 AND d.deletion_status = 'active'
+	   AND d.upload_status = 'uploaded' AND d.processing_status IN ('pending', 'extracting', 'summarizing')
+	   AND EXISTS (
+	       SELECT 1 FROM processing_jobs j
+	        WHERE j.document_id = d.id AND j.status = 'running' AND j.lease_token = $3
+	   )`
 
-	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, userID))
+	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, userID, leaseToken))
 	if err != nil {
 		return false, fmt.Errorf("mark document %s extracting: %w", documentID, err)
 	}

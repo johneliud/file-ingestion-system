@@ -542,6 +542,140 @@ func TestFailFollowsTheRetryScheduleUntilTheAttemptsRunOut(t *testing.T) {
 	}
 }
 
+func TestFailPermanentlyFailsTheJobAndDocumentOnTheFirstAttempt(t *testing.T) {
+	pool := newJobTestPool(t)
+	repository := newTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "permanent-failure@example.com")
+	document := seedEligibleDocument(t, pool, userID, "permanent-failure.pdf")
+	seedQueuedJob(t, repository, document)
+	job, err := repository.Claim(ctx)
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+
+	cause := errors.New("the provider refused the model")
+	applied, err := repository.FailPermanently(ctx, document.ID, job.LeaseToken, cause)
+	if err != nil {
+		t.Fatalf("FailPermanently() error = %v", err)
+	}
+	if !applied {
+		t.Fatal("FailPermanently() = false, want the lease holder's write to apply")
+	}
+
+	stored := storedJobOf(t, pool, document.ID)
+	if stored.status != "failed" {
+		t.Errorf("job status = %q, want failed on the first attempt", stored.status)
+	}
+	if stored.attempts != 1 || stored.maxAttempts != testOptions().MaxAttempts {
+		t.Errorf("job attempts = %d of %d, want the consumed attempt kept without consuming the remaining retries",
+			stored.attempts, stored.maxAttempts)
+	}
+	if stored.leaseToken != nil || stored.leaseExpiresAt != nil {
+		t.Errorf("job lease = (%v, %v), want it cleared", stored.leaseToken, stored.leaseExpiresAt)
+	}
+	if stored.lastError == nil || *stored.lastError != cause.Error() {
+		t.Errorf("job last error = %v, want the recorded failure", stored.lastError)
+	}
+	if processing := documentProcessingStatus(t, pool, document.ID); processing != "failed" {
+		t.Errorf("processing status = %q, want failed", processing)
+	}
+	if _, err := repository.Claim(ctx); !errors.Is(err, ErrNoEligibleJob) {
+		t.Error("Claim() error = nil, want the permanently failed job out of the queue")
+	}
+}
+
+func TestFailPermanentlyRejectsAWorkerWithoutTheCurrentLease(t *testing.T) {
+	pool := newJobTestPool(t)
+	repository := newTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "permanent-stale@example.com")
+	document := seedEligibleDocument(t, pool, userID, "permanent-stale.pdf")
+	seedQueuedJob(t, repository, document)
+	job, err := repository.Claim(ctx)
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+
+	applied, err := repository.FailPermanently(ctx, document.ID, uuid.New(), errors.New("a stale worker reported a permanent failure"))
+	if err != nil {
+		t.Fatalf("FailPermanently() error = %v", err)
+	}
+	if applied {
+		t.Error("FailPermanently() = true, want a stale lease to write nothing")
+	}
+
+	stored := storedJobOf(t, pool, document.ID)
+	if stored.status != "running" || stored.attempts != 1 {
+		t.Errorf("stored job = (%q, attempt %d), want it left running with its attempt", stored.status, stored.attempts)
+	}
+	if stored.leaseToken == nil || *stored.leaseToken != job.LeaseToken {
+		t.Errorf("stored lease = %v, want the token it was claimed with", stored.leaseToken)
+	}
+	if stored.leaseExpiresAt == nil {
+		t.Error("stored lease expiration is empty, want the lease it was claimed with kept")
+	}
+	if stored.lastError != nil {
+		t.Errorf("stored last error = %v, want none recorded for a rejected write", *stored.lastError)
+	}
+	if processing := documentProcessingStatus(t, pool, document.ID); processing != "pending" {
+		t.Errorf("processing status = %q, want it left pending", processing)
+	}
+}
+
+func TestFailPermanentlyLeavesADocumentUnderDeletionUntouched(t *testing.T) {
+	pool := newJobTestPool(t)
+	repository := newTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "permanent-deleting@example.com")
+	document := seedEligibleDocument(t, pool, userID, "permanent-deleting.pdf")
+	seedQueuedJob(t, repository, document)
+	job, err := repository.Claim(ctx)
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+	markDeleting(t, pool, document.ID)
+
+	applied, err := repository.FailPermanently(ctx, document.ID, job.LeaseToken, errors.New("the provider refused the model"))
+	if err != nil {
+		t.Fatalf("FailPermanently() error = %v", err)
+	}
+	if applied {
+		t.Error("FailPermanently() = true, want a document under deletion to refuse the write")
+	}
+	if stored := storedJobOf(t, pool, document.ID); stored.status != "running" || stored.leaseToken == nil {
+		t.Errorf("stored job = (%q, lease %v), want it left running under its lease", stored.status, stored.leaseToken)
+	}
+	if processing := documentProcessingStatus(t, pool, document.ID); processing != "pending" {
+		t.Errorf("processing status = %q, want the status columns of a deleting document untouched", processing)
+	}
+}
+
+func TestFailPermanentlyRecordsNoCauseAsNull(t *testing.T) {
+	pool := newJobTestPool(t)
+	repository := newTestRepository(t, pool)
+	ctx := context.Background()
+	userID := seedUser(t, pool, "permanent-no-cause@example.com")
+	document := seedEligibleDocument(t, pool, userID, "permanent-no-cause.pdf")
+	seedQueuedJob(t, repository, document)
+	job, err := repository.Claim(ctx)
+	if err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+
+	applied, err := repository.FailPermanently(ctx, document.ID, job.LeaseToken, nil)
+	if err != nil {
+		t.Fatalf("FailPermanently() error = %v", err)
+	}
+	if !applied {
+		t.Fatal("FailPermanently() = false, want the lease holder's write to apply")
+	}
+	stored := storedJobOf(t, pool, document.ID)
+	if stored.status != "failed" || stored.lastError != nil {
+		t.Errorf("stored job = (%q, last error %v), want failed with NULL as the cause", stored.status, stored.lastError)
+	}
+}
+
 func TestFailRejectsAWorkerWithoutTheCurrentLease(t *testing.T) {
 	pool := newJobTestPool(t)
 	repository := newTestRepository(t, pool)

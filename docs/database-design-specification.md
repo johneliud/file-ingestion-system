@@ -287,7 +287,7 @@ A processing job may only be created or claimed for a document whose `upload_sta
 | `extracting` | Text extraction in progress |
 | `summarizing` | Summarisation in progress |
 | `completed` | Extraction and summarisation succeeded |
-| `failed` | Processing permanently failed after all attempts |
+| `failed` | Processing failed permanently or after all attempts were exhausted |
 
 **Allowed deletion states**
 
@@ -369,7 +369,7 @@ There can be at most one content record per document.
 
 The `extracted_text`, `summary` and `source_references` columns no longer live in this table. The extracted text is stored in `document_content_chunks`, summaries are stored in `document_summaries`, and source references are the chunk `page_number` values.
 
-A content record is created when extraction succeeds, before summarisation runs. The document then moves to `summarizing` until summarisation completes.
+A content record is created when extraction succeeds, before summarisation runs, in the same transaction that moves the document to `summarizing` until summarisation completes. The transaction verifies ownership, `upload_status = 'uploaded'`, processing eligibility, `deletion_status = 'active'`, and the current `running` processing job's lease token before replacing the result and updating the status. A stale worker or a document marked for deletion writes neither content nor status, and a database failure rolls the replacement and transition back.
 
 A retry replaces the previous result transactionally: the repository deletes the previous chunks and the previous result row and inserts the new result and its chunks in one transaction, so duplicate or partial results are impossible.
 
@@ -486,7 +486,7 @@ The success transaction must:
 1. Lock the document.
 2. Verify that `deletion_status` is `active`.
 3. Verify the worker's lease token.
-4. Save the extraction content at extraction completion: the extraction result and its chunks, as one transactional replacement.
+4. Save the extraction content at extraction completion: the extraction result and its chunks, as one transactional replacement committed together with the transition to `summarizing` after the ownership, upload, deletion, eligibility and current running job lease guards pass.
 5. Save the summarization result: upsert the `document_summaries` row with the validated structured summary, provider, model, token usage, generation duration, and `status = 'completed'`.
 6. Set `processing_status` to `completed`.
 7. Set `completed_at`.
@@ -502,14 +502,15 @@ Steps 4, 5 and 9 are implemented in M4 and M5. A document whose extraction succe
 
 - Verify the current lease token.
 - Record the error.
-- Retry when attempts remain.
-- Mark the job `failed` and the document's `processing_status` `failed` when attempts are exhausted.
+- Retry when the failure is retryable and attempts remain.
+- Mark the job `failed` and the active document's `processing_status` `failed` on a permanent failure without consuming the remaining attempts.
+- Mark the job `failed` and the active document's `processing_status` `failed` when attempts are exhausted.
 - Clear the lease.
 - Prevent stale workers from updating the record.
 
 Expired running jobs are recovered in batches of up to 50.
 
-Jobs with no remaining attempts are marked failed rather than remaining stuck in `running`.
+Jobs with no remaining attempts are marked failed rather than remaining stuck in `running`. Permanent failures are marked failed immediately and schedule no further attempt.
 
 ## 4.6 document_cleanup_jobs
 

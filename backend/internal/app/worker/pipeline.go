@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/contents"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
@@ -35,16 +36,16 @@ type jobQueue interface {
 	Claim(ctx context.Context) (*jobs.Job, error)
 	Renew(ctx context.Context, documentID, leaseToken uuid.UUID) (bool, error)
 	Fail(ctx context.Context, documentID, leaseToken uuid.UUID, cause error) (bool, error)
+	FailPermanently(ctx context.Context, documentID, leaseToken uuid.UUID, cause error) (bool, error)
 }
 
 type documentRepository interface {
-	GetByID(ctx context.Context, userID, documentID uuid.UUID) (*documents.Document, error)
-	MarkExtracting(ctx context.Context, userID, documentID uuid.UUID) (bool, error)
-	MarkSummarizing(ctx context.Context, userID, documentID uuid.UUID) (bool, error)
+	MarkExtracting(ctx context.Context, userID, documentID, leaseToken uuid.UUID) (bool, error)
+	CompleteExtraction(ctx context.Context, userID, documentID, leaseToken uuid.UUID, complete documents.ExtractionCompleteFunc) (bool, error)
 }
 
 type contentRepository interface {
-	Save(ctx context.Context, userID, documentID uuid.UUID, params contents.SaveParams) error
+	SaveInTx(ctx context.Context, tx pgx.Tx, userID, documentID uuid.UUID, params contents.SaveParams) error
 	Read(ctx context.Context, userID, documentID uuid.UUID) (*contents.Result, error)
 }
 
@@ -195,7 +196,7 @@ func (p pipeline) readDocument(ctx context.Context, job *jobs.Job) ([]byte, erro
 }
 
 func (p pipeline) startExtraction(ctx context.Context, job *jobs.Job) error {
-	applied, err := p.documents.MarkExtracting(ctx, job.UserID, job.DocumentID)
+	applied, err := p.documents.MarkExtracting(ctx, job.UserID, job.DocumentID, job.LeaseToken)
 	if err != nil {
 		return fmt.Errorf("mark document %s extracting: %w", job.DocumentID, err)
 	}
@@ -219,45 +220,24 @@ func (p pipeline) extractDocument(ctx context.Context, job *jobs.Job, content []
 }
 
 func (p pipeline) storeResult(ctx context.Context, job *jobs.Job, result extraction.Result) error {
-	if err := p.confirmExtractable(ctx, job); err != nil {
-		return err
-	}
-
 	chunks := make([]contents.ExtractedChunk, 0, len(result.Chunks))
 	for _, chunk := range result.Chunks {
 		chunks = append(chunks, contents.ExtractedChunk{PageNumber: chunk.PageNumber, Text: chunk.Text})
 	}
 
-	if err := p.contents.Save(ctx, job.UserID, job.DocumentID, contents.SaveParams{
+	params := contents.SaveParams{
 		Extractor: extractorName(job.FileExtension),
 		Chunks:    chunks,
-	}); err != nil {
-		return fmt.Errorf("save the extraction result of document %s: %w", job.DocumentID, err)
 	}
-	return p.startSummarizing(ctx, job)
-}
-
-func (p pipeline) confirmExtractable(ctx context.Context, job *jobs.Job) error {
-	document, err := p.documents.GetByID(ctx, job.UserID, job.DocumentID)
+	applied, err := p.documents.CompleteExtraction(ctx, job.UserID, job.DocumentID, job.LeaseToken,
+		func(ctx context.Context, tx pgx.Tx) error {
+			return p.contents.SaveInTx(ctx, tx, job.UserID, job.DocumentID, params)
+		})
 	switch {
-	case errors.Is(err, documents.ErrNotFound):
-		return fmt.Errorf("read document %s before storing its result: %w", job.DocumentID, errDocumentUnavailable)
 	case err != nil:
-		return fmt.Errorf("read document %s before storing its result: %w", job.DocumentID, err)
-	case document.DeletionStatus != "active":
-		return fmt.Errorf("read document %s before storing its result: deletion status %q: %w", job.DocumentID, document.DeletionStatus, errDocumentUnavailable)
-	}
-
-	return nil
-}
-
-func (p pipeline) startSummarizing(ctx context.Context, job *jobs.Job) error {
-	applied, err := p.documents.MarkSummarizing(ctx, job.UserID, job.DocumentID)
-	if err != nil {
-		return fmt.Errorf("mark document %s summarizing: %w", job.DocumentID, err)
-	}
-	if !applied {
-		return fmt.Errorf("mark document %s summarizing: %w", job.DocumentID, errDocumentUnavailable)
+		return fmt.Errorf("save the extraction result of document %s: %w", job.DocumentID, err)
+	case !applied:
+		return fmt.Errorf("save the extraction result of document %s: %w", job.DocumentID, errDocumentUnavailable)
 	}
 
 	return nil
@@ -332,11 +312,18 @@ func (p pipeline) settleFailure(ctx context.Context, job *jobs.Job, cause error,
 		return
 	}
 
-	if permanentFailure(cause) {
+	permanent := permanentFailure(cause)
+	if permanent {
 		p.settleSummarizationRun(ctx, job, cause)
 	}
 
-	applied, err := p.jobs.Fail(ctx, job.DocumentID, job.LeaseToken, cause)
+	var applied bool
+	var err error
+	if permanent {
+		applied, err = p.jobs.FailPermanently(ctx, job.DocumentID, job.LeaseToken, cause)
+	} else {
+		applied, err = p.jobs.Fail(ctx, job.DocumentID, job.LeaseToken, cause)
+	}
 	switch {
 	case err != nil:
 		p.logger.Error("record the failure of the processing job failed", append(jobAttributes(job, started), "outcome", "unsettled", "error", err)...)

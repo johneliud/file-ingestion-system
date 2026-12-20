@@ -176,9 +176,15 @@ parameters, so no query is built from user input:
   `ObjectStorage` interface, deletes any object that is still there, and marks
   the row `failed` through the same guarded transition. Concurrent passes
   therefore cannot abandon the same upload twice.
-- `MarkSummarizing` moves a document from `extracting` into `summarizing` under
-  the same guarded form the upload transitions use, so a retry cannot
-  double-apply it.
+- `MarkExtracting` moves a document into `extracting` under the same guarded
+  form the upload transitions use plus a matching running job lease, so a retry
+  cannot double-apply it and a worker whose lease moved on changes nothing.
+- `CompleteExtraction` moves a document from `extracting` into `summarizing`
+  inside one transaction guarded by ownership, `upload_status = 'uploaded'`,
+  processing eligibility, `deletion_status = 'active'` and a matching running
+  job lease token. The companion content write only runs when the transition
+  applies, so a stale worker or a document under deletion writes neither content
+  nor status, and a write that fails rolls the transition back.
 - `CompleteProcessing` marks a document `completed` and stamps `completed_at`
   inside the caller's transaction, guarded by the upload and deletion status so
   a document another user owns, or one that left the processing lifecycle, keeps
@@ -210,10 +216,11 @@ specification:
   expiration. An empty queue reports `jobs.ErrNoEligibleJob`, and a locked row is
   skipped rather than waited on, so two workers claiming the same queue take
   different jobs.
-- `Complete` and `Fail` are guarded by `status = 'running'` and the lease token
-  the caller holds, plus the document still being `active`, and report whether
-  the guarded write applied. A worker without the current lease writes nothing,
-  and a document under deletion keeps its status columns untouched.
+- `Complete`, `Fail` and `FailPermanently` are guarded by `status = 'running'`
+  and the lease token the caller holds, plus the document still being `active`,
+  and report whether the guarded write applied. A worker without the current
+  lease writes nothing, and a document under deletion keeps its status columns
+  untouched.
 - `Renew` extends `lease_expires_at` of a running job by `JOB_LEASE_DURATION`
   under the same lease guard, and reports whether the guarded write applied. The
   processing pipeline calls it while a job runs, and a renewal that no longer
@@ -223,6 +230,9 @@ specification:
   seconds, then 2 minutes), or, once the attempts are exhausted, marks the job
   `failed`, clears the lease and sets the document's `processing_status` to
   `failed`. The lease is always cleared.
+- `FailPermanently` records a failure retrying cannot resolve and immediately
+  marks the job and its active document `failed`, clears the lease and leaves
+  the consumed attempt count unchanged, so no further attempt is scheduled.
 - `Enqueue` records the job of a document with `ON CONFLICT (document_id) DO
   NOTHING`, so a retried completion cannot enqueue twice; it runs inside the
   transaction of the guarded upload transition, through the `CompleteUpload`
@@ -244,14 +254,17 @@ here; they belong to M7.
 `document_content_chunks` rows. It reads and writes them with pgx over
 `pgxpool`, and every statement binds its values as parameters:
 
-- `Save` replaces a document's result transactionally: it deletes the
-  previous chunks and the previous result row, inserts the new result and
-  its chunks numbered from one, and commits atomically, so a retry never
-  leaves duplicate or partial chunks and a failure mid-way leaves the
-  previous result intact.
-- Ownership is confirmed against `documents.user_id` before the transaction
-  opens and every read joins through it, so another user's document reports
-  `contents.ErrNotFound` or `contents.ErrDocumentNotFound` instead of
+- `Save` wraps `SaveInTx` in a transaction, and `SaveInTx` performs the
+  replacement inside the caller's transaction: it confirms ownership against
+  `documents.user_id`, deletes the previous chunks and the previous result row,
+  inserts the new result and its chunks numbered from one, so a retry never
+  leaves duplicate or partial chunks and a failure mid-way leaves the previous
+  result intact.
+- `SaveInTx` lets the worker commit extraction content in the same transaction
+  as the document's transition to `summarizing`, so stale or deleting documents
+  never persist content or change status.
+- Every read joins through `documents.user_id`, so another user's document
+  reports `contents.ErrNotFound` or `contents.ErrDocumentNotFound` instead of
   disclosing that it exists.
 - `Read` returns one result with its chunks ordered by `chunk_index` from a
   single statement, so the result and its chunks are read as one snapshot.
@@ -281,13 +294,19 @@ One claimed job runs the same pipeline:
 1. The stored object is read through the `ObjectStorage` interface into memory,
    bounded by `EXTRACTION_MAX_PDF_BYTES`: an object past the cap fails with
    `extraction.ErrSizeExceeded` before the extraction library reads any of it.
-2. The document moves to `processing_status = 'extracting'`, the transition the
-   database design specification requires before text is extracted.
+2. The document moves to `processing_status = 'extracting'` under the current
+   job's lease token, the transition the database design specification requires
+   before text is extracted.
 3. The extraction engine dispatches the PDF to its extractor under a deadline of
    `EXTRACTION_TIMEOUT` and a limit of `EXTRACTION_MAX_PAGES`.
-4. The result is stored for the owning user through `contents.Repository.Save`,
-   which replaces any previous result transactionally, and the document moves to
-   `processing_status = 'summarizing'`.
+4. The result is stored for the owning user through
+   `contents.Repository.SaveInTx` and the document moves to
+   `processing_status = 'summarizing'` in one transaction through
+   `documents.Repository.CompleteExtraction`, which verifies ownership, upload
+   status, processing eligibility, active deletion status and the current running
+   job lease before replacing the chunks and result. A stale worker or a deleting
+   document writes no content and changes no status, and a failed write rolls
+   both the result and the transition back.
 5. The ordered chunks are read back and summarized outside any transaction: the
    engine loads the run of the job, or records one, computes the content
    fingerprint from the ordered chunks, and calls the provider section by
@@ -303,21 +322,24 @@ The lease is renewed every `JOB_LEASE_RENEWAL_INTERVAL` while the job runs. A
 renewal that no longer applies means the lease moved on, so the pipeline stops
 and commits nothing.
 
-A failed attempt is recorded through `jobs.Repository.Fail`, which requeues the
-job while attempts remain and, once they are exhausted, marks the job and its
-document `failed`. A cancellation, a lost lease, or a document that entered
-deletion leaves the job running and unsettled instead, so no partial result and
-no completed job is written for it.
+A retryable failed attempt is recorded through `jobs.Repository.Fail`, which
+requeues the job with the configured retry delay while attempts remain and, once
+they are exhausted, marks the job and its document `failed`. A cancellation, a
+lost lease, or a document that entered deletion leaves the job running and
+unsettled instead, so no partial result and no completed job is written for it.
 
 A retryable summarization failure leaves the run running and its sections
 stored, so the next attempt resumes them instead of repeating their provider
 calls. A permanent failure (the provider classified it as such, or the content
 carries no text, exceeds the input budget, needs more sections than the
 configured maximum, or the provider answered outside the structured summary
-contract) settles the run failed and records the cause on it, while the extracted
-content and any existing successful summary stay untouched. `completed` and
-`completed_at` keep their documented meaning and are set only after both
-extraction and summarisation succeed.
+contract) settles the run failed, records the cause on it, and records the
+failure through `jobs.Repository.FailPermanently`, which marks the job and its
+active document `failed`, clears the lease and schedules no further attempt on
+that same first failure. The consumed attempt count is left unchanged and the
+extracted content and any existing successful summary stay untouched.
+`completed` and `completed_at` keep their documented meaning and are set only
+after both extraction and summarisation succeed.
 
 Log lines carry the document id, the job id, the attempt, the outcome and the
 duration of one attempt, and never the extracted text or any user content.
@@ -503,7 +525,7 @@ set of stable, user-facing explanations:
 | Category     | Persisted state                | Meaning                                                     |
 | ------------ | ------------------------------ | ----------------------------------------------------------- |
 | `upload`     | `upload_status = 'failed'`     | The upload never settled, so no object backs the document.   |
-| `processing` | `processing_status = 'failed'` | The attempts the processing job was allowed were exhausted.  |
+| `processing` | `processing_status = 'failed'` | The processing job failed permanently or exhausted its allowed attempts. |
 
 A document that reached neither terminal state, so one that is `pending`,
 `extracting`, `summarizing` or `completed`, answers `processing_error` as

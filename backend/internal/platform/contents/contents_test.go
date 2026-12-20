@@ -222,6 +222,20 @@ func TestRepositoryGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
 	}
 }
 
+func TestSaveInTxRejectsAMissingTransactionBeforeItQueries(t *testing.T) {
+	repository := &Repository{}
+
+	if err := repository.SaveInTx(context.Background(), nil, uuid.New(), uuid.New(), SaveParams{Extractor: "pdf"}); err == nil || errors.Is(err, ErrDocumentNotFound) {
+		t.Errorf("SaveInTx() without a transaction error = %v, want a missing transaction rejection", err)
+	}
+	if err := repository.SaveInTx(context.Background(), nil, uuid.Nil, uuid.New(), SaveParams{Extractor: "pdf"}); err == nil || !strings.Contains(err.Error(), "user id is required") {
+		t.Errorf("SaveInTx() without a user id error = %v, want the missing user id rejection", err)
+	}
+	if err := repository.SaveInTx(context.Background(), nil, uuid.New(), uuid.Nil, SaveParams{Extractor: "pdf"}); !errors.Is(err, ErrDocumentNotFound) {
+		t.Errorf("SaveInTx() without a document id error = %v, want contents.ErrDocumentNotFound", err)
+	}
+}
+
 func pageNumber(page int) *int {
 	return &page
 }

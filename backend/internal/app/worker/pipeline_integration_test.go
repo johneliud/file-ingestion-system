@@ -471,10 +471,11 @@ func (i *integration) documentStatus(t *testing.T) (upload, processing, deletion
 }
 
 type jobRow struct {
-	status     string
-	attempts   int
-	leaseToken *uuid.UUID
-	lastError  *string
+	status         string
+	attempts       int
+	leaseToken     *uuid.UUID
+	leaseExpiresAt *time.Time
+	lastError      *string
 }
 
 func (i *integration) storedJob(t *testing.T) jobRow {
@@ -482,8 +483,9 @@ func (i *integration) storedJob(t *testing.T) jobRow {
 
 	var row jobRow
 	if err := i.pool.QueryRow(context.Background(),
-		"SELECT status, attempts, lease_token, last_error FROM processing_jobs WHERE document_id = $1", i.documentID,
-	).Scan(&row.status, &row.attempts, &row.leaseToken, &row.lastError); err != nil {
+		"SELECT status, attempts, lease_token, lease_expires_at, last_error FROM processing_jobs WHERE document_id = $1",
+		i.documentID,
+	).Scan(&row.status, &row.attempts, &row.leaseToken, &row.leaseExpiresAt, &row.lastError); err != nil {
 		t.Fatalf("read the processing job of document %s error = %v", i.documentID, err)
 	}
 
@@ -918,8 +920,17 @@ func TestWorkerPassRejectsMalformedProviderOutputWithoutStoringASummary(t *testi
 			if errorMessage == nil || !strings.Contains(*errorMessage, summarizer.ErrInvalidOutput.Error()) {
 				t.Errorf("summarization run error message = %v, want the invalid output recorded", errorMessage)
 			}
-			if job := subject.storedJob(t); job.status != "queued" || job.attempts != 1 {
-				t.Errorf("job = (%q, %d), want queued after the first attempt", job.status, job.attempts)
+			job := subject.storedJob(t)
+			if job.status != "failed" || job.attempts != 1 {
+				t.Errorf("job = (%q, %d), want failed on the first attempt", job.status, job.attempts)
+			}
+			if job.leaseToken != nil || job.leaseExpiresAt != nil {
+				t.Errorf("job lease = (%v, %v), want it cleared", job.leaseToken, job.leaseExpiresAt)
+			}
+			if upload, processing, deletion, completedAt := subject.documentStatus(t); upload != "uploaded" ||
+				processing != "failed" || deletion != "active" || completedAt != nil {
+				t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, failed, active, NULL)",
+					upload, processing, deletion, completedAt)
 			}
 		})
 	}
@@ -1018,7 +1029,7 @@ func TestWorkerPassResumesTheRunAfterARetryableFailure(t *testing.T) {
 	}
 }
 
-func TestWorkerPassSettlesTheRunFailedOnAPermanentFailure(t *testing.T) {
+func TestWorkerPassSettlesAPermanentFailureOnTheFirstAttempt(t *testing.T) {
 	permanentCauses := []struct {
 		name    string
 		wrap    func(error) error
@@ -1056,53 +1067,59 @@ func TestWorkerPassSettlesTheRunFailedOnAPermanentFailure(t *testing.T) {
 			subject.provider.failAt = 1
 			subject.provider.err = testCase.wrap(errors.New("the provider refused the call"))
 
-			for attempt := 1; attempt <= integrationMaxAttempts; attempt++ {
-				subject.run(t)
+			subject.run(t)
 
-				stored := subject.storedSummary(t)
-				if stored == nil {
-					t.Fatalf("summary row on attempt %d = nil, want the prior summary kept", attempt)
-				}
-				if stored.provider != prior.provider || stored.model != prior.model {
-					t.Errorf("summary row on attempt %d = (%s, %s), want the prior summary (%s, %s) kept",
-						attempt, stored.provider, stored.model, prior.provider, prior.model)
-				}
-				if rows := countRows(t, subject.pool, "document_summaries", subject.documentID); rows != 1 {
-					t.Errorf("summary rows on attempt %d = %d, want the one prior row kept", attempt, rows)
-				}
-				if chunks := subject.storedChunkCount(t); chunks != testCase.chunks {
-					t.Errorf("stored chunks on attempt %d = %d, want %d kept", attempt, chunks, testCase.chunks)
-				}
-				if attempt < integrationMaxAttempts {
-					upload, processing, deletion, completedAt := subject.documentStatus(t)
-					if upload != "uploaded" || processing != "summarizing" || deletion != "active" {
-						t.Errorf("lifecycles on attempt %d = (%q, %q, %q), want (uploaded, summarizing, active)",
-							attempt, upload, processing, deletion)
-					}
-					if completedAt != nil {
-						t.Errorf("completed_at on attempt %d is set, want no completion without a stored summary", attempt)
-					}
-
-					subject.release(t)
-				}
+			stored := subject.storedSummary(t)
+			if stored == nil {
+				t.Fatal("summary row = nil, want the prior summary kept")
+			}
+			if stored.provider != prior.provider || stored.model != prior.model {
+				t.Errorf("summary row = (%s, %s), want the prior summary (%s, %s) kept",
+					stored.provider, stored.model, prior.provider, prior.model)
+			}
+			if rows := countRows(t, subject.pool, "document_summaries", subject.documentID); rows != 1 {
+				t.Errorf("summary rows = %d, want the one prior row kept", rows)
+			}
+			if chunks := subject.storedChunkCount(t); chunks != testCase.chunks {
+				t.Errorf("stored chunks = %d, want %d kept", chunks, testCase.chunks)
 			}
 
 			job := subject.storedJob(t)
 			if job.status != "failed" {
-				t.Errorf("job status = %q, want failed once the attempts ran out", job.status)
+				t.Errorf("job status = %q, want failed on the first attempt", job.status)
 			}
+			if job.attempts != 1 {
+				t.Errorf("job attempts = %d, want the consumed attempt left at 1", job.attempts)
+			}
+			if job.leaseToken != nil || job.leaseExpiresAt != nil {
+				t.Errorf("job lease = (%v, %v), want it cleared", job.leaseToken, job.leaseExpiresAt)
+			}
+			if job.lastError == nil || *job.lastError == "" {
+				t.Error("job last error is empty, want the permanent failure recorded")
+			}
+
 			upload, processing, deletion, completedAt := subject.documentStatus(t)
-			if upload != "uploaded" || deletion != "active" {
-				t.Errorf("lifecycles = (%q, %q), want (uploaded, active)", upload, deletion)
-			}
-			if processing != "failed" {
-				t.Errorf("processing status = %q, want failed once the attempts ran out", processing)
-			}
-			if completedAt != nil {
-				t.Error("completed_at is set, want a failed document left without a completion time")
+			if upload != "uploaded" || processing != "failed" || deletion != "active" || completedAt != nil {
+				t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, failed, active, NULL)",
+					upload, processing, deletion, completedAt)
 			}
 			if runs := countRows(t, subject.pool, "summarization_runs", subject.documentID); runs != testCase.runRows {
-				t.Errorf("summarization run rows = %d, want %d once the attempts settled", runs, testCase.runRows)
+				t.Errorf("summarization run rows = %d, want %d", runs, testCase.runRows)
+			}
+			if testCase.runRows > 0 {
+				status, runCompletedAt, errorMessage := subject.storedRun(t)
+				if status != "failed" {
+					t.Errorf("summarization run status = %q, want failed", status)
+				}
+				if runCompletedAt != nil {
+					t.Error("summarization run completed_at is set, want NULL for a failed run")
+				}
+				if errorMessage == nil || *errorMessage == "" {
+					t.Error("summarization run error message is empty, want the permanent cause recorded")
+				}
+			}
+			if _, err := subject.jobs.Claim(context.Background()); !errors.Is(err, jobs.ErrNoEligibleJob) {
+				t.Errorf("Claim() after the permanent failure error = %v, want jobs.ErrNoEligibleJob", err)
 			}
 		})
 	}
@@ -1122,8 +1139,23 @@ func TestWorkerPassSettlesTheRunOfTheFirstAttemptFailed(t *testing.T) {
 	if errorMessage == nil || !strings.Contains(*errorMessage, summarizer.ErrInvalidOutput.Error()) {
 		t.Errorf("summarization run error message = %v, want the permanent cause recorded", errorMessage)
 	}
-	if job := subject.storedJob(t); job.status != "queued" {
-		t.Errorf("job status = %q, want the attempt requeued while attempts remain", job.status)
+	job := subject.storedJob(t)
+	if job.status != "failed" {
+		t.Errorf("job status = %q, want failed on the first attempt", job.status)
+	}
+	if job.attempts != 1 {
+		t.Errorf("job attempts = %d, want the consumed attempt left at 1", job.attempts)
+	}
+	if job.leaseToken != nil || job.leaseExpiresAt != nil {
+		t.Errorf("job lease = (%v, %v), want it cleared", job.leaseToken, job.leaseExpiresAt)
+	}
+	if upload, processing, deletion, completedAt := subject.documentStatus(t); upload != "uploaded" ||
+		processing != "failed" || deletion != "active" || completedAt != nil {
+		t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, failed, active, NULL)",
+			upload, processing, deletion, completedAt)
+	}
+	if _, err := subject.jobs.Claim(context.Background()); !errors.Is(err, jobs.ErrNoEligibleJob) {
+		t.Errorf("Claim() after the permanent failure error = %v, want jobs.ErrNoEligibleJob", err)
 	}
 }
 
@@ -1256,21 +1288,93 @@ func TestWorkerPassCommitsNothingForAWorkerThatLostItsLease(t *testing.T) {
 	if summary := subject.storedSummary(t); summary != nil {
 		t.Errorf("summary row = %+v, want nothing committed for a stale worker", summary)
 	}
-	upload, processing, _, completedAt := subject.documentStatus(t)
-	if upload != "uploaded" {
-		t.Errorf("upload status = %q, want the upload lifecycle left uploaded", upload)
+	if chunks := subject.storedChunkCount(t); chunks != 0 {
+		t.Errorf("stored chunks = %d, want none for a stale worker", chunks)
 	}
-	if processing == "completed" {
-		t.Error("processing status = completed, want the stale worker to complete nothing")
+	if contents := countRows(t, subject.pool, "document_contents", subject.documentID); contents != 0 {
+		t.Errorf("document_contents rows = %d, want none for a stale worker", contents)
 	}
-	if completedAt != nil {
-		t.Error("completed_at is set, want the stale worker to stamp nothing")
+	upload, processing, deletion, completedAt := subject.documentStatus(t)
+	if upload != "uploaded" || processing != "pending" || deletion != "active" || completedAt != nil {
+		t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, pending, active, NULL)",
+			upload, processing, deletion, completedAt)
 	}
 	if stored := subject.storedJob(t); stored.status != "running" {
 		t.Errorf("job status = %q, want it left to the worker that holds the lease", stored.status)
 	}
-	if status, _, _ := subject.storedRun(t); status != "running" {
-		t.Errorf("summarization run status = %q, want running", status)
+	if runs := countRows(t, subject.pool, "summarization_runs", subject.documentID); runs != 0 {
+		t.Errorf("summarization run rows = %d, want none for a stale worker", runs)
+	}
+	if calls := subject.provider.recordedCalls(); calls != 0 {
+		t.Errorf("provider calls = %d, want no summarization for a stale worker", calls)
+	}
+}
+
+func TestWorkerPassWritesNothingWhenTheLeaseMovesAfterExtraction(t *testing.T) {
+	var subject *integration
+	hook := &hookExtractionEngine{
+		base: &fakeEngine{result: extractionResult()},
+		afterExtract: func() {
+			subject.moveTheLeaseOn(t)
+		},
+	}
+	subject = newIntegrationWith(t, hook, []byte(testStoredDocument), testLimits())
+
+	subject.run(t)
+
+	if chunks := subject.storedChunkCount(t); chunks != 0 {
+		t.Errorf("stored chunks = %d, want none for a worker whose lease moved on", chunks)
+	}
+	if contents := countRows(t, subject.pool, "document_contents", subject.documentID); contents != 0 {
+		t.Errorf("document_contents rows = %d, want none for a worker whose lease moved on", contents)
+	}
+	if summaries := countRows(t, subject.pool, "document_summaries", subject.documentID); summaries != 0 {
+		t.Errorf("summary rows = %d, want none for a worker whose lease moved on", summaries)
+	}
+	upload, processing, deletion, completedAt := subject.documentStatus(t)
+	if upload != "uploaded" || processing != "extracting" || deletion != "active" || completedAt != nil {
+		t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, extracting, active, NULL) left unpersisted",
+			upload, processing, deletion, completedAt)
+	}
+	if calls := subject.provider.recordedCalls(); calls != 0 {
+		t.Errorf("provider calls = %d, want no summarization for a worker whose lease moved on", calls)
+	}
+	if stored := subject.storedJob(t); stored.status != "running" {
+		t.Errorf("job status = %q, want it left to the worker that holds the lease", stored.status)
+	}
+}
+
+func TestWorkerPassWritesNothingWhenTheDocumentEntersDeletionDuringExtraction(t *testing.T) {
+	var subject *integration
+	hook := &hookExtractionEngine{
+		base: &fakeEngine{result: extractionResult()},
+		afterExtract: func() {
+			subject.markDeleting(t)
+		},
+	}
+	subject = newIntegrationWith(t, hook, []byte(testStoredDocument), testLimits())
+
+	subject.run(t)
+
+	if chunks := subject.storedChunkCount(t); chunks != 0 {
+		t.Errorf("stored chunks = %d, want none for a document marked deleting during extraction", chunks)
+	}
+	if contents := countRows(t, subject.pool, "document_contents", subject.documentID); contents != 0 {
+		t.Errorf("document_contents rows = %d, want none for a document marked deleting during extraction", contents)
+	}
+	if summaries := countRows(t, subject.pool, "document_summaries", subject.documentID); summaries != 0 {
+		t.Errorf("summary rows = %d, want none for a document marked deleting during extraction", summaries)
+	}
+	upload, processing, deletion, completedAt := subject.documentStatus(t)
+	if upload != "uploaded" || processing != "extracting" || deletion != "deleting" || completedAt != nil {
+		t.Errorf("lifecycles = (%q, %q, %q, %v), want (uploaded, extracting, deleting, NULL) left unpersisted",
+			upload, processing, deletion, completedAt)
+	}
+	if calls := subject.provider.recordedCalls(); calls != 0 {
+		t.Errorf("provider calls = %d, want no summarization for a document marked deleting during extraction", calls)
+	}
+	if stored := subject.storedJob(t); stored.status != "running" {
+		t.Errorf("job status = %q, want it left to the recovery pass", stored.status)
 	}
 }
 
@@ -1283,6 +1387,9 @@ func TestWorkerPassLeavesADocumentUnderDeletionUnprocessed(t *testing.T) {
 
 	if chunks := subject.storedChunkCount(t); chunks != 0 {
 		t.Errorf("stored chunks = %d, want no extraction content stored for a document under deletion", chunks)
+	}
+	if contents := countRows(t, subject.pool, "document_contents", subject.documentID); contents != 0 {
+		t.Errorf("document_contents rows = %d, want no extraction result stored for a document under deletion", contents)
 	}
 	if summaries := countRows(t, subject.pool, "document_summaries", subject.documentID); summaries != 0 {
 		t.Errorf("summary rows = %d, want none for a document under deletion", summaries)
@@ -1323,6 +1430,25 @@ func seedPriorSummary(t *testing.T, subject *integration) summaryRow {
 	}
 
 	return prior
+}
+
+type hookExtractionEngine struct {
+	base         extractionEngine
+	afterExtract func()
+}
+
+func (e *hookExtractionEngine) Extract(ctx context.Context, extension string, reader io.ReaderAt, size int64,
+	limits extraction.Limits,
+) (extraction.Result, error) {
+	result, err := e.base.Extract(ctx, extension, reader, size, limits)
+	if err != nil {
+		return extraction.Result{}, err
+	}
+	if e.afterExtract != nil {
+		e.afterExtract()
+	}
+
+	return result, nil
 }
 
 func permanentCause(sentinels ...error) func(error) error {

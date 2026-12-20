@@ -154,6 +154,106 @@ func TestSaveReplacesThePreviousResultOnARetry(t *testing.T) {
 	assertStoredResultChunks(t, result.Chunks, want)
 }
 
+func TestSaveInTxReplacesTheResultInsideTheCallerTransaction(t *testing.T) {
+	pool := newContentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "save-in-tx@example.com")
+	documentID := seedDocument(t, pool, userID, "save-in-tx.pdf")
+	ctx := context.Background()
+
+	if err := repository.Save(ctx, userID, documentID, SaveParams{
+		Extractor: "pdf",
+		Chunks: []ExtractedChunk{
+			{PageNumber: pageNumber(1), Text: "alpha"},
+			{PageNumber: pageNumber(2), Text: "beta"},
+			{PageNumber: pageNumber(3), Text: "gamma"},
+		},
+	}); err != nil {
+		t.Fatalf("Save() first error = %v", err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin() error = %v", err)
+	}
+	if err := repository.SaveInTx(ctx, tx, userID, documentID, SaveParams{
+		Extractor: "txt",
+		Chunks:    []ExtractedChunk{{Text: "replacement"}},
+	}); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("SaveInTx() error = %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit() error = %v", err)
+	}
+
+	result, err := repository.Read(ctx, userID, documentID)
+	if err != nil {
+		t.Fatalf("Read() after the committed SaveInTx() error = %v", err)
+	}
+	if result.Extractor != "txt" || result.PageCount != 1 || result.ChunkCount != 1 || result.CharacterCount != 11 {
+		t.Errorf("Read() result = (%q, %d, %d, %d), want (txt, 1, 1, 11)",
+			result.Extractor, result.PageCount, result.ChunkCount, result.CharacterCount)
+	}
+	want := []Chunk{{Index: 1, PageNumber: nil, Text: "replacement", CharacterCount: 11}}
+	assertStoredResultChunks(t, result.Chunks, want)
+	if got := chunkIndexes(t, pool, documentID); !equalInts(got, []int{1}) {
+		t.Errorf("stored chunk indexes = %v, want [1]", got)
+	}
+}
+
+func TestSaveInTxRollsBackWithTheOuterTransaction(t *testing.T) {
+	pool := newContentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "save-in-tx-rollback@example.com")
+	documentID := seedDocument(t, pool, userID, "save-in-tx-rollback.pdf")
+	ctx := context.Background()
+
+	if err := repository.Save(ctx, userID, documentID, SaveParams{
+		Extractor: "pdf",
+		Chunks: []ExtractedChunk{
+			{PageNumber: pageNumber(1), Text: "alpha"},
+			{PageNumber: pageNumber(2), Text: "beta"},
+			{PageNumber: pageNumber(3), Text: "gamma"},
+		},
+	}); err != nil {
+		t.Fatalf("Save() first error = %v", err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin() error = %v", err)
+	}
+	if err := repository.SaveInTx(ctx, tx, userID, documentID, SaveParams{
+		Extractor: "txt",
+		Chunks:    []ExtractedChunk{{Text: "replacement"}},
+	}); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("SaveInTx() error = %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback() error = %v", err)
+	}
+
+	result, err := repository.Read(ctx, userID, documentID)
+	if err != nil {
+		t.Fatalf("Read() after the rolled back SaveInTx() error = %v", err)
+	}
+	if result.Extractor != "pdf" || result.PageCount != 3 || result.ChunkCount != 3 || result.CharacterCount != 14 {
+		t.Errorf("Read() result = (%q, %d, %d, %d), want the previous (pdf, 3, 3, 14)",
+			result.Extractor, result.PageCount, result.ChunkCount, result.CharacterCount)
+	}
+	want := []Chunk{
+		{Index: 1, PageNumber: pageNumber(1), Text: "alpha", CharacterCount: 5},
+		{Index: 2, PageNumber: pageNumber(2), Text: "beta", CharacterCount: 4},
+		{Index: 3, PageNumber: pageNumber(3), Text: "gamma", CharacterCount: 5},
+	}
+	assertStoredResultChunks(t, result.Chunks, want)
+	if got := chunkIndexes(t, pool, documentID); !equalInts(got, []int{1, 2, 3}) {
+		t.Errorf("stored chunk indexes = %v, want [1 2 3]", got)
+	}
+}
+
 func TestSaveRollsBackWhenTheTransactionFails(t *testing.T) {
 	pool := newContentTestPool(t)
 	repository := newTestRepository(t, pool)
