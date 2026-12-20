@@ -1000,6 +1000,15 @@ func failProcessingStatus(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID
 	setProcessingStatus(t, pool, documentID, "failed")
 }
 
+func markDeleting(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) {
+	t.Helper()
+
+	if _, err := pool.Exec(context.Background(),
+		"UPDATE documents SET deletion_status = 'deleting', updated_at = now() WHERE id = $1", documentID); err != nil {
+		t.Fatalf("markDeleting() error = %v", err)
+	}
+}
+
 func newTestRepository(t *testing.T, pool *pgxpool.Pool) *Repository {
 	t.Helper()
 
