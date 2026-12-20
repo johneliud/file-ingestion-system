@@ -43,7 +43,7 @@ cp .env.example .env
 | `API_READ_HEADER_TIMEOUT`   | API            | `5s`                    | Positive Go duration.                                                   |
 | `API_IDLE_TIMEOUT`          | API            | `2m`                    | Positive Go duration.                                                   |
 | `API_SHUTDOWN_TIMEOUT`      | API            | `30s`                   | Positive Go duration.                                                   |
-| `WORKER_CONCURRENCY`        | Worker         | `1`                     | Integer greater than zero.                                              |
+| `WORKER_CONCURRENCY`        | Worker         | `2`                     | Integer greater than zero.                                              |
 | `OPENROUTER_API_KEY`        | Worker         | -                       | Required. OpenRouter API key; a secret that never reaches logs.         |
 | `OPENROUTER_MODEL`          | Worker         | -                       | Required. Model name the summarization provider is called with.          |
 | `OPENROUTER_BASE_URL`       | Worker         | `https://openrouter.ai/api/v1` | Absolute `http`/`https` URL with a host.                     |
@@ -55,11 +55,11 @@ cp .env.example .env
 | `EXTRACTION_MAX_PAGES`      | Worker         | `1000`                  | Integer greater than zero; most pages the extractor reads.              |
 | `JOB_MAX_ATTEMPTS`          | API and worker | `3`                     | Integer greater than zero; attempts one job may consume, written onto every job the API enqueues. |
 | `JOB_LEASE_DURATION`        | API and worker | `2m`                    | Positive Go duration; how long a claimed job stays leased.              |
-| `JOB_LEASE_RENEWAL_INTERVAL`| API and worker | `30s`                   | Positive Go duration; how often a worker renews the lease of the job it is running.|
+| `JOB_LEASE_RENEWAL_INTERVAL`| API and worker | `30s`                   | Positive Go duration shorter than `JOB_LEASE_DURATION`; how often a worker renews the lease of the job it is running.|
 | `JOB_FIRST_RETRY_DELAY`     | API and worker | `30s`                   | Positive Go duration; wait after the first failed attempt.              |
 | `JOB_SECOND_RETRY_DELAY`    | API and worker | `2m`                    | Positive Go duration; wait after every later failed attempt.            |
-| `JOB_RECOVERY_INTERVAL`     | API and worker | `30s`                   | Positive Go duration; configured cadence of the recovery scan, which itself arrives with a later milestone. |
-| `JOB_RECOVERY_BATCH_SIZE`   | API and worker | `50`                    | Integer greater than zero; configured batch of the recovery scan.       |
+| `JOB_RECOVERY_INTERVAL`     | API and worker | `30s`                   | Positive Go duration; cadence of the worker recovery scans for expired job leases and stale uploads. |
+| `JOB_RECOVERY_BATCH_SIZE`   | API and worker | `50`                    | Integer greater than zero; batch limit of each recovery scan.           |
 | `LOG_LEVEL`                 | API and worker | `INFO`                  | One of `DEBUG`, `INFO`, `WARN`, `ERROR`.                                |
 | `LOG_FORMAT`                | API and worker | `text`                  | One of `text` or `json`.                                                |
 
@@ -233,6 +233,14 @@ specification:
 - `FailPermanently` records a failure retrying cannot resolve and immediately
   marks the job and its active document `failed`, clears the lease and leaves
   the consumed attempt count unchanged, so no further attempt is scheduled.
+- `RecoverExpired` claims up to `JOB_RECOVERY_BATCH_SIZE` expired running jobs
+  whose document is `active` with `FOR UPDATE OF j SKIP LOCKED`, ordered by
+  lease expiration. A job with attempts remaining is requeued with the retry
+  delay of the consumed attempt and its document keeps its non-terminal
+  processing stage; an exhausted job is marked `failed` with its active
+  document's `processing_status` set to `failed`. Every recovered job has its
+  lease token and expiration cleared, and a document under deletion and a job
+  held by another worker are skipped.
 - `Enqueue` records the job of a document with `ON CONFLICT (document_id) DO
   NOTHING`, so a retried completion cannot enqueue twice; it runs inside the
   transaction of the guarded upload transition, through the `CompleteUpload`
@@ -244,9 +252,8 @@ specification:
 
 The upload flow enqueues one processing job for every accepted upload.
 
-The expired-lease recovery scan, deletion endpoints and cleanup-job execution
-for documents marked for deletion by retention enforcement are not implemented
-here; they belong to M7.
+Deletion endpoints and cleanup-job execution for documents marked for deletion
+by retention enforcement are not implemented here; they belong to M7.
 
 ## Extraction content repository
 
@@ -281,10 +288,20 @@ Summaries are stored in `document_summaries` and are not stored here.
 the processing pipeline over them until the process is asked to stop:
 
 - `Run` starts `WORKER_CONCURRENCY` goroutines, each claiming and running jobs
-  in a loop. An empty queue makes a goroutine pause for a bounded interval
-  rather than spin on the database, because `LISTEN/NOTIFY` is not wired yet and
-  the jobs table stays the source of truth. A cancellation stops the claims, and
-  the pass then waits for the jobs in flight to settle before closing the pool.
+  in a loop, and separate recovery goroutines. An empty queue makes a claiming
+  goroutine pause for a bounded interval rather than spin on the database,
+  because `LISTEN/NOTIFY` is not wired yet and the jobs table stays the source
+  of truth. A cancellation stops the claims and both recovery loops, and the
+  pass then waits for the jobs in flight and the recovery passes to settle
+  before closing the pool.
+- The recovery goroutines run immediately and then every
+  `JOB_RECOVERY_INTERVAL`, without blocking the claiming loops. One calls
+  `jobs.Repository.RecoverExpired` with `JOB_RECOVERY_BATCH_SIZE`; the other
+  calls `documents.Repository.RecoverStaleUploads` with
+  `STORAGE_UPLOAD_STALE_AFTER` and the same batch size, confirming stored
+  objects through the storage adapter and removing objects still present.
+  Recovery logs carry counts and job or document identifiers only, never
+  document content, storage keys or credentials.
 - `RunOnce` is the same one claim and one pipeline: it reports
   `jobs.ErrNoEligibleJob` when the queue holds nothing, which is the seam the
   integration tests drive one pass with.
