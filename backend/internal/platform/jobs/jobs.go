@@ -179,6 +179,15 @@ func (r *Repository) CompleteInTx(ctx context.Context, tx pgx.Tx, documentID, le
 
 // Fail records a failed attempt under the lease that claimed the job: it requeues the job while attempts remain and, once they are exhausted, marks the job and its document failed, always clearing the lease; a caller without the current lease token changes nothing.
 func (r *Repository) Fail(ctx context.Context, documentID, leaseToken uuid.UUID, cause error) (bool, error) {
+	return r.settleFailure(ctx, documentID, leaseToken, cause, false)
+}
+
+// FailPermanently records an attempt retrying cannot resolve under the lease that claimed the job: it marks the job and its document failed immediately without consuming the remaining attempts and clears the lease; a caller without the current lease token changes nothing.
+func (r *Repository) FailPermanently(ctx context.Context, documentID, leaseToken uuid.UUID, cause error) (bool, error) {
+	return r.settleFailure(ctx, documentID, leaseToken, cause, true)
+}
+
+func (r *Repository) settleFailure(ctx context.Context, documentID, leaseToken uuid.UUID, cause error, permanent bool) (bool, error) {
 	if err := validateLease(documentID, leaseToken); err != nil {
 		return false, err
 	}
@@ -201,8 +210,8 @@ func (r *Repository) Fail(ctx context.Context, documentID, leaseToken uuid.UUID,
 		}
 		applied = true
 
-		if attempts >= maxAttempts {
-			return r.exhaustAttempts(ctx, tx, documentID, cause)
+		if permanent || attempts >= maxAttempts {
+			return r.failJob(ctx, tx, documentID, cause)
 		}
 
 		return r.requeueJob(ctx, tx, documentID, cause, attempts)
@@ -226,7 +235,7 @@ func (r *Repository) requeueJob(ctx context.Context, tx pgx.Tx, documentID uuid.
 	return nil
 }
 
-func (r *Repository) exhaustAttempts(ctx context.Context, tx pgx.Tx, documentID uuid.UUID, cause error) error {
+func (r *Repository) failJob(ctx context.Context, tx pgx.Tx, documentID uuid.UUID, cause error) error {
 	const jobQuery = `UPDATE processing_jobs
 	   SET status = 'failed', last_error = $2, lease_token = NULL, lease_expires_at = NULL, updated_at = now()
 	 WHERE document_id = $1 AND status = 'running'`
