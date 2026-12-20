@@ -376,6 +376,28 @@ func TestLoadJobsConfig(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("rejects a lease renewal interval not shorter than the lease duration", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			leaseDuration string
+			leaseRenewal  string
+		}{
+			{name: "equal intervals", leaseDuration: "1m", leaseRenewal: "1m"},
+			{name: "renewal longer than lease", leaseDuration: "30s", leaseRenewal: "1m"},
+		}
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				setRequiredEnvironment(t, "test")
+				t.Setenv(jobLeaseDurationVariable, tt.leaseDuration)
+				t.Setenv(jobLeaseRenewalIntervalVariable, tt.leaseRenewal)
+
+				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, "JOB_LEASE_RENEWAL_INTERVAL must be shorter than JOB_LEASE_DURATION")
+			})
+		}
+	})
 }
 
 func TestLoadWorker(t *testing.T) {
@@ -402,8 +424,8 @@ func TestLoadWorker(t *testing.T) {
 		if err != nil {
 			t.Fatalf("loadWorker() error = %v", err)
 		}
-		if got.Concurrency != defaultWorkerConcurrency {
-			t.Errorf("Concurrency = %d, want %d", got.Concurrency, defaultWorkerConcurrency)
+		if got.Concurrency != 2 {
+			t.Errorf("Concurrency = %d, want %d", got.Concurrency, 2)
 		}
 	})
 
