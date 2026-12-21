@@ -365,4 +365,111 @@ describe('DocumentsService', () => {
 
     expect(service.documents()).toEqual([DOCUMENT]);
   });
+
+  it('requests deletion with the API version, CSRF token, and credentials and accepts 202', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.deleteDocument(DOCUMENT.id));
+
+    const request = httpMock.expectOne(`/documents/${DOCUMENT.id}`);
+    expect(request.request.method).toBe('DELETE');
+    expect(request.request.headers.get('API-Version')).toBe('1');
+    expect(request.request.headers.get('X-CSRF-Token')).toBe(TOKEN);
+    expect(request.request.withCredentials).toBe(true);
+    request.flush(null, { status: 202, statusText: 'Accepted' });
+
+    await expect(result).resolves.toBeUndefined();
+  });
+
+  it('refreshes a rejected CSRF token and retries deletion once', async () => {
+    await establishSession(STALE_TOKEN);
+    const result = firstValueFrom(service.deleteDocument(DOCUMENT.id));
+
+    const rejected = httpMock.expectOne(`/documents/${DOCUMENT.id}`);
+    expect(rejected.request.method).toBe('DELETE');
+    expect(rejected.request.headers.get('X-CSRF-Token')).toBe(STALE_TOKEN);
+    rejected.flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: FRESH_TOKEN });
+    const retried = httpMock.expectOne(`/documents/${DOCUMENT.id}`);
+    expect(retried.request.method).toBe('DELETE');
+    expect(retried.request.headers.get('X-CSRF-Token')).toBe(FRESH_TOKEN);
+    retried.flush(null, { status: 202, statusText: 'Accepted' });
+
+    await expect(result).resolves.toBeUndefined();
+    httpMock.expectNone('/auth/csrf');
+  });
+
+  it('maps a second deletion 403 to a forbidden error without another retry', async () => {
+    await establishSession(STALE_TOKEN);
+    const result = firstValueFrom(service.deleteDocument(DOCUMENT.id));
+
+    httpMock
+      .expectOne(`/documents/${DOCUMENT.id}`)
+      .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: FRESH_TOKEN });
+    httpMock
+      .expectOne(`/documents/${DOCUMENT.id}`)
+      .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+
+    await expect(result).rejects.toEqual({
+      kind: 'forbidden',
+      message: DOCUMENT_MESSAGES.forbidden,
+    });
+    httpMock.expectNone('/auth/csrf');
+  });
+
+  it.each([
+    [404, 'not-found', DOCUMENT_MESSAGES.notFound],
+    [409, 'request', DOCUMENT_MESSAGES.deleteUploadInProgress],
+    [500, 'server', DOCUMENT_MESSAGES.server],
+  ] as const)('maps deletion HTTP %i to a safe error', async (status, kind, message) => {
+    await establishSession();
+    const result = firstValueFrom(service.deleteDocument(DOCUMENT.id));
+
+    httpMock
+      .expectOne(`/documents/${DOCUMENT.id}`)
+      .flush({ error: 'internal detail that must not surface' }, { status, statusText: '' });
+
+    await expect(result).rejects.toEqual({ kind, message });
+  });
+
+  it('treats an unexpected 2xx status on deletion as a contract error', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.deleteDocument(DOCUMENT.id));
+
+    httpMock
+      .expectOne(`/documents/${DOCUMENT.id}`)
+      .flush(null, { status: 204, statusText: 'No Content' });
+
+    await expect(result).rejects.toEqual({
+      kind: 'contract',
+      message: DOCUMENT_MESSAGES.unreadableResponse,
+    });
+  });
+
+  it('maps a deletion network failure to a connection message', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.deleteDocument(DOCUMENT.id));
+
+    httpMock.expectOne(`/documents/${DOCUMENT.id}`).error(new ProgressEvent('network'));
+
+    await expect(result).rejects.toEqual({
+      kind: 'network',
+      message: DOCUMENT_MESSAGES.network,
+    });
+  });
+
+  it('expires the session on a deletion 401 instead of returning a generic failure', async () => {
+    await establishSession();
+    const result = firstValueFrom(service.deleteDocument(DOCUMENT.id));
+
+    httpMock.expectOne(`/documents/${DOCUMENT.id}`).flush({}, { status: 401, statusText: '' });
+    httpMock.expectOne('/auth/users/me').flush({}, { status: 401, statusText: '' });
+
+    await expect(result).rejects.toEqual({
+      kind: 'session-expired',
+      message: 'Your session has expired. Please sign in again.',
+    });
+    expect(auth.currentUser()).toBeNull();
+  });
 });
