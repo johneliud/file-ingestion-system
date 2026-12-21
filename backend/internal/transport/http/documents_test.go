@@ -20,9 +20,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summaries"
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
@@ -668,6 +671,155 @@ func TestReadDocumentAnswersTheOwnerOnly(t *testing.T) {
 	}
 }
 
+func TestDeleteDocumentRequestsDeletionForEligibleOwnedDocuments(t *testing.T) {
+	completedAt := time.Now().UTC().Add(-time.Hour)
+
+	tests := []struct {
+		name             string
+		uploadStatus     string
+		processingStatus string
+		completedAt      *time.Time
+	}{
+		{
+			name:             "an uploaded completed document",
+			uploadStatus:     "uploaded",
+			processingStatus: "completed",
+			completedAt:      &completedAt,
+		},
+		{
+			name:             "a failed upload",
+			uploadStatus:     "failed",
+			processingStatus: "pending",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine, repository, _, _ := newUploadTestEngine(t)
+			seeded := seedDocument(t, repository, documents.Document{
+				OriginalFilename: "report.pdf",
+				FileExtension:    "pdf",
+				UploadStatus:     test.uploadStatus,
+				ProcessingStatus: test.processingStatus,
+				CompletedAt:      test.completedAt,
+			})
+
+			recorder := serveDocumentDeleteAs(t, engine, uploadTestUser.String(), seeded.ID.String())
+			if recorder.Code != http.StatusAccepted {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusAccepted, recorder.Body.String())
+			}
+			if body := recorder.Body.String(); body != "" {
+				t.Errorf("body = %q, want no content", body)
+			}
+
+			stored := repository.documents[seeded.ID]
+			if stored.DeletionStatus != "deleting" {
+				t.Errorf("deletion status = %q, want deleting", stored.DeletionStatus)
+			}
+			if stored.UploadStatus != test.uploadStatus {
+				t.Errorf("upload status = %q, want it left %q", stored.UploadStatus, test.uploadStatus)
+			}
+			if stored.ProcessingStatus != test.processingStatus {
+				t.Errorf("processing status = %q, want it left %q", stored.ProcessingStatus, test.processingStatus)
+			}
+			if test.completedAt != nil && (stored.CompletedAt == nil || !stored.CompletedAt.Equal(*test.completedAt)) {
+				t.Errorf("completed_at = %v, want it left %v", stored.CompletedAt, *test.completedAt)
+			}
+
+			repeated := serveDocumentDeleteAs(t, engine, uploadTestUser.String(), seeded.ID.String())
+			if repeated.Code != http.StatusAccepted {
+				t.Fatalf("repeated status = %d, want %d, body = %s", repeated.Code, http.StatusAccepted, repeated.Body.String())
+			}
+			if repeated.Body.String() != "" {
+				t.Errorf("repeated body = %q, want no content", repeated.Body.String())
+			}
+
+			read := serveSeedDocumentRead(t, engine, seeded.ID.String())
+			if read.Code != http.StatusOK {
+				t.Fatalf("read status = %d, want %d, body = %s", read.Code, http.StatusOK, read.Body.String())
+			}
+			var view documentView
+			decodeRegistrationResponse(t, strings.NewReader(read.Body.String()), &view)
+			if view.DeletionStatus != "deleting" || view.UploadStatus != test.uploadStatus || view.ProcessingStatus != test.processingStatus {
+				t.Errorf("read lifecycles = (%q, %q, %q), want (deleting, %q, %q)",
+					view.DeletionStatus, view.UploadStatus, view.ProcessingStatus, test.uploadStatus, test.processingStatus)
+			}
+
+			listed := serveDocumentListAs(t, engine, uploadTestUser.String())
+			if listed.Code != http.StatusOK {
+				t.Fatalf("list status = %d, want %d, body = %s", listed.Code, http.StatusOK, listed.Body.String())
+			}
+			if got, want := listed.Body.String(), `{"documents":[]}`; got != want {
+				t.Errorf("list body = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestDeleteDocumentAnswersUnknownAndOtherUsersDocumentsNotFound(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+	otherDocument := seedDocument(t, repository, documents.Document{
+		UserID:           uuid.New(),
+		OriginalFilename: "other.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "pending",
+	})
+
+	cases := []struct {
+		name       string
+		documentID string
+	}{
+		{name: "another user's document", documentID: otherDocument.ID.String()},
+		{name: "an unknown document", documentID: uuid.NewString()},
+		{name: "an id that is not a uuid", documentID: "not-a-uuid"},
+		{name: "the nil uuid", documentID: uuid.Nil.String()},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := serveDocumentDeleteAs(t, engine, uploadTestUser.String(), test.documentID)
+			if recorder.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusNotFound, recorder.Body.String())
+			}
+			if got, want := recorder.Body.String(), `{"error":"document not found"}`; got != want {
+				t.Errorf("body = %s, want %s", got, want)
+			}
+		})
+	}
+
+	if otherDocument.DeletionStatus != "active" {
+		t.Errorf("another user's document deletion status = %q, want it left active", otherDocument.DeletionStatus)
+	}
+}
+
+func TestDeleteDocumentRejectsAnUploadingDocument(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+	seeded := seedDocument(t, repository, documents.Document{
+		OriginalFilename: "uploading.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "uploading",
+		ProcessingStatus: "pending",
+	})
+
+	recorder := serveDocumentDeleteAs(t, engine, uploadTestUser.String(), seeded.ID.String())
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+	}
+	if got, want := recorder.Body.String(), `{"error":"document upload is still in progress"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+
+	stored := repository.documents[seeded.ID]
+	if stored.UploadStatus != "uploading" || stored.ProcessingStatus != "pending" || stored.DeletionStatus != "active" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (uploading, pending, active)",
+			stored.UploadStatus, stored.ProcessingStatus, stored.DeletionStatus)
+	}
+	if len(repository.documents) != 1 {
+		t.Errorf("document rows = %d, want 1", len(repository.documents))
+	}
+}
+
 func TestListDocumentsReturnsOnlyActiveDocumentsOrderedNewestFirst(t *testing.T) {
 	engine, repository, _, _ := newUploadTestEngine(t)
 
@@ -1159,6 +1311,7 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 	engine.POST("/documents", handlers.create)
 	engine.GET("/documents", handlers.list)
 	engine.GET("/documents/:id", handlers.read)
+	engine.DELETE("/documents/:id", handlers.requestDeletion)
 	engine.GET("/documents/:id/summary", handlers.readSummary)
 	engine.GET("/documents/:id/summary/download", handlers.downloadSummary)
 
@@ -1291,6 +1444,18 @@ func serveDocumentListAs(t *testing.T, engine *gin.Engine, userID string) *httpt
 	return recorder
 }
 
+func serveDocumentDeleteAs(t *testing.T, engine *gin.Engine, userID, documentID string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/documents/"+documentID, nil)
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
+	request.Header.Set("X-Test-User", userID)
+	engine.ServeHTTP(recorder, request)
+
+	return recorder
+}
+
 func pdfUpload() []byte {
 	return []byte("%PDF-1.7\n" +
 		"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
@@ -1315,6 +1480,371 @@ func pdfUploadOfSize(t *testing.T, total int) []byte {
 
 func invalidPDFUpload() []byte {
 	return []byte("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n")
+}
+
+func TestDeleteDocumentRouteRequiresAuthenticationVersionAndCSRF(t *testing.T) {
+	engine, pool, repository := newDocumentDeletionTestEngine(t)
+	userIDText, cookie := registerAndLogin(t, engine, "delete.route@example.com")
+	userID, err := uuid.Parse(userIDText)
+	if err != nil {
+		t.Fatalf("parse user id error = %v", err)
+	}
+	document := seedUploadedDocument(t, repository, userID, "report.pdf")
+	token := csrfToken(t, engine, cookie)
+
+	tests := []struct {
+		name    string
+		cookie  *http.Cookie
+		version string
+		token   string
+		want    int
+		body    string
+	}{
+		{
+			name:    "no session",
+			version: supportedAPIVersion,
+			want:    http.StatusUnauthorized,
+			body:    `{"error":"authentication required"}`,
+		},
+		{
+			name:   "missing API version",
+			cookie: cookie,
+			token:  token,
+			want:   http.StatusBadRequest,
+			body:   `{"error":"missing API version header"}`,
+		},
+		{
+			name:    "unsupported API version",
+			cookie:  cookie,
+			version: "2",
+			token:   token,
+			want:    http.StatusNotAcceptable,
+			body:    `{"error":"unsupported API version"}`,
+		},
+		{
+			name:    "missing CSRF token",
+			cookie:  cookie,
+			version: supportedAPIVersion,
+			want:    http.StatusForbidden,
+			body:    `{"error":"request rejected"}`,
+		},
+		{
+			name:    "invalid CSRF token",
+			cookie:  cookie,
+			version: supportedAPIVersion,
+			token:   "not-the-issued-token",
+			want:    http.StatusForbidden,
+			body:    `{"error":"request rejected"}`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := serveDocumentDeleteWithSession(t, engine, test.cookie, document.ID.String(), test.version, test.token)
+			if recorder.Code != test.want {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, test.want, recorder.Body.String())
+			}
+			if got := recorder.Body.String(); got != test.body {
+				t.Errorf("body = %s, want %s", got, test.body)
+			}
+		})
+	}
+
+	stored, err := repository.GetByID(context.Background(), userID, document.ID)
+	if err != nil {
+		t.Fatalf("GetByID() after rejected requests error = %v", err)
+	}
+	if stored.DeletionStatus != "active" {
+		t.Errorf("deletion status = %q, want active after rejected requests", stored.DeletionStatus)
+	}
+	if keys := cleanupJobKeys(t, pool, document.ID); len(keys) != 0 {
+		t.Errorf("cleanup jobs = %v, want none after rejected requests", keys)
+	}
+
+	accepted := serveDocumentDeleteWithSession(t, engine, cookie, document.ID.String(), supportedAPIVersion, token)
+	if accepted.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d, body = %s", accepted.Code, http.StatusAccepted, accepted.Body.String())
+	}
+	if accepted.Body.String() != "" {
+		t.Errorf("body = %q, want no content", accepted.Body.String())
+	}
+
+	stored, err = repository.GetByID(context.Background(), userID, document.ID)
+	if err != nil {
+		t.Fatalf("GetByID() after accepted deletion error = %v", err)
+	}
+	if stored.DeletionStatus != "deleting" {
+		t.Errorf("deletion status = %q, want deleting", stored.DeletionStatus)
+	}
+	if stored.UploadStatus != "uploaded" || stored.ProcessingStatus != "pending" {
+		t.Errorf("stored lifecycles = (%q, %q), want (uploaded, pending)", stored.UploadStatus, stored.ProcessingStatus)
+	}
+	keys := cleanupJobKeys(t, pool, document.ID)
+	if len(keys) != 1 || keys[0] != document.StorageKey {
+		t.Errorf("cleanup job keys = %v, want [%q]", keys, document.StorageKey)
+	}
+
+	repeated := serveDocumentDeleteWithSession(t, engine, cookie, document.ID.String(), supportedAPIVersion, token)
+	if repeated.Code != http.StatusAccepted {
+		t.Fatalf("repeated status = %d, want %d, body = %s", repeated.Code, http.StatusAccepted, repeated.Body.String())
+	}
+	if keys := cleanupJobKeys(t, pool, document.ID); len(keys) != 1 {
+		t.Errorf("cleanup job keys = %v after repeat, want exactly one", keys)
+	}
+
+	read := serveDocumentReadWithSession(engine, cookie, document.ID.String())
+	if read.Code != http.StatusOK {
+		t.Fatalf("read status = %d, want %d, body = %s", read.Code, http.StatusOK, read.Body.String())
+	}
+	var view documentView
+	decodeRegistrationResponse(t, strings.NewReader(read.Body.String()), &view)
+	if view.DeletionStatus != "deleting" || view.UploadStatus != "uploaded" || view.ProcessingStatus != "pending" {
+		t.Errorf("read lifecycles = (%q, %q, %q), want (deleting, uploaded, pending)",
+			view.DeletionStatus, view.UploadStatus, view.ProcessingStatus)
+	}
+
+	listed := serveDocumentListWithSession(engine, cookie, supportedAPIVersion)
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want %d, body = %s", listed.Code, http.StatusOK, listed.Body.String())
+	}
+	if got, want := listed.Body.String(), `{"documents":[]}`; got != want {
+		t.Errorf("list body = %s, want %s", got, want)
+	}
+}
+
+func TestDeleteDocumentRouteScopesOwnershipAndKeepsStatuses(t *testing.T) {
+	engine, pool, repository := newDocumentDeletionTestEngine(t)
+	ownerIDText, ownerCookie := registerAndLogin(t, engine, "delete.owner@example.com")
+	_, otherCookie := registerAndLogin(t, engine, "delete.other@example.com")
+	ownerID, err := uuid.Parse(ownerIDText)
+	if err != nil {
+		t.Fatalf("parse owner id error = %v", err)
+	}
+	document := seedUploadedDocument(t, repository, ownerID, "owned.pdf")
+	completedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := pool.Exec(context.Background(),
+		"UPDATE documents SET processing_status = 'completed', completed_at = $2, updated_at = now() WHERE id = $1",
+		document.ID, completedAt); err != nil {
+		t.Fatalf("seed completed document error = %v", err)
+	}
+	ownerToken := csrfToken(t, engine, ownerCookie)
+	otherToken := csrfToken(t, engine, otherCookie)
+
+	for _, test := range []struct {
+		name       string
+		cookie     *http.Cookie
+		token      string
+		documentID string
+	}{
+		{name: "another user's document", cookie: otherCookie, token: otherToken, documentID: document.ID.String()},
+		{name: "an unknown document", cookie: ownerCookie, token: ownerToken, documentID: uuid.NewString()},
+		{name: "the nil uuid", cookie: ownerCookie, token: ownerToken, documentID: uuid.Nil.String()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := serveDocumentDeleteWithSession(t, engine, test.cookie, test.documentID, supportedAPIVersion, test.token)
+			if recorder.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusNotFound, recorder.Body.String())
+			}
+			if got, want := recorder.Body.String(), `{"error":"document not found"}`; got != want {
+				t.Errorf("body = %s, want %s", got, want)
+			}
+		})
+	}
+
+	stored, err := repository.GetByID(context.Background(), ownerID, document.ID)
+	if err != nil {
+		t.Fatalf("GetByID() after refused requests error = %v", err)
+	}
+	if stored.DeletionStatus != "active" || stored.UploadStatus != "uploaded" || stored.ProcessingStatus != "completed" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (active, uploaded, completed)",
+			stored.DeletionStatus, stored.UploadStatus, stored.ProcessingStatus)
+	}
+	if stored.CompletedAt == nil || !stored.CompletedAt.Equal(completedAt) {
+		t.Errorf("completed_at = %v, want %v left untouched", stored.CompletedAt, completedAt)
+	}
+	if keys := cleanupJobKeys(t, pool, document.ID); len(keys) != 0 {
+		t.Errorf("cleanup jobs = %v, want none after refused requests", keys)
+	}
+
+	accepted := serveDocumentDeleteWithSession(t, engine, ownerCookie, document.ID.String(), supportedAPIVersion, ownerToken)
+	if accepted.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d, body = %s", accepted.Code, http.StatusAccepted, accepted.Body.String())
+	}
+	stored, err = repository.GetByID(context.Background(), ownerID, document.ID)
+	if err != nil {
+		t.Fatalf("GetByID() after accepted deletion error = %v", err)
+	}
+	if stored.DeletionStatus != "deleting" || stored.UploadStatus != "uploaded" || stored.ProcessingStatus != "completed" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (deleting, uploaded, completed)",
+			stored.DeletionStatus, stored.UploadStatus, stored.ProcessingStatus)
+	}
+	if stored.CompletedAt == nil || !stored.CompletedAt.Equal(completedAt) {
+		t.Errorf("completed_at = %v, want %v left untouched", stored.CompletedAt, completedAt)
+	}
+	if keys := cleanupJobKeys(t, pool, document.ID); len(keys) != 1 || keys[0] != document.StorageKey {
+		t.Errorf("cleanup job keys = %v, want [%q]", keys, document.StorageKey)
+	}
+}
+
+func TestDeleteDocumentRouteRejectsAnUploadingDocument(t *testing.T) {
+	engine, pool, repository := newDocumentDeletionTestEngine(t)
+	userIDText, cookie := registerAndLogin(t, engine, "delete.uploading@example.com")
+	userID, err := uuid.Parse(userIDText)
+	if err != nil {
+		t.Fatalf("parse user id error = %v", err)
+	}
+	document, err := repository.Reserve(context.Background(), documents.ReserveParams{
+		UserID:           userID,
+		OriginalFilename: "uploading.pdf",
+		MIMEType:         "application/pdf",
+		FileExtension:    "pdf",
+		FileSizeBytes:    2048,
+		SHA256:           "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatalf("Reserve() error = %v", err)
+	}
+	token := csrfToken(t, engine, cookie)
+
+	recorder := serveDocumentDeleteWithSession(t, engine, cookie, document.ID.String(), supportedAPIVersion, token)
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+	}
+	if got, want := recorder.Body.String(), `{"error":"document upload is still in progress"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+
+	stored, err := repository.GetByID(context.Background(), userID, document.ID)
+	if err != nil {
+		t.Fatalf("GetByID() after rejected deletion error = %v", err)
+	}
+	if stored.DeletionStatus != "active" || stored.UploadStatus != "uploading" || stored.ProcessingStatus != "pending" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (active, uploading, pending)",
+			stored.DeletionStatus, stored.UploadStatus, stored.ProcessingStatus)
+	}
+	if keys := cleanupJobKeys(t, pool, document.ID); len(keys) != 0 {
+		t.Errorf("cleanup jobs = %v, want none after rejected deletion", keys)
+	}
+}
+
+func newDocumentDeletionTestEngine(t *testing.T) (*gin.Engine, *pgxpool.Pool, *documents.Repository) {
+	t.Helper()
+
+	_, pool, authenticator := newLoginTestEngine(t)
+
+	repository, err := documents.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("documents.NewRepository() error = %v", err)
+	}
+	jobRepository, err := jobs.NewRepository(pool, jobs.Options{
+		MaxAttempts:      3,
+		LeaseDuration:    2 * time.Minute,
+		FirstRetryDelay:  30 * time.Second,
+		SecondRetryDelay: 2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("jobs.NewRepository() error = %v", err)
+	}
+	summaryRepository, err := summaries.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("summaries.NewRepository() error = %v", err)
+	}
+
+	engine := newEngine(testConfig(t), testLogger(t), func(context.Context) error { return nil },
+		authenticator, repository, jobRepository, newFakeStore(unitMaxUploadBytes), summaryRepository)
+
+	return engine, pool, repository
+}
+
+func seedUploadedDocument(t *testing.T, repository *documents.Repository, userID uuid.UUID, filename string) *documents.Document {
+	t.Helper()
+
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	ctx := context.Background()
+	document, err := repository.Reserve(ctx, documents.ReserveParams{
+		UserID:           userID,
+		OriginalFilename: filename,
+		MIMEType:         "application/pdf",
+		FileExtension:    "pdf",
+		FileSizeBytes:    2048,
+		SHA256:           digest,
+	})
+	if err != nil {
+		t.Fatalf("Reserve() error = %v", err)
+	}
+	applied, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, digest)
+	if err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if !applied {
+		t.Fatal("MarkUploaded() = false, want the upload settled")
+	}
+
+	return document
+}
+
+func cleanupJobKeys(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) []string {
+	t.Helper()
+
+	rows, err := pool.Query(context.Background(),
+		"SELECT storage_key FROM document_cleanup_jobs WHERE document_id = $1 ORDER BY created_at", documentID)
+	if err != nil {
+		t.Fatalf("query cleanup jobs error = %v", err)
+	}
+	defer rows.Close()
+
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatalf("scan cleanup job error = %v", err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate cleanup jobs error = %v", err)
+	}
+
+	return keys
+}
+
+func serveDocumentDeleteWithSession(t *testing.T, engine *gin.Engine, cookie *http.Cookie, documentID, version, token string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/documents/"+documentID, nil)
+	if cookie != nil {
+		request.AddCookie(cookie)
+	}
+	if version != "" {
+		request.Header.Set(apiVersionHeader, version)
+	}
+	if token != "" {
+		request.Header.Set(csrfTokenHeader, token)
+	}
+	engine.ServeHTTP(recorder, request)
+
+	return recorder
+}
+
+func serveDocumentReadWithSession(engine *gin.Engine, cookie *http.Cookie, documentID string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/documents/"+documentID, nil)
+	request.AddCookie(cookie)
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
+	engine.ServeHTTP(recorder, request)
+
+	return recorder
+}
+
+func serveDocumentListWithSession(engine *gin.Engine, cookie *http.Cookie, version string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/documents", nil)
+	request.AddCookie(cookie)
+	request.Header.Set(apiVersionHeader, version)
+	engine.ServeHTTP(recorder, request)
+
+	return recorder
 }
 
 type fakeRepository struct {
@@ -1381,6 +1911,27 @@ func (f *fakeRepository) MarkFailed(_ context.Context, userID, documentID uuid.U
 	}
 
 	document.UploadStatus = "failed"
+	document.UpdatedAt = time.Now().UTC()
+
+	return true, nil
+}
+
+func (f *fakeRepository) RequestDeletion(_ context.Context, userID, documentID uuid.UUID) (bool, error) {
+	document, ok := f.documents[documentID]
+	if !ok || document.UserID != userID {
+		return false, fmt.Errorf("request deletion of document %s: %w", documentID, documents.ErrNotFound)
+	}
+	if document.DeletionStatus == "deleting" {
+		return false, nil
+	}
+	if document.UploadStatus == "uploading" {
+		return false, documents.ErrUploadInProgress
+	}
+	if document.DeletionStatus != "active" || (document.UploadStatus != "uploaded" && document.UploadStatus != "failed") {
+		return false, errors.New("request deletion: unexpected document lifecycle")
+	}
+
+	document.DeletionStatus = "deleting"
 	document.UpdatedAt = time.Now().UTC()
 
 	return true, nil
