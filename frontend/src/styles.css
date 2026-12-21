@@ -157,6 +157,16 @@ main > app-document-details {
   }
 }
 
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgb(0 0 0 / 0.5);
+}
+
 @media (forced-colors: active) {
   .skeleton-bone {
     --skeleton-tone: GrayText;
