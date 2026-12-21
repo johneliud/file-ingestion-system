@@ -356,6 +356,287 @@ func TestMarkTransitionsScopeToTheOwner(t *testing.T) {
 	}
 }
 
+func TestRequestDeletionMovesEligibleOwnedDocumentsIntoDeletion(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *Repository, userID, documentID uuid.UUID)
+	}{
+		{
+			name: "an uploaded completed document",
+			setup: func(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *Repository, userID, documentID uuid.UUID) {
+				t.Helper()
+				if _, err := repository.MarkUploaded(ctx, userID, documentID, 2048, storedDigest); err != nil {
+					t.Fatalf("MarkUploaded() error = %v", err)
+				}
+				if _, err := pool.Exec(ctx,
+					"UPDATE documents SET processing_status = 'completed', completed_at = now() WHERE id = $1",
+					documentID); err != nil {
+					t.Fatalf("mark the document completed error = %v", err)
+				}
+			},
+		},
+		{
+			name: "a failed upload",
+			setup: func(t *testing.T, ctx context.Context, _ *pgxpool.Pool, repository *Repository, userID, documentID uuid.UUID) {
+				t.Helper()
+				if _, err := repository.MarkFailed(ctx, userID, documentID); err != nil {
+					t.Fatalf("MarkFailed() error = %v", err)
+				}
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			pool := newDocumentTestPool(t)
+			repository := newTestRepository(t, pool)
+			userID := seedUser(t, pool, "deletion@example.com")
+			ctx := context.Background()
+			document := reserveTestDocument(t, repository, userID, "deletion.pdf")
+			test.setup(t, ctx, pool, repository, userID, document.ID)
+
+			before, err := repository.GetByID(ctx, userID, document.ID)
+			if err != nil {
+				t.Fatalf("GetByID() before deletion error = %v", err)
+			}
+
+			applied, err := repository.RequestDeletion(ctx, userID, document.ID)
+			if err != nil {
+				t.Fatalf("RequestDeletion() error = %v", err)
+			}
+			if !applied {
+				t.Fatal("RequestDeletion() = false, want the transition to apply")
+			}
+
+			if upload, processing, deletion := documentStatuses(t, pool, document.ID); upload != before.UploadStatus || processing != before.ProcessingStatus || deletion != "deleting" {
+				t.Errorf("stored lifecycles = (%q, %q, %q), want (%q, %q, deleting)",
+					upload, processing, deletion, before.UploadStatus, before.ProcessingStatus)
+			}
+			read, err := repository.GetByID(ctx, userID, document.ID)
+			if err != nil {
+				t.Fatalf("GetByID() after deletion error = %v", err)
+			}
+			if read.DeletionStatus != "deleting" || read.UploadStatus != before.UploadStatus ||
+				read.ProcessingStatus != before.ProcessingStatus {
+				t.Errorf("read lifecycles = (%q, %q, %q), want (deleting, %q, %q)",
+					read.DeletionStatus, read.UploadStatus, read.ProcessingStatus, before.UploadStatus, before.ProcessingStatus)
+			}
+			if (before.CompletedAt == nil) != (read.CompletedAt == nil) ||
+				(before.CompletedAt != nil && !before.CompletedAt.Equal(*read.CompletedAt)) {
+				t.Errorf("completed_at = %v, want %v left untouched", read.CompletedAt, before.CompletedAt)
+			}
+			if keys := cleanupJobStorageKeys(t, pool, document.ID); len(keys) != 1 || keys[0] != document.StorageKey {
+				t.Errorf("cleanup job storage keys = %v, want [%q]", keys, document.StorageKey)
+			}
+
+			repeated, err := repository.RequestDeletion(ctx, userID, document.ID)
+			if err != nil {
+				t.Fatalf("RequestDeletion() repeated error = %v", err)
+			}
+			if repeated {
+				t.Error("RequestDeletion() repeated = true, want an already deleting document to be a no-op")
+			}
+			if keys := cleanupJobStorageKeys(t, pool, document.ID); len(keys) != 1 || keys[0] != document.StorageKey {
+				t.Errorf("cleanup job storage keys = %v after repeat, want exactly one [%q]", keys, document.StorageKey)
+			}
+
+			listed, err := repository.ListByUser(ctx, userID)
+			if err != nil {
+				t.Fatalf("ListByUser() after deletion error = %v", err)
+			}
+			if len(listed) != 0 {
+				t.Errorf("ListByUser() returned %d documents, want a document under deletion excluded", len(listed))
+			}
+		})
+	}
+}
+
+func TestRequestDeletionRejectsAnUploadingDocument(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "deletion-uploading@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "deletion-uploading.pdf")
+
+	applied, err := repository.RequestDeletion(ctx, userID, document.ID)
+	if !errors.Is(err, ErrUploadInProgress) {
+		t.Fatalf("RequestDeletion() error = %v, want ErrUploadInProgress", err)
+	}
+	if applied {
+		t.Error("RequestDeletion() = true, want an uploading document refused")
+	}
+
+	upload, processing, deletion := documentStatuses(t, pool, document.ID)
+	if upload != "uploading" || processing != "pending" || deletion != "active" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (uploading, pending, active)", upload, processing, deletion)
+	}
+	if keys := cleanupJobStorageKeys(t, pool, document.ID); len(keys) != 0 {
+		t.Errorf("cleanup job storage keys = %v, want none", keys)
+	}
+}
+
+func TestRequestDeletionScopesToTheOwner(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	ownerID := seedUser(t, pool, "deletion-owner@example.com")
+	otherID := seedUser(t, pool, "deletion-other@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, ownerID, "deletion-owned.pdf")
+	if _, err := repository.MarkUploaded(ctx, ownerID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+
+	if applied, err := repository.RequestDeletion(ctx, otherID, document.ID); !errors.Is(err, ErrNotFound) || applied {
+		t.Errorf("RequestDeletion() for another user = (%v, %v), want (false, ErrNotFound)", applied, err)
+	}
+	if applied, err := repository.RequestDeletion(ctx, ownerID, uuid.New()); !errors.Is(err, ErrNotFound) || applied {
+		t.Errorf("RequestDeletion() for an unknown document = (%v, %v), want (false, ErrNotFound)", applied, err)
+	}
+
+	if upload, processing, deletion := documentStatuses(t, pool, document.ID); upload != "uploaded" || processing != "pending" || deletion != "active" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (uploaded, pending, active)", upload, processing, deletion)
+	}
+	if keys := cleanupJobStorageKeys(t, pool, document.ID); len(keys) != 0 {
+		t.Errorf("cleanup job storage keys = %v, want none", keys)
+	}
+}
+
+func TestRequestDeletionGuardsMissingIdentifiersBeforeItQueries(t *testing.T) {
+	repository := &Repository{}
+
+	if _, err := repository.RequestDeletion(context.Background(), uuid.Nil, uuid.New()); err == nil {
+		t.Error("RequestDeletion() without a user id error = nil, want a rejection")
+	}
+	if _, err := repository.RequestDeletion(context.Background(), uuid.New(), uuid.Nil); err == nil {
+		t.Error("RequestDeletion() without a document id error = nil, want a rejection")
+	}
+}
+
+func TestRequestDeletionRollsBackWhenTheCleanupJobCannotBeRecorded(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "deletion-rollback@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "deletion-rollback.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		"ALTER TABLE document_cleanup_jobs ADD CONSTRAINT reject_cleanup_jobs CHECK (storage_key = '')",
+	); err != nil {
+		t.Fatalf("reject cleanup job inserts error = %v", err)
+	}
+
+	applied, err := repository.RequestDeletion(ctx, userID, document.ID)
+	if err == nil {
+		t.Fatal("RequestDeletion() error = nil, want the cleanup job failure reported")
+	}
+	if applied {
+		t.Error("RequestDeletion() = true, want the failed transaction reported as unapplied")
+	}
+
+	upload, processing, deletion := documentStatuses(t, pool, document.ID)
+	if upload != "uploaded" || processing != "pending" || deletion != "active" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (uploaded, pending, active) after rollback", upload, processing, deletion)
+	}
+	if keys := cleanupJobStorageKeys(t, pool, document.ID); len(keys) != 0 {
+		t.Errorf("cleanup job storage keys = %v, want none", keys)
+	}
+}
+
+func TestRequestDeletionLetsOnlyOneConcurrentRequestApply(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "deletion-concurrent@example.com")
+	ctx := context.Background()
+	document := reserveTestDocument(t, repository, userID, "deletion-concurrent.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, document.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() error = %v", err)
+	}
+
+	const callers = 2
+	type outcome struct {
+		applied bool
+		err     error
+	}
+	start := make(chan struct{})
+	outcomes := make(chan outcome, callers)
+	for range callers {
+		go func() {
+			<-start
+			applied, err := repository.RequestDeletion(ctx, userID, document.ID)
+			outcomes <- outcome{applied: applied, err: err}
+		}()
+	}
+	close(start)
+
+	var appliedCount int
+	for range callers {
+		result := <-outcomes
+		if result.err != nil {
+			t.Fatalf("RequestDeletion() error = %v", result.err)
+		}
+		if result.applied {
+			appliedCount++
+		}
+	}
+	if appliedCount != 1 {
+		t.Errorf("applied concurrent requests = %d, want exactly one transition", appliedCount)
+	}
+	if _, _, deletion := documentStatuses(t, pool, document.ID); deletion != "deleting" {
+		t.Errorf("deletion status = %q, want deleting", deletion)
+	}
+	if keys := cleanupJobStorageKeys(t, pool, document.ID); len(keys) != 1 || keys[0] != document.StorageKey {
+		t.Errorf("cleanup job storage keys = %v, want one [%q]", keys, document.StorageKey)
+	}
+}
+
+func TestEnforceRetentionExcludesDocumentsAlreadyDeleting(t *testing.T) {
+	pool := newDocumentTestPool(t)
+	repository := newTestRepository(t, pool)
+	userID := seedUser(t, pool, "retention-deleting@example.com")
+	ctx := context.Background()
+
+	active := reserveTestDocument(t, repository, userID, "active-completed.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, active.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() active error = %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		"UPDATE documents SET processing_status = 'completed', completed_at = now() - interval '2 hours' WHERE id = $1",
+		active.ID); err != nil {
+		t.Fatalf("mark active document completed error = %v", err)
+	}
+
+	deleting := reserveTestDocument(t, repository, userID, "deleting-completed.pdf")
+	if _, err := repository.MarkUploaded(ctx, userID, deleting.ID, 2048, storedDigest); err != nil {
+		t.Fatalf("MarkUploaded() deleting error = %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		"UPDATE documents SET processing_status = 'completed', completed_at = now() - interval '1 hour' WHERE id = $1",
+		deleting.ID); err != nil {
+		t.Fatalf("mark deleting document completed error = %v", err)
+	}
+	markDeleting(t, pool, deleting.ID)
+
+	var moved int
+	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var err error
+		moved, err = repository.EnforceRetention(ctx, tx, userID, 1)
+		return err
+	}); err != nil {
+		t.Fatalf("EnforceRetention() error = %v", err)
+	}
+	if moved != 0 {
+		t.Errorf("EnforceRetention() moved = %d, want 0 because the only other completed document is already deleting", moved)
+	}
+	if _, _, deletion := documentStatuses(t, pool, active.ID); deletion != "active" {
+		t.Errorf("active document deletion status = %q, want active", deletion)
+	}
+	if _, _, deletion := documentStatuses(t, pool, deleting.ID); deletion != "deleting" {
+		t.Errorf("deleting document deletion status = %q, want deleting", deletion)
+	}
+}
+
 func TestMarkExtractingMovesTheDocumentIntoTheExtractionStage(t *testing.T) {
 	pool := newDocumentTestPool(t)
 	repository := newTestRepository(t, pool)
@@ -1189,6 +1470,31 @@ func documentStatuses(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) (u
 	}
 
 	return upload, processing, deletion
+}
+
+func cleanupJobStorageKeys(t *testing.T, pool *pgxpool.Pool, documentID uuid.UUID) []string {
+	t.Helper()
+
+	rows, err := pool.Query(context.Background(),
+		"SELECT storage_key FROM document_cleanup_jobs WHERE document_id = $1 ORDER BY created_at", documentID)
+	if err != nil {
+		t.Fatalf("query cleanup jobs error = %v", err)
+	}
+	defer rows.Close()
+
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatalf("scan cleanup job error = %v", err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate cleanup jobs error = %v", err)
+	}
+
+	return keys
 }
 
 func countDocuments(t *testing.T, pool *pgxpool.Pool) int {
