@@ -72,6 +72,15 @@ func startupWorkerConfig() config.WorkerConfig {
 			MaxPDFBytes: 25 * 1024 * 1024,
 			MaxPages:    1000,
 		},
+		Cleanup: config.CleanupConfig{
+			Concurrency:          1,
+			LeaseDuration:        2 * time.Minute,
+			LeaseRenewalInterval: 30 * time.Second,
+			BackoffBase:          30 * time.Second,
+			BackoffMax:           time.Hour,
+			RecoveryInterval:     30 * time.Second,
+			RecoveryBatchSize:    50,
+		},
 		Summarization: config.OpenRouterConfig{
 			APIKey:          "test-openrouter-key",
 			Model:           "test-model",
