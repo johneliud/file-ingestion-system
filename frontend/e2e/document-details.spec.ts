@@ -281,5 +281,136 @@ for (const viewport of [
         fullPage: true,
       });
     });
+
+    test('hides delete control while uploading and deletes a settled document with confirmation', async ({
+      page,
+    }) => {
+      const email = uniqueEmail(`dd-delete-${viewport.name}`);
+      await registerUser(page, email);
+      await loginUser(page, email);
+
+      const uploadingId = crypto.randomUUID();
+      seedDocument({
+        email,
+        id: uploadingId,
+        filename: 'still-uploading.pdf',
+        extension: '.pdf',
+        mime: 'application/pdf',
+        uploadStatus: 'uploading',
+        processingStatus: 'pending',
+      });
+
+      await openDetails(page, 'still-uploading.pdf');
+      await expect(page.getByRole('button', { name: 'Delete document' })).toBeHidden();
+      expect(await noHorizontalOverflow(page)).toBe(true);
+
+      const id = crypto.randomUUID();
+      seedDocument({
+        email,
+        id,
+        filename: 'to-delete.pdf',
+        extension: '.pdf',
+        mime: 'application/pdf',
+        uploadStatus: 'uploaded',
+        processingStatus: 'completed',
+      });
+      seedSummary(id, SUMMARY_JSON);
+
+      await openDetails(page, 'to-delete.pdf');
+      const deleteButton = page.getByRole('button', { name: 'Delete document' });
+      await expect(deleteButton).toBeVisible();
+      expect(await noHorizontalOverflow(page)).toBe(true);
+      await page.screenshot({
+        path: `../artifacts/screenshots/issue-116/implementation/${viewport.name}/details-active-delete.png`,
+        fullPage: true,
+      });
+
+      let deleteCalls = 0;
+      const recordedHeaders: Array<{ version: string | null; csrf: string | null }> = [];
+      page.on('request', (request) => {
+        if (request.method() === 'DELETE' && request.url().endsWith(`/documents/${id}`)) {
+          deleteCalls += 1;
+          recordedHeaders.push({
+            version: request.headers()['api-version'] ?? null,
+            csrf: request.headers()['x-csrf-token'] ?? null,
+          });
+        }
+      });
+
+      await deleteButton.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Delete document?' });
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText('to-delete.pdf');
+      await expect(dialog).toContainText('permanently deleted');
+      await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+      expect(await noHorizontalOverflow(page)).toBe(true);
+      await page.screenshot({
+        path: `../artifacts/screenshots/issue-116/implementation/${viewport.name}/delete-confirm.png`,
+        fullPage: true,
+      });
+
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(deleteButton).toBeFocused();
+      expect(deleteCalls).toBe(0);
+
+      await deleteButton.click();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toBeHidden();
+      expect(deleteCalls).toBe(0);
+
+      await page.route(`**/documents/${id}`, async (route) => {
+        if (route.request().method() === 'DELETE') {
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: '{"error":"internal failure detail"}',
+          });
+          return;
+        }
+        await route.continue();
+      });
+
+      await deleteButton.click();
+      await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+      await expect(page.getByRole('alert')).toContainText(
+        'The server could not complete the request. Please try again later.',
+      );
+      await expect(page.getByRole('alert')).not.toContainText('internal failure detail');
+      await expect(page.locator('header p', { hasText: 'to-delete.pdf' })).toBeVisible();
+      await expect(page.getByText('scheduled for deletion')).toBeHidden();
+      await expect(deleteButton).toBeEnabled();
+      expect(await noHorizontalOverflow(page)).toBe(true);
+      await page.screenshot({
+        path: `../artifacts/screenshots/issue-116/implementation/${viewport.name}/delete-error.png`,
+        fullPage: true,
+      });
+
+      await page.unroute(`**/documents/${id}`);
+      const beforeRealDelete = deleteCalls;
+
+      await deleteButton.click();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+
+      await expect(
+        page.getByText('This document is scheduled for deletion and will be removed shortly.'),
+      ).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Delete document' })).toBeHidden();
+      expect(deleteCalls).toBe(beforeRealDelete + 1);
+      expect(recordedHeaders.at(-1)?.version).toBe('1');
+      expect(recordedHeaders.at(-1)?.csrf).toBeTruthy();
+      expect(await noHorizontalOverflow(page)).toBe(true);
+      await page.screenshot({
+        path: `../artifacts/screenshots/issue-116/implementation/${viewport.name}/details-deleting.png`,
+        fullPage: true,
+      });
+
+      await page.getByRole('link', { name: /Back to library/ }).click();
+      await expect(page.getByRole('heading', { name: 'Document library' })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'View details for to-delete.pdf' })).toBeHidden();
+    });
   });
 }
