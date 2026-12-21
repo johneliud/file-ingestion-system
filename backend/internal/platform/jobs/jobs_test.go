@@ -127,3 +127,17 @@ func TestRenewGuardsTheIdentifiersBeforeItQueries(t *testing.T) {
 		t.Error("Renew() without a lease token error = nil, want a rejection")
 	}
 }
+
+func TestRecoverExpiredRejectsAPassWithoutABatchSize(t *testing.T) {
+	repository := &Repository{options: testOptions()}
+
+	for _, batchSize := range []int{0, -1} {
+		result, err := repository.RecoverExpired(context.Background(), batchSize)
+		if err == nil {
+			t.Errorf("RecoverExpired(%d) error = nil, want the batch bound rejected", batchSize)
+		}
+		if result.Requeued != 0 || result.Failed != 0 || len(result.Jobs) != 0 {
+			t.Errorf("RecoverExpired(%d) = %+v, want no recovered job", batchSize, result)
+		}
+	}
+}

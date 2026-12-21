@@ -15,6 +15,25 @@ import (
 
 var ErrNoEligibleJob = errors.New("no eligible processing job")
 
+const (
+	RecoveryOutcomeRequeued = "requeued"
+	RecoveryOutcomeFailed   = "failed"
+)
+
+var errExpiredLease = errors.New("processing lease expired before the attempt settled")
+
+type RecoveredJob struct {
+	ID         uuid.UUID
+	DocumentID uuid.UUID
+	Outcome    string
+}
+
+type RecoveryResult struct {
+	Requeued int
+	Failed   int
+	Jobs     []RecoveredJob
+}
+
 type Job struct {
 	ID             uuid.UUID
 	DocumentID     uuid.UUID
@@ -105,6 +124,81 @@ func (r *Repository) Claim(ctx context.Context) (*Job, error) {
 	}
 
 	return claimed, nil
+}
+
+// RecoverExpired settles running processing jobs whose leases have expired, at most batchSize per call: it requeues a job with attempts remaining after the retry delay of the consumed attempt and marks an exhausted job and its active document failed, always clearing the lease and leaving documents under deletion untouched.
+func (r *Repository) RecoverExpired(ctx context.Context, batchSize int) (RecoveryResult, error) {
+	if batchSize <= 0 {
+		return RecoveryResult{}, errors.New("recover expired processing jobs: batch size must be positive")
+	}
+
+	const selectQuery = `SELECT j.id, j.document_id, j.attempts, j.max_attempts
+		FROM processing_jobs j
+		JOIN documents d ON d.id = j.document_id
+		WHERE j.status = 'running'
+		  AND j.lease_expires_at <= now()
+		  AND d.deletion_status = 'active'
+		ORDER BY j.lease_expires_at, j.id
+		LIMIT $1
+		FOR UPDATE OF j SKIP LOCKED`
+
+	type expiredJob struct {
+		id          uuid.UUID
+		documentID  uuid.UUID
+		attempts    int
+		maxAttempts int
+	}
+
+	var result RecoveryResult
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		result = RecoveryResult{}
+
+		rows, err := tx.Query(ctx, selectQuery, int64(batchSize))
+		if err != nil {
+			return fmt.Errorf("query expired processing jobs: %w", err)
+		}
+
+		var expired []expiredJob
+		for rows.Next() {
+			var job expiredJob
+			if scanErr := rows.Scan(&job.id, &job.documentID, &job.attempts, &job.maxAttempts); scanErr != nil {
+				rows.Close()
+				return fmt.Errorf("scan an expired processing job: %w", scanErr)
+			}
+			expired = append(expired, job)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterate expired processing jobs: %w", err)
+		}
+
+		for _, job := range expired {
+			if job.attempts >= job.maxAttempts {
+				if err := r.failJob(ctx, tx, job.documentID, errExpiredLease); err != nil {
+					return err
+				}
+				result.Failed++
+				result.Jobs = append(result.Jobs, RecoveredJob{
+					ID: job.id, DocumentID: job.documentID, Outcome: RecoveryOutcomeFailed,
+				})
+				continue
+			}
+			if err := r.requeueJob(ctx, tx, job.documentID, errExpiredLease, job.attempts); err != nil {
+				return err
+			}
+			result.Requeued++
+			result.Jobs = append(result.Jobs, RecoveredJob{
+				ID: job.id, DocumentID: job.documentID, Outcome: RecoveryOutcomeRequeued,
+			})
+		}
+
+		return nil
+	})
+	if err != nil {
+		return RecoveryResult{}, fmt.Errorf("recover expired processing jobs: %w", err)
+	}
+
+	return result, nil
 }
 
 // Enqueue records the durable processing job of a document, doing nothing when the document already has one so a retried completion cannot enqueue twice; it runs inside the caller's transaction.

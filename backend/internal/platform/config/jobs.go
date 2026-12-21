@@ -55,6 +55,9 @@ func loadJobsConfig() (JobsConfig, error) {
 	if err != nil {
 		return JobsConfig{}, err
 	}
+	if leaseRenewalInterval >= leaseDuration {
+		return JobsConfig{}, fmt.Errorf("%s must be shorter than %s", jobLeaseRenewalIntervalVariable, jobLeaseDurationVariable)
+	}
 
 	firstRetryDelay, err := loadJobDuration(jobFirstRetryDelayVariable, defaultJobFirstRetryDelay)
 	if err != nil {

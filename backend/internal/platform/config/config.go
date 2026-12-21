@@ -44,7 +44,7 @@ const (
 	defaultAPIShutdownTimeout      = 30 * time.Second
 	defaultAuthBaseURL             = "http://localhost:8080"
 	authSecretLength               = 32
-	defaultWorkerConcurrency       = 1
+	defaultWorkerConcurrency       = 2
 	defaultLogLevel                = "INFO"
 	defaultLogFormatText           = "text"
 	defaultLogFormatJSON           = "json"
