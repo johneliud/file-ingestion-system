@@ -2,11 +2,16 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, provideRouter, Router } from '@angular/router';
-import { of } from 'rxjs';
+import { firstValueFrom, of } from 'rxjs';
 
+import { AuthService } from '../auth/auth.service';
 import { installFakeBroadcastChannel } from '../auth/broadcast-channel.fake';
 import { DocumentsService } from '../documents/documents.service';
-import { DocumentMetadata, SummaryResponse } from '../documents/documents.models';
+import {
+  DOCUMENT_MESSAGES,
+  DocumentMetadata,
+  SummaryResponse,
+} from '../documents/documents.models';
 import { NotificationsService } from '../notifications/notifications.service';
 import { DocumentDetails } from './document-details';
 
@@ -99,6 +104,14 @@ const FAILED_UPLOAD: DocumentMetadata = {
 const DELETING: DocumentMetadata = {
   ...COMPLETED,
   deletion_status: 'deleting',
+  updated_at: '2026-12-17T14:00:00Z',
+};
+
+const UPLOADING: DocumentMetadata = {
+  ...COMPLETED,
+  upload_status: 'uploading',
+  processing_status: 'pending',
+  completed_at: null,
 };
 
 function provideRoute(id: string = ID): { provide: typeof ActivatedRoute; useValue: object } {
@@ -126,7 +139,33 @@ describe('DocumentDetails', () => {
     fixture = TestBed.createComponent(DocumentDetails);
     httpMock = TestBed.inject(HttpTestingController);
     notifications = TestBed.inject(NotificationsService);
+
+    installDialogStubs();
   });
+
+  function installDialogStubs(): void {
+    const prototype = HTMLDialogElement.prototype;
+    if (typeof prototype.showModal !== 'function') {
+      Object.defineProperty(prototype, 'showModal', {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = true;
+        },
+      });
+    }
+    if (typeof prototype.close !== 'function') {
+      Object.defineProperty(prototype, 'close', {
+        configurable: true,
+        value(this: HTMLDialogElement, returnValue?: string) {
+          if (returnValue !== undefined) {
+            this.returnValue = returnValue;
+          }
+          this.open = false;
+          this.dispatchEvent(new Event('close'));
+        },
+      });
+    }
+  }
 
   afterEach(() => {
     for (const notification of notifications.notifications()) {
@@ -432,6 +471,26 @@ describe('DocumentDetails', () => {
     httpMock.expectNone(`/documents/${ID}/summary`);
   });
 
+  function findButton(label: string): HTMLButtonElement | undefined {
+    return Array.from<HTMLButtonElement>(fixture.nativeElement.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes(label),
+    );
+  }
+
+  function dialogElement(): HTMLDialogElement | null {
+    return fixture.nativeElement.querySelector('dialog#delete-document-dialog');
+  }
+
+  async function establishSession(): Promise<void> {
+    const auth = TestBed.inject(AuthService);
+    const revalidation = firstValueFrom(auth.revalidate());
+    httpMock
+      .expectOne('/auth/users/me')
+      .flush({ id: '4f6d1c9e-0f7a-4b6c-9f31-6f5f8f0f2c11', email: 'ada@example.com' });
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: 'csrf-token' });
+    await revalidation;
+  }
+
   it('reads the summary when a live update completes the document', () => {
     fixture.detectChanges();
     flushDocument(PENDING_PDF);
@@ -442,5 +501,278 @@ describe('DocumentDetails', () => {
     fixture.detectChanges();
 
     expect(stageTexts()).toContain('Completed Done');
+  });
+
+  it('shows the delete control for active uploaded and failed-upload documents only', () => {
+    fixture.detectChanges();
+    flushDocument(PENDING_PDF);
+    expect(findButton('Delete document')).toBeDefined();
+
+    fixture = TestBed.createComponent(DocumentDetails);
+    fixture.detectChanges();
+    flushDocument(FAILED_UPLOAD);
+    expect(findButton('Delete document')).toBeDefined();
+
+    fixture = TestBed.createComponent(DocumentDetails);
+    fixture.detectChanges();
+    flushDocument(UPLOADING);
+    expect(findButton('Delete document')).toBeUndefined();
+
+    fixture = TestBed.createComponent(DocumentDetails);
+    fixture.detectChanges();
+    flushDocument(DELETING);
+    flushSummary(SUMMARY);
+    expect(findButton('Delete document')).toBeUndefined();
+  });
+
+  it('opens a confirmation dialog naming the document and does not delete on cancel', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+
+    const dialog = dialogElement();
+    expect(dialog?.open).toBe(true);
+    expect(dialog?.getAttribute('aria-labelledby')).toBe('delete-dialog-title');
+    expect(dialog?.getAttribute('aria-describedby')).toBe('delete-dialog-description');
+    expect(dialog?.textContent).toContain('report.pdf');
+    expect(dialog?.textContent).toContain('permanently deleted');
+    expect(dialog?.querySelector('button[value="cancel"]')?.hasAttribute('autofocus')).toBe(true);
+
+    dialog?.close('cancel');
+    fixture.detectChanges();
+
+    expect(dialog?.open).toBe(false);
+    httpMock.expectNone((request) => request.method === 'DELETE');
+  });
+
+  it('does not delete when the dialog is dismissed with Escape', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+
+    const dialog = dialogElement();
+    dialog?.close('');
+    fixture.detectChanges();
+
+    httpMock.expectNone((request) => request.method === 'DELETE');
+  });
+
+  it('resets dialog returnValue so a stale confirmation never leaks into dismissal', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    const dialog = dialogElement();
+    dialog?.close('confirm');
+    fixture.detectChanges();
+
+    httpMock
+      .expectOne(`/documents/${ID}`)
+      .flush({ error: 'boom' }, { status: 500, statusText: '' });
+    fixture.detectChanges();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    dialog?.close();
+    fixture.detectChanges();
+
+    httpMock.expectNone((request) => request.method === 'DELETE');
+  });
+
+  it('prevents duplicate delete requests while a deletion is in flight', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    dialogElement()?.close('confirm');
+    fixture.detectChanges();
+
+    const deletingButton = findButton('Deleting…');
+    expect(deletingButton?.disabled).toBe(true);
+
+    findButton('Deleting…')?.click();
+    fixture.detectChanges();
+
+    const requests = httpMock.match(
+      (request) => request.method === 'DELETE' && request.url === `/documents/${ID}`,
+    );
+    expect(requests).toHaveLength(1);
+    requests[0].flush(null, { status: 202, statusText: 'Accepted' });
+
+    httpMock.expectOne('/documents').flush({ documents: [] });
+    httpMock.expectOne(`/documents/${ID}`).flush(DELETING);
+    fixture.detectChanges();
+  });
+
+  it('updates to deleting state, notifies, and refreshes library after 202', async () => {
+    await establishSession();
+    const documentsService = TestBed.inject(DocumentsService);
+    const listRequest = firstValueFrom(documentsService.refresh());
+    httpMock.expectOne('/documents').flush({ documents: [COMPLETED] });
+    await listRequest;
+
+    renderCompleted();
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    dialogElement()?.close('confirm');
+    fixture.detectChanges();
+
+    const deleteRequest = httpMock.expectOne(
+      (request) => request.method === 'DELETE' && request.url === `/documents/${ID}`,
+    );
+    expect(deleteRequest.request.headers.get('API-Version')).toBe('1');
+    expect(deleteRequest.request.headers.get('X-CSRF-Token')).toBe('csrf-token');
+    expect(deleteRequest.request.withCredentials).toBe(true);
+    deleteRequest.flush(null, { status: 202, statusText: 'Accepted' });
+
+    httpMock.expectOne('/documents').flush({ documents: [] });
+    httpMock.expectOne(`/documents/${ID}`).flush(DELETING);
+    fixture.detectChanges();
+
+    expect(notifications.notifications()[0]?.message).toBe(DOCUMENT_MESSAGES.deleteAccepted);
+    expect(fixture.nativeElement.textContent).toContain('scheduled for deletion');
+    expect(findButton('Delete document')).toBeUndefined();
+    expect(documentsService.documents()).toEqual([]);
+  });
+
+  it('transitions to not-found safely when cleanup finishes before the post-202 read', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    dialogElement()?.close('confirm');
+    fixture.detectChanges();
+
+    httpMock
+      .expectOne((request) => request.method === 'DELETE' && request.url === `/documents/${ID}`)
+      .flush(null, { status: 202, statusText: 'Accepted' });
+    httpMock.expectOne('/documents').flush({ documents: [] });
+    httpMock
+      .expectOne(`/documents/${ID}`)
+      .flush({ error: 'document not found' }, { status: 404, statusText: '' });
+    fixture.detectChanges();
+
+    expect(notifications.notifications()[0]?.message).toBe(DOCUMENT_MESSAGES.deleteAccepted);
+    expect(fixture.nativeElement.textContent).toContain('Document not found');
+    expect(findButton('Delete document')).toBeUndefined();
+  });
+
+  it('keeps the deleting notice if the post-202 read fails transiently', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    dialogElement()?.close('confirm');
+    fixture.detectChanges();
+
+    httpMock
+      .expectOne((request) => request.method === 'DELETE' && request.url === `/documents/${ID}`)
+      .flush(null, { status: 202, statusText: 'Accepted' });
+    httpMock.expectOne('/documents').flush({ documents: [] });
+    httpMock
+      .expectOne(`/documents/${ID}`)
+      .flush({ error: 'boom' }, { status: 500, statusText: '' });
+    fixture.detectChanges();
+
+    expect(notifications.notifications()[0]?.message).toBe(DOCUMENT_MESSAGES.deleteAccepted);
+    expect(fixture.nativeElement.textContent).toContain('scheduled for deletion');
+    expect(findButton('Delete document')).toBeUndefined();
+  });
+
+  it.each([
+    [500, DOCUMENT_MESSAGES.server, false],
+    [404, DOCUMENT_MESSAGES.notFound, true],
+  ] as const)(
+    'shows a safe alert on deletion HTTP %i without clearing the document',
+    async (status, message, blocksRetry) => {
+      await establishSession();
+      renderCompleted();
+
+      findButton('Delete document')?.click();
+      fixture.detectChanges();
+      dialogElement()?.close('confirm');
+      fixture.detectChanges();
+
+      httpMock
+        .expectOne((request) => request.method === 'DELETE' && request.url === `/documents/${ID}`)
+        .flush({ error: 'internal detail' }, { status, statusText: '' });
+      fixture.detectChanges();
+
+      const alert = fixture.nativeElement.querySelector('[role="alert"]') as HTMLElement | null;
+      expect(alert?.textContent).toContain(message);
+      expect(alert?.textContent).not.toContain('internal detail');
+      expect(fixture.nativeElement.textContent).toContain('report.pdf');
+      expect(fixture.nativeElement.textContent).not.toContain('scheduled for deletion');
+      expect(notifications.notifications()).toEqual([]);
+      expect(findButton('Delete document')?.disabled).toBe(blocksRetry);
+    },
+  );
+
+  it('shows a forbidden alert on repeated deletion 403 and allows retry', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    dialogElement()?.close('confirm');
+    fixture.detectChanges();
+
+    httpMock
+      .expectOne((request) => request.method === 'DELETE' && request.url === `/documents/${ID}`)
+      .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+    httpMock.expectOne('/auth/csrf').flush({ csrf_token: 'fresh-token' });
+    httpMock
+      .expectOne((request) => request.method === 'DELETE' && request.url === `/documents/${ID}`)
+      .flush({ error: 'request rejected' }, { status: 403, statusText: '' });
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[role="alert"]')?.textContent).toContain(
+      DOCUMENT_MESSAGES.forbidden,
+    );
+    expect(findButton('Delete document')?.disabled).toBe(false);
+  });
+
+  it('invites sign-in when deletion returns 401', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    dialogElement()?.close('confirm');
+    fixture.detectChanges();
+
+    httpMock
+      .expectOne((request) => request.method === 'DELETE' && request.url === `/documents/${ID}`)
+      .flush({}, { status: 401, statusText: '' });
+    httpMock.expectOne('/auth/users/me').flush({}, { status: 401, statusText: '' });
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Your session has ended');
+    expect(fixture.nativeElement.querySelector('a[href="/login"]')).not.toBeNull();
+    expect(findButton('Delete document')?.disabled).toBe(true);
+  });
+
+  it('closes an open confirmation dialog if a live update marks the document deleting', async () => {
+    await establishSession();
+    renderCompleted();
+
+    findButton('Delete document')?.click();
+    fixture.detectChanges();
+    expect(dialogElement()?.open).toBe(true);
+
+    TestBed.inject(DocumentsService).applyDocument(DELETING);
+    fixture.detectChanges();
+
+    expect(dialogElement()?.open).toBe(false);
+    expect(findButton('Delete document')).toBeUndefined();
+    expect(fixture.nativeElement.textContent).toContain('scheduled for deletion');
   });
 });
