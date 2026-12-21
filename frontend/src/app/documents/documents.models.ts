@@ -88,6 +88,8 @@ export const DOCUMENT_MESSAGES = {
   notFound: 'This document could not be found, or it is no longer available to you.',
   summaryNotFound: 'No summary is available for this document yet.',
   downloadFallback: 'The summary could not be downloaded. Please try again.',
+  deleteUploadInProgress: 'This document is still uploading and cannot be deleted yet.',
+  deleteAccepted: 'Document scheduled for deletion.',
 } as const;
 
 /** Reads one streamed event payload, or null when it is not the safe document view. */
