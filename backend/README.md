@@ -60,6 +60,13 @@ cp .env.example .env
 | `JOB_SECOND_RETRY_DELAY`    | API and worker | `2m`                    | Positive Go duration; wait after every later failed attempt.            |
 | `JOB_RECOVERY_INTERVAL`     | API and worker | `30s`                   | Positive Go duration; cadence of the worker recovery scans for expired job leases and stale uploads. |
 | `JOB_RECOVERY_BATCH_SIZE`   | API and worker | `50`                    | Integer greater than zero; batch limit of each recovery scan.           |
+| `CLEANUP_CONCURRENCY`       | Worker         | `1`                     | Integer greater than zero; cleanup jobs a worker process may run at once. |
+| `CLEANUP_LEASE_DURATION`    | Worker         | `2m`                    | Positive Go duration; how long a claimed cleanup job stays leased.      |
+| `CLEANUP_LEASE_RENEWAL_INTERVAL` | Worker    | `30s`                   | Positive Go duration shorter than `CLEANUP_LEASE_DURATION`; how often a worker renews the lease of the cleanup job it is running. |
+| `CLEANUP_BACKOFF_BASE`      | Worker         | `30s`                   | Positive Go duration; first retry delay of a failed cleanup attempt.    |
+| `CLEANUP_BACKOFF_MAX`       | Worker         | `1h`                    | Positive Go duration not shorter than `CLEANUP_BACKOFF_BASE`; maximum retry delay of a failed cleanup attempt. |
+| `CLEANUP_RECOVERY_INTERVAL` | Worker         | `30s`                   | Positive Go duration; cadence of the worker recovery scan for expired cleanup job leases. |
+| `CLEANUP_RECOVERY_BATCH_SIZE` | Worker       | `50`                    | Integer greater than zero; batch limit of the cleanup lease recovery scan. |
 | `LOG_LEVEL`                 | API and worker | `INFO`                  | One of `DEBUG`, `INFO`, `WARN`, `ERROR`.                                |
 | `LOG_FORMAT`                | API and worker | `text`                  | One of `text` or `json`.                                                |
 
@@ -261,9 +268,36 @@ specification:
 
 The upload flow enqueues one processing job for every accepted upload.
 
-Cleanup-job execution and object deletion for documents marked for deletion are
-delivered separately; this repository only records the deletion request and its
-cleanup job.
+## Cleanup job repository
+
+`internal/platform/cleanup` owns the `document_cleanup_jobs` rows and the
+ordered document deletion transaction, and reads and writes them with pgx over
+`pgxpool`, with every statement binding its values as parameters:
+
+- `Claim` opens a short transaction, selects up to the caller's limit of queued
+  cleanup jobs whose document is still `deleting` with `FOR UPDATE SKIP LOCKED`,
+  moves each to `running`, increments `attempts` and gives it a fresh lease
+  token and expiration. An empty queue reports `cleanup.ErrNoEligibleJob`, so a
+  cleanup job for a non-deleting document is never claimed, and concurrent
+  workers never claim the same job.
+- `Renew` extends `lease_expires_at` by `CLEANUP_LEASE_DURATION` under the same
+  running status, lease token and deleting document guards, and reports whether
+  the guarded write applied.
+- `Requeue` releases the lease under its current token, records the cause and
+  makes the job available again after the exponential backoff and jitter of the
+  attempt that failed: the delay starts at `CLEANUP_BACKOFF_BASE`, doubles per
+  attempt up to `CLEANUP_BACKOFF_MAX`, and is reduced by a bounded random
+  jitter. Retries are indefinite and a stale lease holder changes nothing.
+- `RecoverExpired` claims up to the recovery batch size of expired running
+  cleanup jobs with `FOR UPDATE SKIP LOCKED`, clears their lease and requeues
+  them with the same backoff, so an abandoned job stays durable.
+- `Complete` locks the cleanup job, verifies its lease token and confirms the
+  document is still `deleting`, then deletes `section_summaries`,
+  `summarization_runs`, `document_summaries`, `document_content_chunks`,
+  `document_contents`, `processing_jobs`, `document_cleanup_jobs` and `documents`
+  in the approved foreign-key safe order inside one transaction. A stale lease,
+  a wrong document or a non-deleting document removes nothing, and a failure
+  rolls the whole deletion back.
 
 ## Extraction content repository
 
@@ -298,12 +332,13 @@ Summaries are stored in `document_summaries` and are not stored here.
 the processing pipeline over them until the process is asked to stop:
 
 - `Run` starts `WORKER_CONCURRENCY` goroutines, each claiming and running jobs
-  in a loop, and separate recovery goroutines. An empty queue makes a claiming
-  goroutine pause for a bounded interval rather than spin on the database,
-  because `LISTEN/NOTIFY` is not wired yet and the jobs table stays the source
-  of truth. A cancellation stops the claims and both recovery loops, and the
-  pass then waits for the jobs in flight and the recovery passes to settle
-  before closing the pool.
+  in a loop, `CLEANUP_CONCURRENCY` cleanup goroutines, each claiming and
+  running cleanup jobs in a loop, and separate recovery goroutines. An empty
+  queue makes a claiming goroutine pause for a bounded interval rather than
+  spin on the database, because `LISTEN/NOTIFY` is not wired yet and the jobs
+  table stays the source of truth. A cancellation stops the claims and the
+  recovery loops, and the pass then waits for the processing and cleanup jobs in
+  flight and the recovery passes to settle before closing the pool.
 - The recovery goroutines run immediately and then every
   `JOB_RECOVERY_INTERVAL`, without blocking the claiming loops. One calls
   `jobs.Repository.RecoverExpired` with `JOB_RECOVERY_BATCH_SIZE`; the other
@@ -312,6 +347,19 @@ the processing pipeline over them until the process is asked to stop:
   objects through the storage adapter and removing objects still present.
   Recovery logs carry counts and job or document identifiers only, never
   document content, storage keys or credentials.
+- The cleanup recovery goroutine runs immediately and then every
+  `CLEANUP_RECOVERY_INTERVAL`, calling `cleanup.Repository.RecoverExpired` with
+  `CLEANUP_RECOVERY_BATCH_SIZE`.
+- `RunCleanupOnce` claims at most one eligible cleanup job and runs it: it
+  deletes the stored object through the `ObjectStorage` interface outside the
+  database transaction, treating an already-absent object as successfully
+  deleted, and then commits the ordered deletion transaction. On an object or
+  database failure it releases the lease and requeues the job with the
+  configured backoff without changing the document's upload or processing
+  statuses. The lease is renewed every `CLEANUP_LEASE_RENEWAL_INTERVAL` while
+  the job runs. Cleanup log lines carry the cleanup job id, document id,
+  attempt, outcome and duration only, never the storage key or document
+  content.
 - `RunOnce` is the same one claim and one pipeline: it reports
   `jobs.ErrNoEligibleJob` when the queue holds nothing, which is the seam the
   integration tests drive one pass with.
@@ -559,8 +607,9 @@ Repeated requests for an already `deleting` owned document answer `202`
 without creating duplicate cleanup jobs. A deleting document remains readable
 through `GET /documents/{id}` for diagnostics, while it is excluded from
 `GET /documents`, `GET /documents/events` active streams, processing job
-claims, and retention selection. Cleanup execution and row deletion are outside
-this endpoint.
+claims, and retention selection. The worker cleanup process removes the stored
+object and then the document rows in the approved order; this endpoint only
+requests the deletion.
 
 ### Processing failure information
 
