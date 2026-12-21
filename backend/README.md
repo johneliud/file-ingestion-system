@@ -165,6 +165,14 @@ parameters, so no query is built from user input:
   `WHERE id = $1 AND user_id = $2 AND upload_status = 'uploading'` and report
   whether the transition applied, so a retry cannot double-apply it. Both
   states are terminal.
+- `RequestDeletion` runs in one transaction: it locks the caller's own document
+  row, refuses `uploading` with `ErrUploadInProgress`, leaves an already
+  `deleting` document untouched, and otherwise moves an active `uploaded` or
+  `failed` document to `deletion_status = 'deleting'` while recording one
+  `document_cleanup_jobs` row with the stored storage key. The guarded update
+  and cleanup insert commit together, so a failed insert leaves the document
+  active and repeated requests cannot create duplicate cleanup jobs; it reports
+  whether the transition applied.
 - `GetByID` reads a single document scoped to its owner and reports
   `documents.ErrNotFound` for another user's document, so ownership is not
   disclosed.
@@ -192,7 +200,8 @@ parameters, so no query is built from user input:
 - `EnforceRetention` runs in that same transaction: it moves the user's
   completed documents past `MaxRetainedDocuments`, the five-document limit the
   specification sets per account, into the deletion lifecycle and records one
-  cleanup job for each, answering how many documents it moved.
+  cleanup job for each, answering how many documents it moved. Documents already
+  under deletion are excluded from the selection.
 - `MaxRetainedDocuments` is that five-document retention limit, the value the
   completion writer enforces it with.
 
@@ -252,8 +261,9 @@ specification:
 
 The upload flow enqueues one processing job for every accepted upload.
 
-Deletion endpoints and cleanup-job execution for documents marked for deletion
-by retention enforcement are not implemented here; they belong to M7.
+Cleanup-job execution and object deletion for documents marked for deletion are
+delivered separately; this repository only records the deletion request and its
+cleanup job.
 
 ## Extraction content repository
 
@@ -462,15 +472,17 @@ still `__Host-session`, HttpOnly, `Secure` and `SameSite=Lax`.
 | `GET /documents`  | Lists the caller's documents with `deletion_status = 'active'`, ordered newest first.                         |
 | `GET /documents/events` | Streams the caller's active document state changes as Server-Sent Events.                              |
 | `GET /documents/{id}` | Reads the upload, processing and deletion state of the caller's own document, with its display metadata and its safe processing failure information. |
+| `DELETE /documents/{id}` | Requests deletion of the caller's own `uploaded` or `failed` document, marking it `deleting` and recording its cleanup job. |
 | `GET /documents/{id}/summary` | Reads the stored summary of the caller's own document.                                              |
 | `GET /documents/{id}/summary/download` | Downloads the stored summary as a plain-text attachment.                                     |
 
 All routes carry the `API-Version` header, so they live under the versioned
-group and run its version check first. `POST /documents` changes state, so it
-requires a valid session and the `X-CSRF-Token` header; every `GET` route
-requires a valid session and, as a safe method, is unaffected by the CSRF
-guard. A document that belongs to another user is answered the same way as one
-that does not exist, so ownership is not disclosed.
+group and run its version check first. `POST /documents` and
+`DELETE /documents/{id}` change state, so they require a valid session and the
+`X-CSRF-Token` header; every `GET` route requires a valid session and, as a safe
+method, is unaffected by the CSRF guard. A document that belongs to another user
+is answered the same way as one that does not exist, so ownership is not
+disclosed.
 
 ### List documents
 
@@ -521,6 +533,34 @@ events for existing documents. There is no replay or durable notification
 history, so clients reconcile with authoritative reads (`GET /documents` or
 `GET /documents/{id}`) on connect and reconnect before applying the events that
 arrive after the connection is open.
+
+### Delete a document
+
+`DELETE /documents/{id}` requests deletion of the caller's own document. The
+request requires a valid session, the `API-Version` header, and the
+`X-CSRF-Token` header.
+
+The document is eligible when it belongs to the caller, its `deletion_status`
+is `active`, and its `upload_status` is `uploaded` or `failed`. One transaction
+moves it to `deletion_status = 'deleting'` and records one
+`document_cleanup_jobs` row carrying the stored storage key. The document's
+`upload_status`, `processing_status`, and `completed_at` are not modified, and a
+transaction failure leaves the document active with no cleanup job.
+
+| Status | Meaning |
+| ------ | ------- |
+| `202`  | The owned document is eligible and now `deleting`, or was already `deleting`. The body is empty. |
+| `401`  | The request carries no valid session. |
+| `403`  | The state-changing request carries no valid CSRF token or Origin. |
+| `404`  | No document with that id belongs to the caller; malformed ids answer the same way. |
+| `409`  | The owned document is still `uploading`; it stays active with no cleanup job, and the body carries `{"error":"document upload is still in progress"}`. |
+
+Repeated requests for an already `deleting` owned document answer `202`
+without creating duplicate cleanup jobs. A deleting document remains readable
+through `GET /documents/{id}` for diagnostics, while it is excluded from
+`GET /documents`, `GET /documents/events` active streams, processing job
+claims, and retention selection. Cleanup execution and row deletion are outside
+this endpoint.
 
 ### Processing failure information
 
