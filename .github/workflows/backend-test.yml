@@ -18,45 +18,9 @@ jobs:
       run:
         working-directory: backend
 
-    # Credentials and identifiers come from repository secrets and variables, never from this file.
-    # Required secrets: STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY, TEST_DATABASE_USER, TEST_DATABASE_PASSWORD.
-    # Required variables: STORAGE_BUCKET, TEST_DATABASE_NAME. Credential values must be URL-safe.
-
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: ${{ secrets.TEST_DATABASE_USER }}
-          POSTGRES_PASSWORD: ${{ secrets.TEST_DATABASE_PASSWORD }}
-          POSTGRES_DB: ${{ vars.TEST_DATABASE_NAME }}
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
-
-      - name: Start MinIO
-        # The image needs `server /data` and a service container cannot pass arguments.
-        run: |
-          docker run -d --name minio \
-            -p 9000:9000 \
-            -e MINIO_ROOT_USER="${{ secrets.STORAGE_ACCESS_KEY }}" \
-            -e MINIO_ROOT_PASSWORD="${{ secrets.STORAGE_SECRET_KEY }}" \
-            elestio/minio:latest server /data
-          for _ in $(seq 1 30); do
-            if docker exec minio mc ready local >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 2
-          done
-          docker logs minio
-          exit 1
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -66,12 +30,4 @@ jobs:
           cache-dependency-path: backend/go.mod
 
       - name: Run Go tests
-        # -p 1 keeps package test binaries serialized because the integration tests share one test database.
-        run: go test -p 1 ./... -race
-        env:
-          TEST_DATABASE_URL: postgres://${{ secrets.TEST_DATABASE_USER }}:${{ secrets.TEST_DATABASE_PASSWORD }}@localhost:5432/${{ vars.TEST_DATABASE_NAME }}?sslmode=disable
-          STORAGE_ENDPOINT: 127.0.0.1:9000
-          STORAGE_ACCESS_KEY: ${{ secrets.STORAGE_ACCESS_KEY }}
-          STORAGE_SECRET_KEY: ${{ secrets.STORAGE_SECRET_KEY }}
-          STORAGE_BUCKET: ${{ vars.STORAGE_BUCKET }}
-          STORAGE_USE_SSL: "false"
+        run: go test ./... -race

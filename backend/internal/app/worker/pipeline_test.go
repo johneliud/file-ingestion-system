@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/contents"
@@ -90,7 +91,7 @@ func newFixture(t *testing.T) *fixture {
 	order := &callOrder{}
 	f := &fixture{
 		jobs:      &fakeJobQueue{renewApplied: true},
-		documents: &fakeDocumentRepository{markExtractingApplied: true, markSummarizingApplied: true, document: activeDocument(), order: order},
+		documents: &fakeDocumentRepository{markExtractingApplied: true, completeExtractionApplied: true, order: order},
 		contents:  &fakeContentRepository{result: extractedContent()},
 		store:     &fakeObjectStore{content: []byte(testStoredDocument), order: order},
 		engine:    &fakeEngine{result: twoPageResult()},
@@ -125,10 +126,6 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) run(ctx context.Context) {
 	f.pipeline.run(ctx, claimedJob())
-}
-
-func activeDocument() *documents.Document {
-	return &documents.Document{ID: testDocumentID, UserID: testUserID, DeletionStatus: "active"}
 }
 
 func extractedContent() *contents.Result {
@@ -263,11 +260,13 @@ func TestRunStoresTheExtractedResultAndCompletesTheJob(t *testing.T) {
 	if marks := f.documents.markedExtracting(); len(marks) != 1 {
 		t.Errorf("MarkExtracting() calls = %d, want the extraction stage entered once", len(marks))
 	}
-	if marks := f.documents.markedSummarizing(); len(marks) != 1 {
-		t.Errorf("MarkSummarizing() calls = %d, want the summarization stage entered once", len(marks))
+	extractionCompletions := f.documents.extractionCompletions()
+	if len(extractionCompletions) != 1 {
+		t.Fatalf("CompleteExtraction() calls = %d, want the summarization stage entered once", len(extractionCompletions))
 	}
-	if f.documents.confirmations() < 1 {
-		t.Error("the document was never re-read before its result was stored")
+	if extractionCompletions[0].userID != testUserID || extractionCompletions[0].documentID != testDocumentID || extractionCompletions[0].leaseToken != testLeaseToken {
+		t.Errorf("CompleteExtraction() scope = (%s, %s, %s), want the owner, document and lease of the job",
+			extractionCompletions[0].userID, extractionCompletions[0].documentID, extractionCompletions[0].leaseToken)
 	}
 }
 
@@ -291,6 +290,9 @@ func TestRunFailsATextFreeDocumentPermanently(t *testing.T) {
 	failures := f.jobs.recordedFailures()
 	if len(failures) != 1 {
 		t.Fatalf("Fail() calls = %d, want the empty content reported once", len(failures))
+	}
+	if !failures[0].permanent {
+		t.Error("Fail() was not permanent, want the empty content to fail the job immediately")
 	}
 	if !errors.Is(failures[0].cause, summarizer.ErrEmptyContent) {
 		t.Errorf("Fail() cause = %v, want the empty content reported", failures[0].cause)
@@ -400,8 +402,8 @@ func TestRunEntersTheExtractionStageBeforeItReadsTheStoredObject(t *testing.T) {
 	if saves := f.contents.saved(); len(saves) != 0 {
 		t.Errorf("Save() calls = %d, want no result for an unread document", len(saves))
 	}
-	if marks := f.documents.markedSummarizing(); len(marks) != 0 {
-		t.Errorf("MarkSummarizing() calls = %d, want the summarization stage left unreached", len(marks))
+	if completions := f.documents.extractionCompletions(); len(completions) != 0 {
+		t.Errorf("CompleteExtraction() calls = %d, want the summarization stage left unreached", len(completions))
 	}
 }
 
@@ -520,11 +522,11 @@ func TestRunLeavesADocumentThatStoppedBeingEligible(t *testing.T) {
 
 func TestRunCommitsNothingForADocumentThatEnteredDeletion(t *testing.T) {
 	f := newFixture(t)
-	f.documents.document = &documents.Document{ID: testDocumentID, UserID: testUserID, DeletionStatus: "deleting"}
+	f.documents.completeExtractionApplied = false
 	f.run(context.Background())
 
 	if saves := f.contents.saved(); len(saves) != 0 {
-		t.Errorf("Save() calls = %d, want no result committed for a document under deletion", len(saves))
+		t.Errorf("SaveInTx() calls = %d, want no result committed for a document under deletion", len(saves))
 	}
 	if completions := f.summarization.completions.recordedCompletions(); len(completions) != 0 {
 		t.Errorf("Complete() calls = %+v, want nothing settled for a document under deletion", completions)
@@ -563,6 +565,9 @@ func TestRunLeavesTheRunRunningForAResumeAfterARetryableFailure(t *testing.T) {
 	if len(failures) != 1 {
 		t.Fatalf("Fail() calls = %d, want the retryable failure recorded once", len(failures))
 	}
+	if failures[0].permanent {
+		t.Error("Fail() was permanent, want the retryable failure requeued")
+	}
 	if !summarization.IsRetryable(failures[0].cause) {
 		t.Errorf("Fail() cause = %v, want the retryable failure reported", failures[0].cause)
 	}
@@ -583,6 +588,9 @@ func TestRunSettlesTheRunFailedAfterAPermanentFailure(t *testing.T) {
 	failures := f.jobs.recordedFailures()
 	if len(failures) != 1 {
 		t.Fatalf("Fail() calls = %d, want the permanent failure recorded once", len(failures))
+	}
+	if !failures[0].permanent {
+		t.Error("Fail() was not permanent, want the job failed on the first attempt")
 	}
 	if !errors.Is(failures[0].cause, summarizer.ErrInvalidOutput) {
 		t.Errorf("Fail() cause = %v, want the permanent failure reported", failures[0].cause)
@@ -613,6 +621,9 @@ func TestRunSettlesNoRunThatCouldNotBeLoaded(t *testing.T) {
 	if len(failures) != 1 {
 		t.Fatalf("Fail() calls = %d, want the permanent failure recorded once", len(failures))
 	}
+	if !failures[0].permanent {
+		t.Error("Fail() was not permanent, want the job failed on the first attempt")
+	}
 	if !errors.Is(failures[0].cause, summarizer.ErrInvalidOutput) {
 		t.Errorf("Fail() cause = %v, want the permanent failure reported", failures[0].cause)
 	}
@@ -636,6 +647,9 @@ func TestRunLeavesTheRunRunningWhenTheSettleFails(t *testing.T) {
 	failures := f.jobs.recordedFailures()
 	if len(failures) != 1 {
 		t.Fatalf("Fail() calls = %d, want the permanent failure recorded once", len(failures))
+	}
+	if !failures[0].permanent {
+		t.Error("Fail() was not permanent, want the job failed on the first attempt")
 	}
 	if !errors.Is(failures[0].cause, summarizer.ErrInvalidOutput) {
 		t.Errorf("Fail() cause = %v, want the permanent failure reported", failures[0].cause)
@@ -674,9 +688,12 @@ func TestLoadChunksReadsTheStoredResultAndMapsTheContentsSentinelsToAnUnavailabl
 
 func TestRunDoesNotSummarizeADocumentThatStoppedBeingEligible(t *testing.T) {
 	f := newFixture(t)
-	f.documents.markSummarizingApplied = false
+	f.documents.completeExtractionApplied = false
 	f.run(context.Background())
 
+	if saves := f.contents.saved(); len(saves) != 0 {
+		t.Errorf("SaveInTx() calls = %d, want nothing stored for a document that left the lifecycle", len(saves))
+	}
 	if attempts := f.summarization.engine.recordedRequests(); len(attempts) != 0 {
 		t.Errorf("Summarize() calls = %d, want no attempt for a document that left the lifecycle", len(attempts))
 	}
@@ -856,6 +873,7 @@ type failCall struct {
 	documentID uuid.UUID
 	leaseToken uuid.UUID
 	cause      error
+	permanent  bool
 }
 
 type claimOutcome struct {
@@ -895,13 +913,26 @@ func (f *fakeJobQueue) Renew(context.Context, uuid.UUID, uuid.UUID) (bool, error
 }
 
 func (f *fakeJobQueue) Fail(ctx context.Context, documentID, leaseToken uuid.UUID, cause error) (bool, error) {
+	return f.recordFailure(ctx, documentID, leaseToken, cause, false)
+}
+
+func (f *fakeJobQueue) FailPermanently(ctx context.Context, documentID, leaseToken uuid.UUID, cause error) (bool, error) {
+	return f.recordFailure(ctx, documentID, leaseToken, cause, true)
+}
+
+func (f *fakeJobQueue) recordFailure(ctx context.Context, documentID, leaseToken uuid.UUID, cause error, permanent bool) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	f.failures = append(f.failures, failCall{documentID: documentID, leaseToken: leaseToken, cause: cause})
+	f.failures = append(f.failures, failCall{
+		documentID: documentID,
+		leaseToken: leaseToken,
+		cause:      cause,
+		permanent:  permanent,
+	})
 
 	return true, nil
 }
@@ -949,34 +980,22 @@ func (f *fakeJobQueue) recordedFailures() []failCall {
 type fakeDocumentRepository struct {
 	mu sync.Mutex
 
-	marks       []uuid.UUID
-	summarizing []uuid.UUID
-	reads       int
-	document    *documents.Document
-	order       *callOrder
-
-	markExtractingApplied  bool
-	markExtractingErr      error
-	markSummarizingApplied bool
-	markSummarizingErr     error
+	marks                     []uuid.UUID
+	completions               []extractionCompletion
+	order                     *callOrder
+	markExtractingApplied     bool
+	markExtractingErr         error
+	completeExtractionApplied bool
+	completeExtractionErr     error
 }
 
-func (f *fakeDocumentRepository) GetByID(ctx context.Context, _, _ uuid.UUID) (*documents.Document, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	f.reads++
-	if f.document == nil {
-		return nil, documents.ErrNotFound
-	}
-
-	return f.document, nil
+type extractionCompletion struct {
+	userID     uuid.UUID
+	documentID uuid.UUID
+	leaseToken uuid.UUID
 }
 
-func (f *fakeDocumentRepository) MarkExtracting(ctx context.Context, _, _ uuid.UUID) (bool, error) {
+func (f *fakeDocumentRepository) MarkExtracting(ctx context.Context, _, _, _ uuid.UUID) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -989,16 +1008,34 @@ func (f *fakeDocumentRepository) MarkExtracting(ctx context.Context, _, _ uuid.U
 	return f.markExtractingApplied, f.markExtractingErr
 }
 
-func (f *fakeDocumentRepository) MarkSummarizing(ctx context.Context, _, _ uuid.UUID) (bool, error) {
+func (f *fakeDocumentRepository) CompleteExtraction(ctx context.Context, userID, documentID, leaseToken uuid.UUID, complete documents.ExtractionCompleteFunc) (bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
 	if err := ctx.Err(); err != nil {
+		f.mu.Unlock()
+
 		return false, err
 	}
-	f.summarizing = append(f.summarizing, testDocumentID)
+	f.completions = append(f.completions, extractionCompletion{
+		userID:     userID,
+		documentID: documentID,
+		leaseToken: leaseToken,
+	})
+	applied, err := f.completeExtractionApplied, f.completeExtractionErr
+	f.mu.Unlock()
 
-	return f.markSummarizingApplied, f.markSummarizingErr
+	if err != nil {
+		return false, err
+	}
+	if !applied {
+		return false, nil
+	}
+	if complete != nil {
+		if err := complete(ctx, nil); err != nil {
+			return false, err
+		}
+	}
+
+	return true, nil
 }
 
 func (f *fakeDocumentRepository) markedExtracting() []uuid.UUID {
@@ -1008,18 +1045,11 @@ func (f *fakeDocumentRepository) markedExtracting() []uuid.UUID {
 	return append([]uuid.UUID(nil), f.marks...)
 }
 
-func (f *fakeDocumentRepository) markedSummarizing() []uuid.UUID {
+func (f *fakeDocumentRepository) extractionCompletions() []extractionCompletion {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return append([]uuid.UUID(nil), f.summarizing...)
-}
-
-func (f *fakeDocumentRepository) confirmations() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return f.reads
+	return append([]extractionCompletion(nil), f.completions...)
 }
 
 type fakeContentRepository struct {
@@ -1035,7 +1065,7 @@ type savedResult struct {
 	params     contents.SaveParams
 }
 
-func (f *fakeContentRepository) Save(ctx context.Context, userID, documentID uuid.UUID, params contents.SaveParams) error {
+func (f *fakeContentRepository) SaveInTx(ctx context.Context, _ pgx.Tx, userID, documentID uuid.UUID, params contents.SaveParams) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 

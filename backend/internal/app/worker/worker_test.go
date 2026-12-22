@@ -5,14 +5,19 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	platformapp "github.com/johneliud/file-ingestion-system/backend/internal/app"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/database"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/documents"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/jobs"
 	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
+	"github.com/johneliud/file-ingestion-system/backend/internal/platform/storage"
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/summarization"
 )
 
@@ -55,16 +60,26 @@ func buildApplicationDependencies(t *testing.T) *platformapp.Dependencies {
 func startupWorkerConfig() config.WorkerConfig {
 	return config.WorkerConfig{
 		Storage: config.StorageConfig{
-			Endpoint:       "127.0.0.1:9000",
-			AccessKey:      "minioadmin",
-			SecretKey:      "minioadmin",
-			Bucket:         "documents",
-			MaxUploadBytes: 25 * 1024 * 1024,
+			Endpoint:         "127.0.0.1:9000",
+			AccessKey:        "minioadmin",
+			SecretKey:        "minioadmin",
+			Bucket:           "documents",
+			MaxUploadBytes:   25 * 1024 * 1024,
+			UploadStaleAfter: 10 * time.Minute,
 		},
 		Extraction: config.ExtractionConfig{
 			Timeout:     30 * time.Second,
 			MaxPDFBytes: 25 * 1024 * 1024,
 			MaxPages:    1000,
+		},
+		Cleanup: config.CleanupConfig{
+			Concurrency:          1,
+			LeaseDuration:        2 * time.Minute,
+			LeaseRenewalInterval: 30 * time.Second,
+			BackoffBase:          30 * time.Second,
+			BackoffMax:           time.Hour,
+			RecoveryInterval:     30 * time.Second,
+			RecoveryBatchSize:    50,
 		},
 		Summarization: config.OpenRouterConfig{
 			APIKey:          "test-openrouter-key",
@@ -82,6 +97,8 @@ func startupWorkerConfig() config.WorkerConfig {
 				LeaseRenewalInterval: 30 * time.Second,
 				FirstRetryDelay:      30 * time.Second,
 				SecondRetryDelay:     2 * time.Minute,
+				RecoveryInterval:     30 * time.Second,
+				RecoveryBatchSize:    50,
 			},
 		},
 	}
@@ -340,6 +357,215 @@ func waitForCompletions(t *testing.T, f *fixture, want int) {
 	}
 	t.Fatalf("the pipeline settled %d jobs, want at least %d",
 		len(f.summarization.completions.recordedCompletions()), want)
+}
+
+func TestRunSchedulesBothRecoveryLoopsAndStopsOnCancellation(t *testing.T) {
+	f := newFixture(t)
+	app := f.application(t, 1)
+	jobRecovery := &fakeJobRecovery{
+		callsForTest: make(chan struct{}, 64),
+		result: jobs.RecoveryResult{
+			Requeued: 1,
+			Jobs: []jobs.RecoveredJob{{
+				ID: testJobID, DocumentID: testDocumentID, Outcome: jobs.RecoveryOutcomeRequeued,
+			}},
+		},
+	}
+	uploadRecovery := &fakeUploadRecovery{
+		callsForTest: make(chan struct{}, 64),
+		result: documents.RecoveryResult{
+			Failed: 1, RemovedObjects: 1, FailedDocumentIDs: []uuid.UUID{testDocumentID},
+		},
+	}
+	app.jobRecovery = jobRecovery
+	app.uploadRecovery = uploadRecovery
+	app.store = f.store
+	app.recovery = recoverySchedule{
+		interval:   10 * time.Millisecond,
+		batchSize:  7,
+		staleAfter: 3 * time.Minute,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx)
+	}()
+
+	waitForRecoveryCalls(t, jobRecovery.callsForTest, 2)
+	waitForRecoveryCalls(t, uploadRecovery.callsForTest, 2)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("application did not stop its recovery loops after cancellation")
+	}
+
+	batchSizes := jobRecovery.recordedBatchSizes()
+	if len(batchSizes) < 2 {
+		t.Fatalf("RecoverExpired() calls = %d, want the scheduled loop to run repeatedly", len(batchSizes))
+	}
+	for _, batchSize := range batchSizes {
+		if batchSize != 7 {
+			t.Errorf("RecoverExpired() batch size = %d, want 7", batchSize)
+		}
+	}
+
+	options := uploadRecovery.recordedOptions()
+	if len(options) < 2 {
+		t.Fatalf("RecoverStaleUploads() calls = %d, want the scheduled loop to run repeatedly", len(options))
+	}
+	for _, opts := range options {
+		if opts.StaleAfter != 3*time.Minute || opts.BatchSize != 7 {
+			t.Errorf("RecoverStaleUploads() options = %+v, want stale after 3m and batch size 7", opts)
+		}
+	}
+	if stores := uploadRecovery.recordedStores(); len(stores) == 0 || stores[0] != f.store {
+		t.Errorf("RecoverStaleUploads() store = %v, want the configured object store", stores)
+	}
+}
+
+func TestRunKeepsRecoveringAfterARecoveryFailure(t *testing.T) {
+	f := newFixture(t)
+	app := f.application(t, 1)
+	jobRecovery := &fakeJobRecovery{
+		err:          errors.New("the database refused the recovery"),
+		callsForTest: make(chan struct{}, 64),
+	}
+	app.jobRecovery = jobRecovery
+	app.recovery = recoverySchedule{
+		interval:  10 * time.Millisecond,
+		batchSize: 7,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for jobRecovery.callCount() < 2 {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("the recovery loop stopped after a failure, want it to retry on the schedule")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("application did not stop after cancellation")
+	}
+}
+
+type fakeJobRecovery struct {
+	mu           sync.Mutex
+	calls        int
+	batchSizes   []int
+	result       jobs.RecoveryResult
+	err          error
+	callsForTest chan struct{}
+}
+
+func (f *fakeJobRecovery) RecoverExpired(ctx context.Context, batchSize int) (jobs.RecoveryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return jobs.RecoveryResult{}, err
+	}
+
+	f.mu.Lock()
+	f.calls++
+	f.batchSizes = append(f.batchSizes, batchSize)
+	f.mu.Unlock()
+
+	select {
+	case f.callsForTest <- struct{}{}:
+	default:
+	}
+
+	return f.result, f.err
+}
+
+func (f *fakeJobRecovery) recordedBatchSizes() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]int(nil), f.batchSizes...)
+}
+
+func (f *fakeJobRecovery) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.calls
+}
+
+type fakeUploadRecovery struct {
+	mu           sync.Mutex
+	calls        int
+	stores       []storage.ObjectStorage
+	options      []documents.RecoveryOptions
+	result       documents.RecoveryResult
+	err          error
+	callsForTest chan struct{}
+}
+
+func (f *fakeUploadRecovery) RecoverStaleUploads(
+	ctx context.Context,
+	store storage.ObjectStorage,
+	opts documents.RecoveryOptions,
+) (documents.RecoveryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return documents.RecoveryResult{}, err
+	}
+
+	f.mu.Lock()
+	f.calls++
+	f.stores = append(f.stores, store)
+	f.options = append(f.options, opts)
+	f.mu.Unlock()
+
+	select {
+	case f.callsForTest <- struct{}{}:
+	default:
+	}
+
+	return f.result, f.err
+}
+
+func (f *fakeUploadRecovery) recordedStores() []storage.ObjectStorage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]storage.ObjectStorage(nil), f.stores...)
+}
+
+func (f *fakeUploadRecovery) recordedOptions() []documents.RecoveryOptions {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]documents.RecoveryOptions(nil), f.options...)
+}
+
+func waitForRecoveryCalls(t *testing.T, calls <-chan struct{}, want int) {
+	t.Helper()
+
+	for range want {
+		select {
+		case <-calls:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the recovery loop did not run on its schedule")
+		}
+	}
 }
 
 func waitForClaimFailure(t *testing.T, f *fixture, cause error) {

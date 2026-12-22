@@ -69,11 +69,22 @@ func NewRepository(pool *pgxpool.Pool) (*Repository, error) {
 
 // Save stores a document's extraction result and its chunks, replacing any previous result transactionally so a retry can never leave duplicate or partial chunks.
 func (r *Repository) Save(ctx context.Context, userID, documentID uuid.UUID, params SaveParams) error {
-	if userID == uuid.Nil {
-		return errors.New("save extraction result: user id is required")
+	if err := validateSaveTarget(userID, documentID); err != nil {
+		return err
 	}
-	if documentID == uuid.Nil {
-		return fmt.Errorf("save extraction result for document %s for user %s: %w", documentID, userID, ErrDocumentNotFound)
+
+	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return r.SaveInTx(ctx, tx, userID, documentID, params)
+	})
+}
+
+// SaveInTx stores a document's extraction result and its chunks inside the caller's transaction, replacing any previous result atomically with the caller's other writes and scoping the replacement to the owning user.
+func (r *Repository) SaveInTx(ctx context.Context, tx pgx.Tx, userID, documentID uuid.UUID, params SaveParams) error {
+	if err := validateSaveTarget(userID, documentID); err != nil {
+		return err
+	}
+	if tx == nil {
+		return errors.New("save extraction result: transaction is required")
 	}
 
 	result, err := deriveResult(params)
@@ -83,7 +94,7 @@ func (r *Repository) Save(ctx context.Context, userID, documentID uuid.UUID, par
 
 	const ownerQuery = `SELECT 1 FROM documents WHERE id = $1 AND user_id = $2`
 	var owned int
-	if err := r.pool.QueryRow(ctx, ownerQuery, documentID, userID).Scan(&owned); err != nil {
+	if err := tx.QueryRow(ctx, ownerQuery, documentID, userID).Scan(&owned); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("save extraction result for document %s for user %s: %w", documentID, userID, ErrDocumentNotFound)
 		}
@@ -97,27 +108,31 @@ func (r *Repository) Save(ctx context.Context, userID, documentID uuid.UUID, par
 	const insertChunkQuery = `INSERT INTO document_content_chunks (document_id, chunk_index, page_number, text, character_count)
 		VALUES ($1, $2, $3, $4, $5)`
 
-	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, deleteChunksQuery, documentID); err != nil {
-			return fmt.Errorf("delete previous chunks of document %s: %w", documentID, err)
-		}
-		if _, err := tx.Exec(ctx, deleteResultQuery, documentID); err != nil {
-			return fmt.Errorf("delete previous extraction result of document %s: %w", documentID, err)
-		}
-		if _, err := tx.Exec(ctx, insertResultQuery, documentID, result.Extractor, result.PageCount, result.ChunkCount, result.CharacterCount); err != nil {
-			return fmt.Errorf("insert extraction result of document %s: %w", documentID, err)
-		}
+	if _, err := tx.Exec(ctx, deleteChunksQuery, documentID); err != nil {
+		return fmt.Errorf("save extraction result for document %s: delete previous chunks: %w", documentID, err)
+	}
+	if _, err := tx.Exec(ctx, deleteResultQuery, documentID); err != nil {
+		return fmt.Errorf("save extraction result for document %s: delete previous result: %w", documentID, err)
+	}
+	if _, err := tx.Exec(ctx, insertResultQuery, documentID, result.Extractor, result.PageCount, result.ChunkCount, result.CharacterCount); err != nil {
+		return fmt.Errorf("save extraction result for document %s: insert extraction result: %w", documentID, err)
+	}
 
-		for _, chunk := range result.Chunks {
-			if _, err := tx.Exec(ctx, insertChunkQuery, documentID, chunk.Index, chunk.PageNumber, chunk.Text, chunk.CharacterCount); err != nil {
-				return fmt.Errorf("insert chunk %d: %w", chunk.Index, err)
-			}
+	for _, chunk := range result.Chunks {
+		if _, err := tx.Exec(ctx, insertChunkQuery, documentID, chunk.Index, chunk.PageNumber, chunk.Text, chunk.CharacterCount); err != nil {
+			return fmt.Errorf("save extraction result for document %s: insert chunk %d: %w", documentID, chunk.Index, err)
 		}
+	}
 
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("save extraction result for document %s: %w", documentID, err)
+	return nil
+}
+
+func validateSaveTarget(userID, documentID uuid.UUID) error {
+	if userID == uuid.Nil {
+		return errors.New("save extraction result: user id is required")
+	}
+	if documentID == uuid.Nil {
+		return fmt.Errorf("save extraction result for document %s for user %s: %w", documentID, userID, ErrDocumentNotFound)
 	}
 
 	return nil

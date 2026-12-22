@@ -51,6 +51,7 @@ export class DocumentDetails implements AfterViewInit {
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
   private readonly heading = viewChild<ElementRef<HTMLElement>>('detailsHeading');
+  private readonly deleteDialog = viewChild<ElementRef<HTMLDialogElement>>('deleteDialog');
 
   private currentId: string | null = null;
   private summaryRequestedFor: string | null = null;
@@ -88,6 +89,10 @@ export class DocumentDetails implements AfterViewInit {
   protected readonly downloadStatus = signal<'idle' | 'downloading' | 'error'>('idle');
   protected readonly downloadError = signal<DocumentError | null>(null);
 
+  protected readonly deleteStatus = signal<'idle' | 'deleting' | 'error'>('idle');
+  protected readonly deleteError = signal<DocumentError | null>(null);
+  private readonly deletionAccepted = signal(false);
+
   protected readonly stages = computed<readonly StageView[]>(() => {
     const document = this.document();
     return document === null ? [] : processingStages(document);
@@ -98,7 +103,23 @@ export class DocumentDetails implements AfterViewInit {
     return document !== null && pipelineFailed(document);
   });
 
-  protected readonly isDeleting = computed(() => this.document()?.deletion_status === 'deleting');
+  protected readonly isDeleting = computed(
+    () => this.deletionAccepted() || this.document()?.deletion_status === 'deleting',
+  );
+  protected readonly canDelete = computed(() => {
+    const document = this.document();
+    if (document === null || this.loadStatus() !== 'ready' || this.isDeleting()) {
+      return false;
+    }
+    return document.upload_status === 'uploaded' || document.upload_status === 'failed';
+  });
+  protected readonly deleteBlocked = computed(() => {
+    if (this.deleteStatus() === 'deleting') {
+      return true;
+    }
+    const kind = this.deleteError()?.kind;
+    return kind === 'not-found' || kind === 'session-expired';
+  });
   protected readonly isCompleted = computed(
     () => this.document()?.processing_status === 'completed',
   );
@@ -165,10 +186,21 @@ export class DocumentDetails implements AfterViewInit {
   });
 
   protected readonly needsSignIn = computed(() =>
-    [this.loadError(), this.summaryError(), this.downloadError()].some(
+    [this.loadError(), this.summaryError(), this.downloadError(), this.deleteError()].some(
       (error) => error?.kind === 'session-expired',
     ),
   );
+
+  protected readonly deleteErrorTitle = computed(() => {
+    switch (this.deleteError()?.kind) {
+      case 'not-found':
+        return 'Document not found';
+      case 'session-expired':
+        return 'Your session has ended';
+      default:
+        return 'Could not delete this document';
+    }
+  });
 
   protected readonly loadErrorTitle = computed(() => {
     switch (this.loadError()?.kind) {
@@ -247,6 +279,12 @@ export class DocumentDetails implements AfterViewInit {
       }
       this.loadSummary(document.id);
     });
+
+    effect(() => {
+      if (this.isDeleting()) {
+        this.closeDialogElement();
+      }
+    });
   }
 
   ngAfterViewInit(): void {
@@ -261,6 +299,57 @@ export class DocumentDetails implements AfterViewInit {
   protected retrySummary(): void {
     const id = this.document()?.id ?? '';
     this.loadSummary(id);
+  }
+
+  protected openDeleteDialog(): void {
+    if (!this.canDelete() || this.deleteBlocked()) {
+      return;
+    }
+    const dialog = this.deleteDialog()?.nativeElement;
+    if (dialog !== undefined && !dialog.open) {
+      dialog.showModal();
+    }
+  }
+
+  protected onDeleteDialogClose(): void {
+    const dialog = this.deleteDialog()?.nativeElement;
+    if (dialog === undefined) {
+      return;
+    }
+    const outcome = dialog.returnValue;
+    dialog.returnValue = '';
+    if (outcome === 'confirm') {
+      this.deleteDocument();
+    }
+  }
+
+  protected deleteDocument(): void {
+    const document = this.document();
+    if (document === null || !this.canDelete() || this.deleteBlocked()) {
+      return;
+    }
+
+    const id = document.id;
+    this.deleteStatus.set('deleting');
+    this.deleteError.set(null);
+
+    this.documentsService
+      .deleteDocument(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.handleDeleteAccepted(id),
+        error: (error: unknown) => {
+          if (this.currentId !== id) {
+            return;
+          }
+          const failure = asDocumentError(error, DOCUMENT_MESSAGES.server);
+          this.deleteStatus.set('error');
+          this.deleteError.set(failure);
+          if (failure.kind === 'not-found' || failure.kind === 'session-expired') {
+            this.focusHeading();
+          }
+        },
+      });
   }
 
   protected download(): void {
@@ -333,6 +422,7 @@ export class DocumentDetails implements AfterViewInit {
   }
 
   private load(id: string): void {
+    this.closeDialogElement();
     this.loadStatus.set('loading');
     this.loadError.set(null);
     this.loadedDocument.set(null);
@@ -341,6 +431,9 @@ export class DocumentDetails implements AfterViewInit {
     this.summaryError.set(null);
     this.downloadStatus.set('idle');
     this.downloadError.set(null);
+    this.deleteStatus.set('idle');
+    this.deleteError.set(null);
+    this.deletionAccepted.set(false);
     this.summaryRequestedFor = null;
 
     if (id === '') {
@@ -397,6 +490,57 @@ export class DocumentDetails implements AfterViewInit {
     URL.revokeObjectURL(url);
     this.downloadStatus.set('idle');
     this.notifications.success('Summary downloaded.');
+  }
+
+  private handleDeleteAccepted(id: string): void {
+    if (this.currentId !== id) {
+      return;
+    }
+    this.notifications.success(DOCUMENT_MESSAGES.deleteAccepted);
+    this.documentsService
+      .refresh()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ error: () => undefined });
+
+    this.documentsService
+      .getDocument(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated) => {
+          if (this.currentId !== id) {
+            return;
+          }
+          this.loadedDocument.set(updated);
+          this.deletionAccepted.set(false);
+          this.deleteStatus.set('idle');
+          this.focusHeading();
+        },
+        error: (error: unknown) => {
+          if (this.currentId !== id) {
+            return;
+          }
+          const failure = asDocumentError(error, DOCUMENT_MESSAGES.unreadableResponse);
+          this.deleteStatus.set('idle');
+          if (failure.kind === 'not-found') {
+            this.loadedDocument.set(null);
+            this.loadError.set(failure);
+            this.loadStatus.set('error');
+          } else if (failure.kind === 'session-expired') {
+            this.deleteError.set(failure);
+          } else {
+            this.deletionAccepted.set(true);
+          }
+          this.focusHeading();
+        },
+      });
+  }
+
+  private closeDialogElement(): void {
+    const dialog = this.deleteDialog()?.nativeElement;
+    if (dialog !== undefined && dialog.open) {
+      dialog.returnValue = '';
+      dialog.close();
+    }
   }
 
   private focusHeading(): void {

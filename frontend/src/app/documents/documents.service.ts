@@ -73,6 +73,26 @@ export class DocumentsService {
       .pipe(catchError((error: unknown) => this.handleFailure(error, describeDocumentReadFailure)));
   }
 
+  deleteDocument(id: string): Observable<void> {
+    return this.auth
+      .withCsrf((token) =>
+        this.http.delete(this.documentUrl(id), {
+          headers: this.headers(token),
+          withCredentials: true,
+          observe: 'response',
+        }),
+      )
+      .pipe(
+        map((response) => {
+          if (response.status !== 202) {
+            throw { kind: 'contract', message: DOCUMENT_MESSAGES.unreadableResponse };
+          }
+          return undefined;
+        }),
+        catchError((error: unknown) => this.handleFailure(error, describeDocumentDeleteFailure)),
+      );
+  }
+
   getSummary(id: string): Observable<SummaryResponse> {
     return this.http
       .get<SummaryResponse>(this.summaryUrl(id), {
@@ -168,6 +188,25 @@ function describeDocumentReadFailure(error: unknown): DocumentError {
       return { kind: 'network', message: DOCUMENT_MESSAGES.network };
     case 404:
       return { kind: 'not-found', message: DOCUMENT_MESSAGES.notFound };
+    default:
+      return { kind: 'server', message: DOCUMENT_MESSAGES.server };
+  }
+}
+
+function describeDocumentDeleteFailure(error: unknown): DocumentError {
+  if (!(error instanceof HttpErrorResponse)) {
+    return { kind: 'contract', message: DOCUMENT_MESSAGES.unreadableResponse };
+  }
+
+  switch (error.status) {
+    case 0:
+      return { kind: 'network', message: DOCUMENT_MESSAGES.network };
+    case 403:
+      return { kind: 'forbidden', message: DOCUMENT_MESSAGES.forbidden };
+    case 404:
+      return { kind: 'not-found', message: DOCUMENT_MESSAGES.notFound };
+    case 409:
+      return { kind: 'request', message: DOCUMENT_MESSAGES.deleteUploadInProgress };
     default:
       return { kind: 'server', message: DOCUMENT_MESSAGES.server };
   }

@@ -36,6 +36,11 @@ const (
 
 var errMultipleParts = errors.New("the request must carry exactly one file part")
 
+const (
+	documentNotFoundMessage = "document not found"
+	uploadInProgressMessage = "document upload is still in progress"
+)
+
 type documentDependencies struct {
 	repository             documentRepository
 	jobs                   jobQueue
@@ -61,6 +66,7 @@ func (d documentDependencies) mountDocumentRoutes(routes *gin.RouterGroup, authe
 	documentRoutes.GET("", handlers.list)
 	documentRoutes.GET("/events", handlers.events)
 	documentRoutes.GET("/:id", handlers.read)
+	documentRoutes.DELETE("/:id", handlers.requestDeletion)
 	documentRoutes.GET("/:id/summary", handlers.readSummary)
 	documentRoutes.GET("/:id/summary/download", handlers.downloadSummary)
 }
@@ -69,6 +75,7 @@ type documentRepository interface {
 	Reserve(ctx context.Context, params documents.ReserveParams) (*documents.Document, error)
 	CompleteUpload(ctx context.Context, userID, documentID uuid.UUID, fileSizeBytes int64, digest string, complete documents.CompleteUploadFunc) (bool, error)
 	MarkFailed(ctx context.Context, userID, documentID uuid.UUID) (bool, error)
+	RequestDeletion(ctx context.Context, userID, documentID uuid.UUID) (bool, error)
 	GetByID(ctx context.Context, userID, documentID uuid.UUID) (*documents.Document, error)
 	ListByUser(ctx context.Context, userID uuid.UUID) ([]*documents.Document, error)
 }
@@ -143,6 +150,10 @@ func (s documentService) Get(ctx context.Context, userID, documentID uuid.UUID) 
 
 func (s documentService) List(ctx context.Context, userID uuid.UUID) ([]*documents.Document, error) {
 	return s.repository.ListByUser(ctx, userID)
+}
+
+func (s documentService) RequestDeletion(ctx context.Context, userID, documentID uuid.UUID) (bool, error) {
+	return s.repository.RequestDeletion(ctx, userID, documentID)
 }
 
 func (s documentService) stream(ctx context.Context, document *documents.Document, inspection validation.Inspection) (string, int64, error) {
@@ -271,7 +282,7 @@ func (h documentHandlers) read(c *gin.Context) {
 
 	documentID, err := uuid.Parse(c.Param(documentIDParam))
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "document not found"})
+		c.JSON(http.StatusNotFound, gin.H{"error": documentNotFoundMessage})
 		return
 	}
 
@@ -305,6 +316,27 @@ func (h documentHandlers) list(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"documents": views})
 }
 
+func (h documentHandlers) requestDeletion(c *gin.Context) {
+	userID, ok := currentUserID(c)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	documentID, err := uuid.Parse(c.Param(documentIDParam))
+	if err != nil || documentID == uuid.Nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": documentNotFoundMessage})
+		return
+	}
+
+	if _, err := h.service.RequestDeletion(c.Request.Context(), userID, documentID); err != nil {
+		writeDocumentFailure(c, h.logger, err)
+		return
+	}
+
+	c.Status(http.StatusAccepted)
+}
+
 func writeDocumentFailure(c *gin.Context, logger *slog.Logger, err error) {
 	switch {
 	case errors.Is(err, validation.ErrUnsupportedExtension):
@@ -314,7 +346,9 @@ func writeDocumentFailure(c *gin.Context, logger *slog.Logger, err error) {
 	case errors.Is(err, storage.ErrObjectTooLarge), errors.Is(err, validation.ErrTooLarge):
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "upload exceeds the size limit"})
 	case errors.Is(err, documents.ErrNotFound):
-		c.JSON(http.StatusNotFound, gin.H{"error": "document not found"})
+		c.JSON(http.StatusNotFound, gin.H{"error": documentNotFoundMessage})
+	case errors.Is(err, documents.ErrUploadInProgress):
+		c.JSON(http.StatusConflict, gin.H{"error": uploadInProgressMessage})
 	case errors.Is(err, validation.ErrEmptyContent), errors.Is(err, validation.ErrContentMismatch),
 		errors.Is(err, validation.ErrInvalidPDF):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid upload content"})

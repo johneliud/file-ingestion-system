@@ -392,23 +392,6 @@ func readSSEDocumentEvent(t *testing.T, reader *sseReader, timeout time.Duration
 	}
 }
 
-func waitForStreamEnd(t *testing.T, reader *sseReader, timeout time.Duration) {
-	t.Helper()
-
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	for {
-		select {
-		case _, ok := <-reader.lines:
-			if !ok {
-				return
-			}
-		case <-deadline.C:
-			t.Fatal("event stream did not close")
-		}
-	}
-}
-
 func decodeDocumentEvent(t *testing.T, data string) documentView {
 	t.Helper()
 
@@ -528,6 +511,10 @@ func (r *eventRepository) CompleteUpload(context.Context, uuid.UUID, uuid.UUID, 
 
 func (r *eventRepository) MarkFailed(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 	return false, errors.New("event test repository does not support MarkFailed")
+}
+
+func (r *eventRepository) RequestDeletion(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, errors.New("event test repository does not support RequestDeletion")
 }
 
 func (r *eventRepository) GetByID(_ context.Context, userID, documentID uuid.UUID) (*documents.Document, error) {

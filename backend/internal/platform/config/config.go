@@ -44,7 +44,7 @@ const (
 	defaultAPIShutdownTimeout      = 30 * time.Second
 	defaultAuthBaseURL             = "http://localhost:8080"
 	authSecretLength               = 32
-	defaultWorkerConcurrency       = 1
+	defaultWorkerConcurrency       = 2
 	defaultLogLevel                = "INFO"
 	defaultLogFormatText           = "text"
 	defaultLogFormatJSON           = "json"
@@ -103,6 +103,7 @@ type WorkerConfig struct {
 	Shared        SharedConfig
 	Storage       StorageConfig
 	Extraction    ExtractionConfig
+	Cleanup       CleanupConfig
 	Summarization OpenRouterConfig
 	Concurrency   int
 }
@@ -390,6 +391,11 @@ func loadWorker(envFile string) (WorkerConfig, error) {
 		return WorkerConfig{}, err
 	}
 
+	cleanup, err := loadCleanupConfig()
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+
 	storageConfig, err := loadStorageConfig()
 	if err != nil {
 		return WorkerConfig{}, err
@@ -404,6 +410,7 @@ func loadWorker(envFile string) (WorkerConfig, error) {
 		Shared:        shared,
 		Storage:       storageConfig,
 		Extraction:    extraction,
+		Cleanup:       cleanup,
 		Summarization: summarizationConfig,
 		Concurrency:   concurrency,
 	}, nil

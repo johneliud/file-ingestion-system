@@ -376,6 +376,117 @@ func TestLoadJobsConfig(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("rejects a lease renewal interval not shorter than the lease duration", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			leaseDuration string
+			leaseRenewal  string
+		}{
+			{name: "equal intervals", leaseDuration: "1m", leaseRenewal: "1m"},
+			{name: "renewal longer than lease", leaseDuration: "30s", leaseRenewal: "1m"},
+		}
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				setRequiredEnvironment(t, "test")
+				t.Setenv(jobLeaseDurationVariable, tt.leaseDuration)
+				t.Setenv(jobLeaseRenewalIntervalVariable, tt.leaseRenewal)
+
+				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, "JOB_LEASE_RENEWAL_INTERVAL must be shorter than JOB_LEASE_DURATION")
+			})
+		}
+	})
+}
+
+func TestLoadCleanupConfig(t *testing.T) {
+	clearConfigEnvironment(t)
+
+	t.Run("loads defaults", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+		setRequiredSummarization(t)
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		want := CleanupConfig{
+			Concurrency:          1,
+			LeaseDuration:        2 * time.Minute,
+			LeaseRenewalInterval: 30 * time.Second,
+			BackoffBase:          30 * time.Second,
+			BackoffMax:           time.Hour,
+			RecoveryInterval:     30 * time.Second,
+			RecoveryBatchSize:    50,
+		}
+		if got.Cleanup != want {
+			t.Errorf("Cleanup = %+v, want %+v", got.Cleanup, want)
+		}
+	})
+
+	t.Run("loads supplied values", func(t *testing.T) {
+		setRequiredEnvironment(t, "test")
+		setRequiredSummarization(t)
+		t.Setenv(cleanupConcurrencyVariable, "3")
+		t.Setenv(cleanupLeaseDurationVariable, "5m")
+		t.Setenv(cleanupLeaseRenewalIntervalVariable, "45s")
+		t.Setenv(cleanupBackoffBaseVariable, "10s")
+		t.Setenv(cleanupBackoffMaxVariable, "20m")
+		t.Setenv(cleanupRecoveryIntervalVariable, "15s")
+		t.Setenv(cleanupRecoveryBatchSizeVariable, "7")
+
+		got, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadWorker() error = %v", err)
+		}
+		want := CleanupConfig{
+			Concurrency:          3,
+			LeaseDuration:        5 * time.Minute,
+			LeaseRenewalInterval: 45 * time.Second,
+			BackoffBase:          10 * time.Second,
+			BackoffMax:           20 * time.Minute,
+			RecoveryInterval:     15 * time.Second,
+			RecoveryBatchSize:    7,
+		}
+		if got.Cleanup != want {
+			t.Errorf("Cleanup = %+v, want %+v", got.Cleanup, want)
+		}
+	})
+
+	t.Run("rejects invalid values", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			value string
+			want  string
+		}{
+			{name: "non-numeric concurrency", key: cleanupConcurrencyVariable, value: "many", want: "CLEANUP_CONCURRENCY must be an integer greater than zero"},
+			{name: "zero concurrency", key: cleanupConcurrencyVariable, value: "0", want: "CLEANUP_CONCURRENCY must be an integer greater than zero"},
+			{name: "negative concurrency", key: cleanupConcurrencyVariable, value: "-1", want: "CLEANUP_CONCURRENCY must be an integer greater than zero"},
+			{name: "invalid lease duration", key: cleanupLeaseDurationVariable, value: "soon", want: "CLEANUP_LEASE_DURATION must be a positive duration"},
+			{name: "zero lease duration", key: cleanupLeaseDurationVariable, value: "0s", want: "CLEANUP_LEASE_DURATION must be a positive duration"},
+			{name: "invalid lease renewal interval", key: cleanupLeaseRenewalIntervalVariable, value: "later", want: "CLEANUP_LEASE_RENEWAL_INTERVAL must be a positive duration"},
+			{name: "renewal not shorter than lease", key: cleanupLeaseRenewalIntervalVariable, value: "2m", want: "CLEANUP_LEASE_RENEWAL_INTERVAL must be shorter than CLEANUP_LEASE_DURATION"},
+			{name: "invalid backoff base", key: cleanupBackoffBaseVariable, value: "-1s", want: "CLEANUP_BACKOFF_BASE must be a positive duration"},
+			{name: "invalid backoff max", key: cleanupBackoffMaxVariable, value: "later", want: "CLEANUP_BACKOFF_MAX must be a positive duration"},
+			{name: "backoff max shorter than base", key: cleanupBackoffMaxVariable, value: "10s", want: "CLEANUP_BACKOFF_MAX must not be shorter than CLEANUP_BACKOFF_BASE"},
+			{name: "invalid recovery interval", key: cleanupRecoveryIntervalVariable, value: "0m", want: "CLEANUP_RECOVERY_INTERVAL must be a positive duration"},
+			{name: "non-numeric recovery batch size", key: cleanupRecoveryBatchSizeVariable, value: "many", want: "CLEANUP_RECOVERY_BATCH_SIZE must be an integer greater than zero"},
+			{name: "zero recovery batch size", key: cleanupRecoveryBatchSizeVariable, value: "0", want: "CLEANUP_RECOVERY_BATCH_SIZE must be an integer greater than zero"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				setRequiredEnvironment(t, "test")
+				setRequiredSummarization(t)
+				t.Setenv(tt.key, tt.value)
+
+				_, err := loadWorker(filepath.Join(t.TempDir(), "missing.env"))
+				assertErrorContains(t, err, tt.want)
+			})
+		}
+	})
 }
 
 func TestLoadWorker(t *testing.T) {
@@ -402,8 +513,8 @@ func TestLoadWorker(t *testing.T) {
 		if err != nil {
 			t.Fatalf("loadWorker() error = %v", err)
 		}
-		if got.Concurrency != defaultWorkerConcurrency {
-			t.Errorf("Concurrency = %d, want %d", got.Concurrency, defaultWorkerConcurrency)
+		if got.Concurrency != 2 {
+			t.Errorf("Concurrency = %d, want %d", got.Concurrency, 2)
 		}
 	})
 
@@ -766,6 +877,13 @@ func clearConfigEnvironment(t *testing.T) {
 		extractionTimeoutVariable,
 		extractionMaxPDFBytesVariable,
 		extractionMaxPagesVariable,
+		cleanupConcurrencyVariable,
+		cleanupLeaseDurationVariable,
+		cleanupLeaseRenewalIntervalVariable,
+		cleanupBackoffBaseVariable,
+		cleanupBackoffMaxVariable,
+		cleanupRecoveryIntervalVariable,
+		cleanupRecoveryBatchSizeVariable,
 		jobMaxAttemptsVariable,
 		jobLeaseDurationVariable,
 		jobLeaseRenewalIntervalVariable,

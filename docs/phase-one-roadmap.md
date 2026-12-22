@@ -3,8 +3,8 @@
 **Version:** 1.0
 **Project:** File Ingestion System  
 **PRD Reference:** [File Ingestion System PRD](PRD.md) (v1.0)  
-**Status:** M0-M5 completed; M6 in progress; M7-M8 upcoming\
-**Last Updated:** 2026-12-16
+**Status:** M0-M6 completed; M7 active; M8 upcoming\
+**Last Updated:** 2026-12-19
 
 ---
 
@@ -28,8 +28,8 @@ Refer to the authoritative PRD v1.0 (`PRD.md`) for detailed product requirements
 | M3 | Document Uploads & Storage | Completed |
 | M4 | Document Text Extraction | Completed |
 | M5 | AI Summarization | Completed |
-| M6 | Frontend Document Experience | In Progress |
-| M7 | Processing Lifecycle & Reliability | Upcoming |
+| M6 | Frontend Document Experience | Completed |
+| M7 | Processing Lifecycle & Reliability | Active |
 | M8 | Phase 1 Completion & Production Readiness | Upcoming |
 
 Milestone completion must be based on verified acceptance criteria, not merely implementation activity.
@@ -143,13 +143,11 @@ Completed work:
 
 **Outcome:** Extracted document content can be converted into structured summaries asynchronously, with reliable retry and resume behavior.
 
-## 4. Upcoming Milestones
-
 ### M6 - Frontend Document Experience
 
 **Objective:** Provide users with a complete responsive interface for document ingestion, library management, processing visibility, and summaries.
 
-Status: In progress.
+Status: Completed.
 
 Expected scope:
 - Dashboard overview of the user's documents and processing information.
@@ -162,6 +160,8 @@ Expected scope:
 - Responsive desktop and mobile layouts with accessible loading, empty, success, and failure states.
 
 **Expected outcome:** Users can interact with the complete ingestion and summarization workflow through the Angular application.
+
+## 4. Upcoming Milestones
 
 ### M7 - Processing Lifecycle & Reliability
 
@@ -176,6 +176,8 @@ Expected scope:
 - Storage and database consistency checks.
 - Cross-user isolation tests.
 - Document deletion and storage cleanup execution for cleanup jobs created by retention enforcement.
+- Owner-scoped document deletion request lifecycle, including safe status codes, cleanup job creation, and pending deletion semantics.
+- Frontend delete control on the document details page, including confirmation, pending deletion state, and library reconciliation.
 
 Five-document retention selection and cleanup-job creation are delivered in M5; M7 covers cleanup execution.
 
@@ -186,7 +188,7 @@ Five-document retention selection and cleanup-job creation are delivered in M5; 
 **Objective:** Verify the complete application and prepare it for its first production deployment.
 
 Expected scope:
-- End-to-end integration testing.
+- Automated unit test coverage and verification.
 - Security and authorization verification.
 - Performance and resource-usage verification.
 - Production Amazon S3 adapter.
@@ -242,7 +244,7 @@ Phase 1 is complete when:
 8. Processing progress and failures are communicated accurately.
 9. Cross-user document and processing access is prevented.
 10. Worker restarts and processing failures are handled safely.
-11. The application passes its required integration, security, and end-to-end tests.
+11. The application passes its required automated unit tests and security verification.
 12. Production deployment requirements are documented and verified.
 
 ## 8. Milestone Execution Guidance

@@ -140,6 +140,8 @@ describe('DocumentLibrary', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('Loading your documents');
+    expect(fixture.nativeElement.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('svg.animate-spin')).toBeNull();
     expect(fixture.nativeElement.querySelector('table')).toBeNull();
 
     initialRequest.flush({ documents: [PDF_DOCUMENT] });

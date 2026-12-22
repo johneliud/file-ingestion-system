@@ -18,8 +18,9 @@ type RecoveryOptions struct {
 }
 
 type RecoveryResult struct {
-	Failed         int
-	RemovedObjects int
+	Failed            int
+	RemovedObjects    int
+	FailedDocumentIDs []uuid.UUID
 }
 
 // RecoverStaleUploads abandons uploads that stayed in uploading past the staleness threshold, confirming each against the store and deleting any object it still holds.
@@ -49,6 +50,7 @@ func (r *Repository) RecoverStaleUploads(ctx context.Context, store storage.Obje
 		}
 		if outcome.MarkedFailed {
 			result.Failed++
+			result.FailedDocumentIDs = append(result.FailedDocumentIDs, upload.documentID)
 		}
 	}
 

@@ -668,6 +668,155 @@ func TestReadDocumentAnswersTheOwnerOnly(t *testing.T) {
 	}
 }
 
+func TestDeleteDocumentRequestsDeletionForEligibleOwnedDocuments(t *testing.T) {
+	completedAt := time.Now().UTC().Add(-time.Hour)
+
+	tests := []struct {
+		name             string
+		uploadStatus     string
+		processingStatus string
+		completedAt      *time.Time
+	}{
+		{
+			name:             "an uploaded completed document",
+			uploadStatus:     "uploaded",
+			processingStatus: "completed",
+			completedAt:      &completedAt,
+		},
+		{
+			name:             "a failed upload",
+			uploadStatus:     "failed",
+			processingStatus: "pending",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine, repository, _, _ := newUploadTestEngine(t)
+			seeded := seedDocument(t, repository, documents.Document{
+				OriginalFilename: "report.pdf",
+				FileExtension:    "pdf",
+				UploadStatus:     test.uploadStatus,
+				ProcessingStatus: test.processingStatus,
+				CompletedAt:      test.completedAt,
+			})
+
+			recorder := serveDocumentDeleteAs(t, engine, uploadTestUser.String(), seeded.ID.String())
+			if recorder.Code != http.StatusAccepted {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusAccepted, recorder.Body.String())
+			}
+			if body := recorder.Body.String(); body != "" {
+				t.Errorf("body = %q, want no content", body)
+			}
+
+			stored := repository.documents[seeded.ID]
+			if stored.DeletionStatus != "deleting" {
+				t.Errorf("deletion status = %q, want deleting", stored.DeletionStatus)
+			}
+			if stored.UploadStatus != test.uploadStatus {
+				t.Errorf("upload status = %q, want it left %q", stored.UploadStatus, test.uploadStatus)
+			}
+			if stored.ProcessingStatus != test.processingStatus {
+				t.Errorf("processing status = %q, want it left %q", stored.ProcessingStatus, test.processingStatus)
+			}
+			if test.completedAt != nil && (stored.CompletedAt == nil || !stored.CompletedAt.Equal(*test.completedAt)) {
+				t.Errorf("completed_at = %v, want it left %v", stored.CompletedAt, *test.completedAt)
+			}
+
+			repeated := serveDocumentDeleteAs(t, engine, uploadTestUser.String(), seeded.ID.String())
+			if repeated.Code != http.StatusAccepted {
+				t.Fatalf("repeated status = %d, want %d, body = %s", repeated.Code, http.StatusAccepted, repeated.Body.String())
+			}
+			if repeated.Body.String() != "" {
+				t.Errorf("repeated body = %q, want no content", repeated.Body.String())
+			}
+
+			read := serveSeedDocumentRead(t, engine, seeded.ID.String())
+			if read.Code != http.StatusOK {
+				t.Fatalf("read status = %d, want %d, body = %s", read.Code, http.StatusOK, read.Body.String())
+			}
+			var view documentView
+			decodeRegistrationResponse(t, strings.NewReader(read.Body.String()), &view)
+			if view.DeletionStatus != "deleting" || view.UploadStatus != test.uploadStatus || view.ProcessingStatus != test.processingStatus {
+				t.Errorf("read lifecycles = (%q, %q, %q), want (deleting, %q, %q)",
+					view.DeletionStatus, view.UploadStatus, view.ProcessingStatus, test.uploadStatus, test.processingStatus)
+			}
+
+			listed := serveDocumentListAs(t, engine, uploadTestUser.String())
+			if listed.Code != http.StatusOK {
+				t.Fatalf("list status = %d, want %d, body = %s", listed.Code, http.StatusOK, listed.Body.String())
+			}
+			if got, want := listed.Body.String(), `{"documents":[]}`; got != want {
+				t.Errorf("list body = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestDeleteDocumentAnswersUnknownAndOtherUsersDocumentsNotFound(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+	otherDocument := seedDocument(t, repository, documents.Document{
+		UserID:           uuid.New(),
+		OriginalFilename: "other.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "uploaded",
+		ProcessingStatus: "pending",
+	})
+
+	cases := []struct {
+		name       string
+		documentID string
+	}{
+		{name: "another user's document", documentID: otherDocument.ID.String()},
+		{name: "an unknown document", documentID: uuid.NewString()},
+		{name: "an id that is not a uuid", documentID: "not-a-uuid"},
+		{name: "the nil uuid", documentID: uuid.Nil.String()},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := serveDocumentDeleteAs(t, engine, uploadTestUser.String(), test.documentID)
+			if recorder.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusNotFound, recorder.Body.String())
+			}
+			if got, want := recorder.Body.String(), `{"error":"document not found"}`; got != want {
+				t.Errorf("body = %s, want %s", got, want)
+			}
+		})
+	}
+
+	if otherDocument.DeletionStatus != "active" {
+		t.Errorf("another user's document deletion status = %q, want it left active", otherDocument.DeletionStatus)
+	}
+}
+
+func TestDeleteDocumentRejectsAnUploadingDocument(t *testing.T) {
+	engine, repository, _, _ := newUploadTestEngine(t)
+	seeded := seedDocument(t, repository, documents.Document{
+		OriginalFilename: "uploading.pdf",
+		FileExtension:    "pdf",
+		UploadStatus:     "uploading",
+		ProcessingStatus: "pending",
+	})
+
+	recorder := serveDocumentDeleteAs(t, engine, uploadTestUser.String(), seeded.ID.String())
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d, body = %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+	}
+	if got, want := recorder.Body.String(), `{"error":"document upload is still in progress"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+
+	stored := repository.documents[seeded.ID]
+	if stored.UploadStatus != "uploading" || stored.ProcessingStatus != "pending" || stored.DeletionStatus != "active" {
+		t.Errorf("stored lifecycles = (%q, %q, %q), want (uploading, pending, active)",
+			stored.UploadStatus, stored.ProcessingStatus, stored.DeletionStatus)
+	}
+	if len(repository.documents) != 1 {
+		t.Errorf("document rows = %d, want 1", len(repository.documents))
+	}
+}
+
 func TestListDocumentsReturnsOnlyActiveDocumentsOrderedNewestFirst(t *testing.T) {
 	engine, repository, _, _ := newUploadTestEngine(t)
 
@@ -1159,6 +1308,7 @@ func newUploadTestEngineOver(t *testing.T, store storage.ObjectStorage) (*gin.En
 	engine.POST("/documents", handlers.create)
 	engine.GET("/documents", handlers.list)
 	engine.GET("/documents/:id", handlers.read)
+	engine.DELETE("/documents/:id", handlers.requestDeletion)
 	engine.GET("/documents/:id/summary", handlers.readSummary)
 	engine.GET("/documents/:id/summary/download", handlers.downloadSummary)
 
@@ -1291,6 +1441,18 @@ func serveDocumentListAs(t *testing.T, engine *gin.Engine, userID string) *httpt
 	return recorder
 }
 
+func serveDocumentDeleteAs(t *testing.T, engine *gin.Engine, userID, documentID string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/documents/"+documentID, nil)
+	request.Header.Set(apiVersionHeader, supportedAPIVersion)
+	request.Header.Set("X-Test-User", userID)
+	engine.ServeHTTP(recorder, request)
+
+	return recorder
+}
+
 func pdfUpload() []byte {
 	return []byte("%PDF-1.7\n" +
 		"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
@@ -1381,6 +1543,27 @@ func (f *fakeRepository) MarkFailed(_ context.Context, userID, documentID uuid.U
 	}
 
 	document.UploadStatus = "failed"
+	document.UpdatedAt = time.Now().UTC()
+
+	return true, nil
+}
+
+func (f *fakeRepository) RequestDeletion(_ context.Context, userID, documentID uuid.UUID) (bool, error) {
+	document, ok := f.documents[documentID]
+	if !ok || document.UserID != userID {
+		return false, fmt.Errorf("request deletion of document %s: %w", documentID, documents.ErrNotFound)
+	}
+	if document.DeletionStatus == "deleting" {
+		return false, nil
+	}
+	if document.UploadStatus == "uploading" {
+		return false, documents.ErrUploadInProgress
+	}
+	if document.DeletionStatus != "active" || (document.UploadStatus != "uploaded" && document.UploadStatus != "failed") {
+		return false, errors.New("request deletion: unexpected document lifecycle")
+	}
+
+	document.DeletionStatus = "deleting"
 	document.UpdatedAt = time.Now().UTC()
 
 	return true, nil

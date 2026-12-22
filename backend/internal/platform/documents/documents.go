@@ -15,7 +15,10 @@ import (
 	"github.com/johneliud/file-ingestion-system/backend/internal/validation"
 )
 
-var ErrNotFound = errors.New("document not found")
+var (
+	ErrNotFound         = errors.New("document not found")
+	ErrUploadInProgress = errors.New("document upload is still in progress")
+)
 
 const storageKeyPrefix = "users/"
 
@@ -159,22 +162,87 @@ func (r *Repository) MarkFailed(ctx context.Context, userID, documentID uuid.UUI
 	return applied, nil
 }
 
-// MarkExtracting moves a document into the extraction stage of its processing lifecycle, reporting whether the guarded transition applied; a document another user owns, under deletion, or past the extraction stage keeps its status.
-func (r *Repository) MarkExtracting(ctx context.Context, userID, documentID uuid.UUID) (bool, error) {
+// RequestDeletion moves an owned active document whose upload settled into the deletion lifecycle and records one cleanup job with its stored storage key in the same transaction, reporting whether the transition applied; a document already deleting is an accepted no-op, and a document still uploading is refused with ErrUploadInProgress.
+func (r *Repository) RequestDeletion(ctx context.Context, userID, documentID uuid.UUID) (bool, error) {
+	switch {
+	case userID == uuid.Nil:
+		return false, errors.New("request deletion: user id is required")
+	case documentID == uuid.Nil:
+		return false, errors.New("request deletion: document id is required")
+	}
+
+	const readQuery = `SELECT upload_status, deletion_status, storage_key
+		FROM documents
+		WHERE id = $1 AND user_id = $2
+		FOR UPDATE`
+	const updateQuery = `UPDATE documents
+		SET deletion_status = 'deleting', updated_at = now()
+		WHERE id = $1 AND user_id = $2
+		  AND deletion_status = 'active'
+		  AND upload_status IN ('uploaded', 'failed')`
+	const cleanupQuery = `INSERT INTO document_cleanup_jobs (document_id, storage_key)
+		VALUES ($1, $2)
+		ON CONFLICT (document_id) DO NOTHING`
+
+	var applied bool
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var uploadStatus, deletionStatus, key string
+		err := tx.QueryRow(ctx, readQuery, documentID, userID).Scan(&uploadStatus, &deletionStatus, &key)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock document %s: %w", documentID, err)
+		}
+		switch {
+		case deletionStatus == "deleting":
+			return nil
+		case uploadStatus == "uploading":
+			return ErrUploadInProgress
+		}
+
+		applied, err = affectedOne(tx.Exec(ctx, updateQuery, documentID, userID))
+		if err != nil {
+			return fmt.Errorf("mark document %s deleting: %w", documentID, err)
+		}
+		if !applied {
+			return fmt.Errorf("mark document %s deleting: guarded transition did not apply", documentID)
+		}
+		if _, err := tx.Exec(ctx, cleanupQuery, documentID, key); err != nil {
+			return fmt.Errorf("record the cleanup job of document %s: %w", documentID, err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("request deletion of document %s: %w", documentID, err)
+	}
+
+	return applied, nil
+}
+
+// MarkExtracting moves a document into the extraction stage of its processing lifecycle, reporting whether the guarded transition applied; a document another user owns, under deletion, past the extraction stage, or whose processing job lease moved on keeps its status.
+func (r *Repository) MarkExtracting(ctx context.Context, userID, documentID, leaseToken uuid.UUID) (bool, error) {
 	switch {
 	case userID == uuid.Nil:
 		return false, errors.New("mark extracting: user id is required")
 	case documentID == uuid.Nil:
 		return false, errors.New("mark extracting: document id is required")
+	case leaseToken == uuid.Nil:
+		return false, errors.New("mark extracting: lease token is required")
 	}
 
-	const query = `UPDATE documents
-	   SET processing_status = CASE WHEN processing_status = 'summarizing' THEN processing_status ELSE 'extracting' END,
+	const query = `UPDATE documents d
+	   SET processing_status = CASE WHEN d.processing_status = 'summarizing' THEN d.processing_status ELSE 'extracting' END,
 	       updated_at = now()
-	 WHERE id = $1 AND user_id = $2 AND deletion_status = 'active'
-	   AND upload_status = 'uploaded' AND processing_status IN ('pending', 'extracting', 'summarizing')`
+	 WHERE d.id = $1 AND d.user_id = $2 AND d.deletion_status = 'active'
+	   AND d.upload_status = 'uploaded' AND d.processing_status IN ('pending', 'extracting', 'summarizing')
+	   AND EXISTS (
+	       SELECT 1 FROM processing_jobs j
+	        WHERE j.document_id = d.id AND j.status = 'running' AND j.lease_token = $3
+	   )`
 
-	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, userID))
+	applied, err := affectedOne(r.pool.Exec(ctx, query, documentID, userID, leaseToken))
 	if err != nil {
 		return false, fmt.Errorf("mark document %s extracting: %w", documentID, err)
 	}
