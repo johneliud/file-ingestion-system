@@ -8,8 +8,6 @@ backend-side (database, migrations, API/worker processes), see [`../backend/READ
 
 - **Node.js 24+** (see the root `README.md`) and **npm** (`package.json` pins
   `packageManager: npm@11.13.0`).
-- Go and PostgreSQL are only needed for the end-to-end suite: setup for those lives in
-  `../backend/README.md`.
 
 ## Install
 
@@ -175,74 +173,6 @@ npm test -- --watch=false             # single run
 
 These do not need the backend.
 
-### End-to-end tests (Playwright)
-
-`playwright.config.ts` runs the real stack: it spawns the backend (`go run ./cmd/api` from
-`../backend`, pointed at the test database) and the dev server (`npm start -- --port E2E_WEB_PORT`),
-so browser requests travel through the same proxy configuration a developer uses. No
-authentication behaviour is mocked in any spec. The spawned backend's `AUTH_BASE_URL` is set to the
-dev-server origin, because registration and sign-in run before a session exists and the backend
-guards them by their `Origin` header.
-
-One-time setup (chromium, plus the migrations on the test database):
-
-```bash
-npx playwright install chromium
-cd ../backend && go tool goose -dir migrations postgres "$TEST_DATABASE_URL" up
-```
-
-Create the test database first if it does not exist, see `../backend/README.md`.
-
-Run from `frontend/`:
-
-```bash
-TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/files_ingestion_test?sslmode=disable \
-  npx playwright test --reporter=line
-```
-
-Credentials and addresses come from the environment only; nothing is committed.
-
-| Variable             | Default                                    | Meaning                                                      |
-| -------------------- | ------------------------------------------ | ------------------------------------------------------------ |
-| `TEST_DATABASE_URL`  | - (required; falls back to `DATABASE_URL`) | Test database the spawned backend runs against               |
-| `AUTH_SECRET`        | `e2e-playwright-auth-secret-00001`         | 32-byte test fixture in `playwright.config.ts`, not a secret |
-| `E2E_API_PORT`       | `8080`                                     | Port the spawned backend listens on                          |
-| `E2E_WEB_PORT`       | `4300`                                     | Port the spawned dev server listens on                       |
-| `STORAGE_ENDPOINT`   | `127.0.0.1:9000`                           | S3 endpoint of the local MinIO, no scheme                    |
-| `STORAGE_ACCESS_KEY` | `minioadmin`                               | Access key id, the MinIO root user                           |
-| `STORAGE_SECRET_KEY` | `minioadmin`                               | Secret access key, the MinIO root password                   |
-| `STORAGE_BUCKET`     | `documents`                                | Private bucket the `minio-init` container creates            |
-| `STORAGE_USE_SSL`    | `false`                                    | `false` while the local MinIO serves plain HTTP              |
-
-The config fails fast when no test database URL is set, and the spawned backend fails fast
-(`STORAGE_ENDPOINT is required`) when the four required storage values are missing. Start the local
-MinIO once with `docker compose up -d` at the repository root and keep the defaults it ships with:
-the root compose file reads `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY` and `STORAGE_BUCKET` for the
-MinIO root credentials and the bucket it creates, so the values above match the container. Set
-`STORAGE_USE_SSL=true` only when the endpoint speaks HTTPS.
-
-The specs (`e2e/auth.spec.ts`, `e2e/security.spec.ts`, `e2e/a11y.spec.ts`,
-`e2e/upload.spec.ts`, `e2e/library.spec.ts`, `e2e/document-details.spec.ts`, and
-`e2e/document-live.spec.ts`, plus `e2e/helpers.ts`, all tracked in git) each
-register a fresh account whose address carries a `crypto.randomUUID()` suffix, so the suite is
-re-runnable against the same database. The upload spec covers success, PDF-only and size
-validation, keyboard submission, and session expiry at desktop and mobile widths. Its screenshots
-are written to `../artifacts/screenshots/issue-093/implementation/`. The library spec covers the
-dashboard overview, the empty and populated library, the transition into document details, and a
-failed load with retry at both widths; its screenshots are written to
-`../artifacts/screenshots/issue-094/implementation/`. The document details spec seeds completed,
-pending, non-PDF pending, failed-processing, failed-upload, missing-summary, and refused-not-found
-records directly in the test database, drives detail through the library the way a user does,
-verifies the `.txt` download filename, and checks that no screen overflows horizontally; its
-screenshots are written to `../artifacts/screenshots/issue-095/implementation/`. The live updates
-spec registers an account, seeds one document directly in the test database, and then changes the
-persisted state with `psql` while the library stays open, so it asserts that the row updates through
-the stream without a reload, that blocking the stream falls back to the bounded polling read, that
-expiring the session releases the stream, and that a hidden tab reconnects and reconciles on return;
-its screenshots are written to `../artifacts/screenshots/issue-096/implementation/`. To verify
-manually, start the dev server, sign in, and open `/dashboard`, `/library`, and a
-`/documents/:id` detail page at desktop and mobile widths.
-
 ## Commands
 
 | Command                                  | Purpose                                                          |
@@ -250,7 +180,6 @@ manually, start the dev server, sign in, and open `/dashboard`, `/library`, and 
 | `npm start`                              | development server with auth, documents, SSE, and health proxies |
 | `npm run build`                          | production build into `dist/frontend`                            |
 | `npm test`                               | unit tests through the Angular CLI (Vitest)                      |
-| `npx playwright test --reporter=line`    | end-to-end suite (starts the backend and the dev server)         |
 | `npm run generate:env`                   | regenerate the two environment modules from `.env`               |
 | `npx prettier --check src`               | formatting check                                                 |
 | `npx tsc -p tsconfig.app.json --noEmit`  | app type check                                                   |
@@ -259,8 +188,8 @@ manually, start the dev server, sign in, and open `/dashboard`, `/library`, and 
 ## What lives where
 
 The application behaviour itself, the authentication flows, route guards, error mapping,
-cross-tab session sync and the cookie posture the e2e suite asserts, is implemented in `src/app`
-and exercised by the specs in `e2e/`; read those for details. The API contract, database and
-migrations belong to the backend: `../backend/README.md`.
+cross-tab session sync, and cookie posture are implemented in `src/app` and exercised by the
+Vitest unit tests in `src/`; read those for details. The API contract, database and migrations
+belong to the backend: `../backend/README.md`.
 
 Generated by Angular CLI version 22.1.3.
