@@ -2,26 +2,16 @@ package auth
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"os"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/thecodearcher/limen"
 
 	"github.com/johneliud/file-ingestion-system/backend/internal/platform/config"
 )
 
-const (
-	integrationMigrationsDir = "../../../migrations"
-
-	testAuthSecret = "0123456789abcdef0123456789abcdef"
-)
+const testAuthSecret = "0123456789abcdef0123456789abcdef"
 
 func TestNewRejectsNilPool(t *testing.T) {
 	_, err := New(config.AuthConfig{Secret: testAuthSecret}, nil)
@@ -136,79 +126,4 @@ func columnNames(columns []limen.ColumnDefinition) map[string]struct{} {
 		names[string(column.LogicalField)] = struct{}{}
 	}
 	return names
-}
-
-func newIntegrationPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not set: skipping PostgreSQL integration test")
-	}
-
-	pool, err := pgxpool.New(context.Background(), url)
-	if err != nil {
-		t.Fatalf("pgxpool.New() error = %v", err)
-	}
-	t.Cleanup(pool.Close)
-
-	applyMigrations(t, pool)
-	truncateTables(t, pool)
-	return pool
-}
-
-func applyMigrations(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-
-	db := stdlib.OpenDBFromPool(pool)
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("close migration database handle error = %v", err)
-		}
-	})
-
-	provider, err := goose.NewProvider(
-		goose.DialectPostgres,
-		db,
-		os.DirFS(integrationMigrationsDir),
-		goose.WithLogger(goose.NopLogger()),
-	)
-	if err != nil {
-		t.Fatalf("goose.NewProvider() error = %v", err)
-	}
-	if _, err := provider.Up(context.Background()); err != nil {
-		t.Fatalf("apply migrations error = %v", err)
-	}
-}
-
-func truncateTables(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-
-	if _, err := pool.Exec(context.Background(), "TRUNCATE sessions, users CASCADE"); err != nil {
-		t.Fatalf("truncate tables error = %v", err)
-	}
-}
-
-func newIntegrationAuthenticator(t *testing.T, pool *pgxpool.Pool) *Authenticator {
-	t.Helper()
-
-	authenticator, err := New(config.AuthConfig{
-		Secret:  testAuthSecret,
-		BaseURL: "http://localhost:8080",
-	}, pool)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	t.Cleanup(func() {
-		if err := authenticator.Close(); err != nil {
-			t.Errorf("close authenticator error = %v", err)
-		}
-	})
-	return authenticator
-}
-
-func signedCookieValue(rawToken string, secret []byte) string {
-	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte(rawToken))
-	return rawToken + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
