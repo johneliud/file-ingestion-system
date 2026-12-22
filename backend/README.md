@@ -361,8 +361,8 @@ the processing pipeline over them until the process is asked to stop:
   attempt, outcome and duration only, never the storage key or document
   content.
 - `RunOnce` is the same one claim and one pipeline: it reports
-  `jobs.ErrNoEligibleJob` when the queue holds nothing, which is the seam the
-  integration tests drive one pass with.
+  `jobs.ErrNoEligibleJob` when the queue holds nothing, which is the seam a
+  caller drives one pass with.
 
 One claimed job runs the same pipeline:
 
@@ -740,96 +740,15 @@ discloses whether the document exists.
 ## Tests
 
 ```bash
-go test -p 1 ./...
-go test -p 1 ./... -race
+go test ./...
+go test ./... -race
 go vet ./...
 gofmt -l .   # prints nothing when every file is formatted
+golangci-lint run ./...
 ```
 
-### PostgreSQL integration tests
-
-`internal/platform/auth` and `internal/transport/http` contain integration
-tests that need a PostgreSQL database. The database must already exist; the
-tests apply the repository migrations to it and truncate the tables they use.
-
-```bash
-TEST_DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=disable" \
-  go test -p 1 ./internal/platform/auth ./internal/transport/http -count=1 -v
-```
-
-`-p 1` serializes the packages because they share one test database, and
-`-count=1` disables the test cache. These tests are skipped when
-`TEST_DATABASE_URL` is not set.
-
-The document upload tests in `internal/transport/http` store real objects and
-verify what the store holds, so they also need the storage configuration below
-and skip when it is not exported.
-
-The end-to-end extraction tests in the same package follow the
-isolated-database pattern instead: every case creates a dedicated database,
-applies the repository migrations to it, uploads a PDF through the upload
-endpoint, runs one worker pass against it, and drops the database afterwards,
-so a pass only ever sees the rows it reserved. They need both the database and
-the storage configuration below, and skip when either is not exported.
-
-`internal/platform/database` contains a migration integration test that
-applies and rolls back a migration. It creates its own database on the same
-server and drops it afterwards, so the role in `TEST_DATABASE_URL` needs
-`CREATE DATABASE` rights; the test database named in `TEST_DATABASE_URL` must
-still exist because it is the maintenance database used to create it.
-
-`internal/platform/documents` does the same: each of its PostgreSQL integration
-tests creates a dedicated database, applies the repository migrations to it,
-and drops it afterwards, so those tests never touch the tables the
-authentication and HTTP tests truncate. Its upload-recovery tests also need
-the storage configuration below, because they confirm an abandoned upload
-against a real object store.
-
-`internal/platform/contents` follows the same pattern: each of its PostgreSQL
-integration tests creates a dedicated database, applies the repository
-migrations to it and drops it afterwards, so it never touches the tables the
-authentication and HTTP tests truncate.
-
-### Storage-backed tests
-
-Any test that reaches the object store expects the same storage configuration
-the API process uses. Start local MinIO first and export the variables from
-[Object storage](#object-storage) for the run:
-
-```bash
-STORAGE_ENDPOINT=127.0.0.1:9000 \
-STORAGE_ACCESS_KEY=minioadmin \
-STORAGE_SECRET_KEY=minioadmin \
-STORAGE_BUCKET=documents \
-  go test -p 1 ./internal/platform/storage -count=1 -v
-```
-
-`internal/platform/storage` contains the object-storage tests. They split into:
-
-- Unit tests that run without MinIO and cover the `ObjectStorage` contract
-  against an in-memory fake, the size-limiting reader, and the validation the
-  adapter performs before it contacts the store.
-- Integration tests against a real MinIO that cover put/get/delete/exists,
-  unknown-size streaming over several parts, the aborted oversized upload,
-  idempotent deletes, and context cancellation and deadlines.
-
-The CI backend job also runs a MinIO service container on `127.0.0.1:9000` with
-`STORAGE_USE_SSL=false` and a PostgreSQL service container, but the workflow file
-stores no credentials or identifiers: the MinIO credentials come from the
-`STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` repository secrets, the bucket name
-from the `STORAGE_BUCKET` repository variable, the test database user and password
-from the `TEST_DATABASE_USER` and `TEST_DATABASE_PASSWORD` secrets, and the
-database name from the `TEST_DATABASE_NAME` repository variable. CI does not
-create the bucket; the storage-backed tests create it themselves when it is
-absent.
-
-The integration tests use a unique key prefix per run and delete every object
-they create, including the objects of an aborted upload. The CI test step runs
-`go test -p 1 ./... -race` because the
-integration tests share one test database. `STORAGE_MAX_UPLOAD_BYTES` and
-`STORAGE_UPLOAD_STALE_AFTER` fall back to their defaults and do not need to be
-exported; the multi-part streaming test skips itself when
-`STORAGE_MAX_UPLOAD_BYTES` is set below one part.
+The suite contains unit tests only. Tests use in-memory fakes and fixtures, so
+they need no PostgreSQL database, object store, or other external service.
 
 ## Related documentation
 
