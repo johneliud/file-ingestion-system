@@ -17,6 +17,11 @@ import (
 	platformlogger "github.com/johneliud/file-ingestion-system/backend/internal/platform/logger"
 )
 
+const (
+	registrationTestSecret = "0123456789abcdef0123456789abcdef"
+	testAuthBaseURL        = "http://localhost:8080"
+)
+
 func TestLiveEndpoint(t *testing.T) {
 	engine := newTestEngine(t, func(ctx context.Context) error {
 		t.Error("readiness check must not be called by the liveness endpoint")
