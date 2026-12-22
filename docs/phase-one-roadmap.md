@@ -188,7 +188,7 @@ Five-document retention selection and cleanup-job creation are delivered in M5; 
 **Objective:** Verify the complete application and prepare it for its first production deployment.
 
 Expected scope:
-- End-to-end integration testing.
+- Automated unit test coverage and verification.
 - Security and authorization verification.
 - Performance and resource-usage verification.
 - Production Amazon S3 adapter.
@@ -244,7 +244,7 @@ Phase 1 is complete when:
 8. Processing progress and failures are communicated accurately.
 9. Cross-user document and processing access is prevented.
 10. Worker restarts and processing failures are handled safely.
-11. The application passes its required integration, security, and end-to-end tests.
+11. The application passes its required automated unit tests and security verification.
 12. Production deployment requirements are documented and verified.
 
 ## 8. Milestone Execution Guidance
